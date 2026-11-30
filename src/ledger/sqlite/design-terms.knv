@@ -1,0 +1,48 @@
+(module
+  "Reads a build's design terms: whether its roadmap requires a design review and each head an accepted decision waived the design review for.")
+
+(use ledger/sqlite/values sql-value text->sql)
+(use ledger/model item-id)
+
+(use ledger/model/pull-requests ->design-terms
+                                ->design-waiver ->head
+                                design-terms)
+
+(use ledger/model/decision-refs ->decision-id)
+(use ledger/names design-gate-names)
+
+(use ledger/sqlite/connection connection database-error
+                              query)
+
+(use ledger/sqlite/rows named-cell rows->values single-row
+                        text-cell)
+
+(export design-terms-for)
+
+(type design-terms-for
+  (fn ((ref connection) (ref item-id))
+    (result design-terms database-error)))
+
+(defn design-terms-for (connection item)
+  (let-try (gate-rows (query connection
+                             "SELECT r.design_review FROM items i JOIN roadmaps r ON r.id = i.roadmap_id WHERE i.id = ?1"
+                             (ref (vec (item->sql item))))
+            gate-row (single-row (ref gate-rows))
+            gate (named-cell gate-row 0 design-gate-names)
+            waiver-rows (query connection
+                               "SELECT d.id, d.head_sha FROM decisions d JOIN decision_options o ON o.decision_id = d.id AND o.option_id = d.chosen_option_id WHERE d.item_id = ?1 AND d.status = 'accepted' AND o.effect = 'merge-without-design-review' AND d.head_sha IS NOT NULL ORDER BY d.decided_at, d.id"
+                               (ref (vec (item->sql item))))
+            waivers (rows->values (ref waiver-rows) row->waiver))
+    (ok (->design-terms :gate gate :waivers waivers))))
+
+(defn row->waiver (row)
+  (let-try (decision (text-cell row 0)
+            head (text-cell row 1))
+    (ok (->design-waiver :decision (->decision-id :value decision)
+                         :head (->head :sha head)))))
+
+(type item->sql
+  (fn ((ref item-id)) sql-value))
+
+(defn item->sql (item)
+  (text->sql (as-str (:value item))))

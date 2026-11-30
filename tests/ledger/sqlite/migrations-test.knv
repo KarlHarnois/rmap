@@ -112,6 +112,17 @@ INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('w1', 'rm-0002', 
 INSERT INTO sessions (name, item_id, kind, started_at, ended_at, end_reason) VALUES ('r1', 'rm-0002', 'review', 't', 't', 'finished');
 INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('r2', 'rm-0002', 'review', 't');")
 
+(def version-twenty-rows
+  "BEGIN;
+INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
+INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-0002', 'rm-0001', 'old', 'research', 'reported', 't');
+INSERT INTO decisions (id, roadmap_id, item_id, title, context, status, recommended_option, recommendation_reason, chosen_option, asked_at, decided_at, created_at) VALUES
+  ('rm-0010', 'rm-0001', 'rm-0002', 'q', 'c', 'accepted', 1, 'r', 2, 'a1', 'd1', 't');
+INSERT INTO decision_options (decision_id, number, title) VALUES ('rm-0010', 1, 'a'), ('rm-0010', 2, 'b');
+INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, priority, description, decision_id, decision_option) VALUES ('rm-0002', 'p1', 0, 'title', 'build', 2, 'desc', 'rm-0010', 2);
+INSERT INTO item_proposal_criteria (source_item_id, proposal_id, position, text) VALUES ('rm-0002', 'p1', 0, 'criterion');
+COMMIT;")
+
 (def proposal-row
   "INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, priority, description) VALUES ('rm-0002', 'p1', 0, 'title', 'build', 2, 'desc');")
 
@@ -268,6 +279,35 @@ INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('r2', 'rm-0002', 
     (unwrap-ok (run-batch (ref connection) version-seventeen-rows))
     (unwrap-ok (migrate (ref connection) (migration-sources)))
     connection))
+
+(defn upgraded-from-version-twenty (name)
+  (let (connection (opened name))
+    (unwrap-ok (migrate (ref connection) (migrations-through 20)))
+    (unwrap-ok (run-batch (ref connection) version-twenty-rows))
+    (unwrap-ok (migrate (ref connection) (migration-sources)))
+    connection))
+
+(deftest the-decision-effects-migration-gives-each-option-an-id-by-its-number
+  (let (connection (upgraded-from-version-twenty "effects-option-ids"))
+    (assert (= (row-count (ref connection)
+                          "decision_options WHERE decision_id = 'rm-0010' AND ((number = 1 AND option_id = 'o1') OR (number = 2 AND option_id = 'o2')) AND effect IS NULL")
+               2))
+    (assert (= (row-count (ref connection)
+                          "decisions WHERE id = 'rm-0010' AND chosen_option_id = 'o2' AND first_asked_at = 'a1' AND head_sha IS NULL")
+               1))))
+
+(deftest the-decision-effects-migration-links-proposals-by-option-id
+  (let (connection (upgraded-from-version-twenty "effects-proposals"))
+    (assert (= (row-count (ref connection)
+                          "item_proposals WHERE proposal_id = 'p1' AND decision_option_id = 'o2'")
+               1))
+    (assert (= (row-count (ref connection) "item_proposal_criteria") 1))))
+
+(deftest the-decision-effects-migration-requires-the-design-review-on-existing-roadmaps
+  (let (connection (upgraded-from-version-twenty "effects-roadmaps"))
+    (assert (= (row-count (ref connection)
+                          "roadmaps WHERE design_review = 'required' AND max_design_rounds IS NULL")
+               1))))
 
 (deftest every-migration-file-is-embedded
   (assert (= (embedded-files)

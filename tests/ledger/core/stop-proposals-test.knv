@@ -1,0 +1,46 @@
+(use ledger/model ->item-id)
+(use ledger/model/decisions option-effect)
+(use ledger/core/design-stops stop-reason)
+(use ledger/core/proposals check-proposal)
+
+(use ledger/core/option-ids check-option-ids
+                            with-recommended-number)
+
+(use ledger/core/stop-proposals stop-proposal)
+(use support/design-reviews design-changes)
+
+(defn proposal-for (reason)
+  (stop-proposal (ref (->item-id :value (str "rm-0001")))
+                 (ref reason)
+                 (ref (design-changes 2 1))))
+
+(deftest a-stop-offers-merge-another-round-and-drop-with-their-effects
+  (let (proposal (proposal-for (stop-reason/round-limit 3 3)))
+    (assert (= (collect (map (iter (:options proposal))
+                          (fn (draft)
+                            (pair (map-some (clone (:id draft))
+                                    (fn (id) (clone (:value id))))
+                                  (clone (:effect draft))))))
+               (vec (pair (some (str "merge"))
+                          (some option-effect/merge-without-design-review))
+                    (pair (some (str "another-round"))
+                          (some option-effect/another-design-round))
+                    (pair (some (str "drop"))
+                          (some option-effect/drop)))))))
+
+(deftest a-stop-is-a-complete-proposal-that-recommends-merge
+  (let (proposal (unwrap-ok (with-recommended-number (proposal-for
+                                                       (stop-reason/no-progress
+                                                         (vec 2 2))))))
+    (assert (ok? (check-proposal (ref proposal))))
+    (assert (ok? (check-option-ids (ref proposal))))
+    (assert (= (:option (:recommendation proposal)) 1))))
+
+(deftest a-round-limit-title-counts-the-rounds
+  (assert (= (:title (proposal-for (stop-reason/round-limit 1 1)))
+             (str "Choose how rm-0001 finishes after 1 design review asked for changes"))))
+
+(deftest a-no-progress-context-lists-the-counts
+  (assert (contains? (as-str (:context (proposal-for (stop-reason/no-progress
+                                                       (vec 3 4)))))
+                     "3, 4")))

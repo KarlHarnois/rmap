@@ -1,0 +1,125 @@
+(module
+  "Works out whether the reviews on a pull request's current head approve it, who still blocks it, and which review kinds it still needs: with the design review required, a behavior approval and a design approval or a waiver of it on that head, with no undismissed changes verdict of either kind; with it off, one approval of either kind and no undismissed changes verdict that a waiver does not cover, and no kind is named as missing.")
+
+(use ledger/model decision-id design-gate session)
+(use ledger/model/items review-kind)
+
+(use ledger/model/pull-requests ->approval ->kind-approval
+                                approval kind-approval
+                                pull-request review verdict)
+
+(use ledger/core/head-reviews latest-on-head reviewers-with
+                              stale-heads)
+
+(export approval-of approved? changes-requested?
+        kind-approved? missing-kinds)
+
+(type approval-of
+  (fn ((ref pull-request)) approval))
+
+(defn approval-of (pull-request)
+  (let (latest (latest-on-head pull-request)
+        behavior (kind-approval-of (ref latest) review-kind/behavior none)
+        design (kind-approval-of (ref latest)
+                                 review-kind/design
+                                 (waiver-on-head pull-request)))
+    (->approval :pr-number (clone (:pr-number pull-request))
+                :head (clone (:head pull-request))
+                :approved-by (reviewers-with (ref latest) verdict/approve none)
+                :changes-requested (blocking-changes (ref behavior)
+                                                     (ref design))
+                :stale-heads (stale-heads pull-request)
+                :design-review (:gate (:design-terms pull-request))
+                :behavior behavior
+                :design design)))
+
+(type approved?
+  (fn ((ref approval)) bool))
+
+(defn approved? (approval)
+  (match (:design-review approval)
+    (design-gate/required (empty? (unapproved-kinds approval)))
+    (design-gate/off (either-kind-approved? approval))))
+
+(type missing-kinds
+  (fn ((ref approval)) (vec review-kind)))
+
+(defn missing-kinds (approval)
+  (match (:design-review approval)
+    (design-gate/required (unapproved-kinds approval))
+    (design-gate/off (vec))))
+
+(type kind-approved?
+  (fn ((ref kind-approval)) bool))
+
+(defn kind-approved? (kind)
+  (or (some? (:waived-by kind))
+      (and (empty? (:changes-requested kind))
+           (not (empty? (:approved-by kind))))))
+
+(type changes-requested?
+  (fn ((ref approval)) bool))
+
+(defn changes-requested? (approval)
+  (not (empty? (:changes-requested approval))))
+
+(type blocking-changes
+  (fn ((ref kind-approval) (ref kind-approval))
+    (vec session)))
+
+(defn blocking-changes (behavior design)
+  (let (reviewers (clone (:changes-requested behavior)))
+    (when (none? (:waived-by design))
+      (for-each (:changes-requested design)
+        (fn (reviewer)
+          (when (not (contains? reviewers (clone reviewer)))
+            (push! reviewers (clone reviewer))))))
+    reviewers))
+
+(type unapproved-kinds
+  (fn ((ref approval)) (vec review-kind)))
+
+(defn unapproved-kinds (approval)
+  (collect (map (filter (iter (vec review-kind/behavior review-kind/design))
+                  (fn (kind)
+                    (not (kind-approved? (ref (kind-of approval
+                                                       (deref kind)))))))
+                (fn (kind) (deref kind)))))
+
+(type either-kind-approved?
+  (fn ((ref approval)) bool))
+
+(defn either-kind-approved? (approval)
+  (and (not (changes-requested? approval))
+       (not (empty? (:approved-by approval)))))
+
+(type kind-of
+  (fn ((ref approval) review-kind) kind-approval))
+
+(defn kind-of (approval kind)
+  (match kind
+    (behavior (clone (:behavior approval)))
+    (design (clone (:design approval)))))
+
+(type kind-approval-of
+  (fn ((ref (vec review))
+       review-kind
+       (option decision-id))
+    kind-approval))
+
+(defn kind-approval-of (latest kind waiver)
+  (->kind-approval
+    :approved-by (reviewers-with latest verdict/approve (some kind))
+    :changes-requested (reviewers-with latest verdict/changes (some kind))
+    :waived-by waiver))
+
+(type waiver-on-head
+  (fn ((ref pull-request))
+    (option decision-id)))
+
+(defn waiver-on-head (pull-request)
+  (map-some (find (iter (:waivers (:design-terms pull-request)))
+              (fn (waiver)
+                (= (ref (:head waiver))
+                   (ref (:head pull-request)))))
+            (fn (waiver) (clone (:decision waiver)))))

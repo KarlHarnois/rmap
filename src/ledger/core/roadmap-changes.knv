@@ -1,7 +1,7 @@
 (module
-  "Applies a change of max active cap and manager session to a roadmap, or refuses it.")
+  "Applies a change of max active cap, manager session, design gate and max design rounds to a roadmap, or refuses it.")
 
-(use ledger/model ->session roadmap session)
+(use ledger/model ->session design-gate roadmap session)
 (use ledger/model/roadmap-changes cap-change roadmap-change)
 (use ledger/core/max-active check-max-active)
 (use ledger/refusal refusal)
@@ -14,8 +14,45 @@
 
 (defn changed-roadmap (roadmap change)
   (let-try (capped (with-cap (clone roadmap)
-                             (ref (:max-active change))))
-    (with-manager capped (clone (:manager change)))))
+                             (ref (:max-active change)))
+            managed (with-manager capped (clone (:manager change)))
+            limited (with-design-rounds managed
+                                        (ref (:max-design-rounds change))))
+    (ok (with-design-gate limited (clone (:design-gate change))))))
+
+(type with-design-gate
+  (fn (roadmap (option design-gate)) roadmap))
+
+(defn with-design-gate (roadmap gate)
+  (match gate
+    ((some chosen) (assoc roadmap :design-gate chosen))
+    (none roadmap)))
+
+(type with-design-rounds
+  (fn (roadmap (ref cap-change))
+    (result roadmap refusal)))
+
+(defn with-design-rounds (roadmap change)
+  (match change
+    (keep (ok roadmap))
+    ((set-to rounds) (design-limited roadmap (clone rounds)))))
+
+(type design-limited
+  (fn (roadmap (option int))
+    (result roadmap refusal)))
+
+(defn design-limited (roadmap rounds)
+  (match rounds
+    ((some count) (limited-rounds roadmap count))
+    (none (ok (assoc roadmap :max-design-rounds none)))))
+
+(type limited-rounds
+  (fn (roadmap int) (result roadmap refusal)))
+
+(defn limited-rounds (roadmap count)
+  (if (< count 1)
+    (err (refusal/max-design-rounds-out-of-range count))
+    (ok (assoc roadmap :max-design-rounds (some count)))))
 
 (type with-cap
   (fn (roadmap (ref cap-change))
