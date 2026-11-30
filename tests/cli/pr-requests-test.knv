@@ -1,5 +1,6 @@
-(use ledger/api ->item-id ->review-request ->session
-                pr-operation request)
+(use ledger/api ->dismissal-request ->item-id ->review-id
+                ->review-request ->session pr-operation
+                request)
 
 (use ledger/model/pull-requests review-kind verdict)
 (use cli/invocations invocation parse-invocation)
@@ -22,6 +23,12 @@
 (defn refusal-of (words)
   (unwrap-err (parsed words)))
 
+(defn accepted-of (operation)
+  (match operation
+    ((pr-operation/review request)
+     (clone (:accepted-dismissals request)))
+    (_ (vec))))
+
 (deftest a-review-reads-its-verdict-kind-head-and-reviewer
   (assert (= (operation-of (vec "pr" "review" "rm-0001"
                                 "--verdict" "changes"
@@ -33,7 +40,8 @@
                                        :kind review-kind/design
                                        :head (str "abc")
                                        :verdict verdict/changes
-                                       :findings (vec)))))))
+                                       :findings (vec)
+                                       :accepted-dismissals (vec)))))))
 
 (deftest a-review-verdict-must-be-known
   (assert (= (refusal-of (vec "pr" "review" "rm-0001"
@@ -56,3 +64,39 @@
   (assert (= (operation-of (vec "pr" "head" "rm-0001" "abc"))
              (some (pr-operation/record-head (->item-id :value (str "rm-0001"))
                                              (str "abc"))))))
+
+(deftest a-review-reads-each-accepted-dismissal
+  (assert (= (map-some (operation-of
+                         (vec "pr" "review" "rm-0001"
+                              "--verdict" "changes" "--kind"
+                              "design" "--head" "abc"
+                              "--reviewer" "r1"
+                              "--accepts-dismissal" "4"
+                              "--accepts-dismissal" "6"))
+                       accepted-of)
+             (some (vec (->review-id :value 4) (->review-id :value 6))))))
+
+(deftest an-accepted-dismissal-must-be-a-review-id
+  (assert (= (refusal-of (vec "pr" "review" "rm-0001"
+                              "--verdict" "changes" "--kind"
+                              "design" "--head" "abc"
+                              "--reviewer" "r1"
+                              "--accepts-dismissal" "four"))
+             (str "--accepts-dismissal takes a whole number, got four"))))
+
+(deftest a-dismissal-reads-the-review-the-reason-and-the-session
+  (assert (= (operation-of (vec "pr" "dismiss" "rm-0001"
+                                "--review" "4" "--reason"
+                                "the finding is wrong"
+                                "--by" "m1"))
+             (some (pr-operation/dismiss
+                     (->dismissal-request :item (->item-id :value (str
+                                                                    "rm-0001"))
+                                          :review (->review-id :value 4)
+                                          :reason (str "the finding is wrong")
+                                          :by (->session :name (str "m1"))))))))
+
+(deftest a-dismissal-needs-a-reason
+  (assert (= (refusal-of (vec "pr" "dismiss" "rm-0001"
+                              "--review" "4" "--by" "m1"))
+             (str "pr dismiss needs --reason"))))

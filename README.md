@@ -42,7 +42,7 @@ Commands:
   ready [--roadmap <name>] [--limit <whole number, at least 1>]
     Lists the items that can start, and what holds back the others. With --limit, picks up to that many ready items.
   next [--roadmap <name>] [--manager <session>] [--taken-by controller|manager|worker|user]
-    Lists the next action for each open item, each proposed decision, and each settled decision or superseding ruling the roadmap's manager has not read, and who takes it. Each actor names a role. The controller takes the mechanical steps, which a person, the manager session or a program may take. The manager takes the judgment steps. The worker does the work, the fixes and the live review. The user is the owner. Until a controller runs, the manager takes controller actions. The manager asks an unanswered decision, the user answers an asked one, and a rejected decision that holds an item sends it back for a replan. A build's review step follows its pull request's current head: review when a reviewer must start, review with the live review session's name when one is live, send-fixes for the manager when a reviewer asked for changes on that head, and verify when the head is approved but acceptance criteria still need verdicts. When the owner accepts or rejects a decision, or a ruling supersedes another, deliver-decision or deliver-ruling names the manager session for the controller, who tells that session to run `rmap decision read` or `rmap ruling read` and records each notice with `rmap decision notify` or `rmap ruling notify`. Each deliver line shows the last notice time, or none. The manager's first read ends the delivery. Each item's lines name the notices about it recorded with `rmap item notify`: each kind with its count and last time. With --taken-by, it keeps only the lines that actor takes. A manager with no roadmaps gives an empty list, not an error.
+    Lists the next action for each open item, each proposed decision, and each settled decision or superseding ruling the roadmap's manager has not read, and who takes it. Each actor names a role. The controller takes the mechanical steps, which a person, the manager session or a program may take. The manager takes the judgment steps. The worker does the work, the fixes and the live review. The user is the owner. Until a controller runs, the manager takes controller actions. The manager asks an unanswered decision, the user answers an asked one, and a rejected decision that holds an item sends it back for a replan. A build's review step follows its pull request's current head: review when a reviewer must start, review with the live review session's name when one is live, send-fixes for the manager when a reviewer asked for changes on that head and the manager did not dismiss that review, and verify when the head is approved but acceptance criteria still need verdicts. When the owner accepts or rejects a decision, or a ruling supersedes another, deliver-decision or deliver-ruling names the manager session for the controller, who tells that session to run `rmap decision read` or `rmap ruling read` and records each notice with `rmap decision notify` or `rmap ruling notify`. Each deliver line shows the last notice time, or none. The manager's first read ends the delivery. Each item's lines name the notices about it recorded with `rmap item notify`: each kind with its count and last time. With --taken-by, it keeps only the lines that actor takes. A manager with no roadmaps gives an empty list, not an error.
   log [--item <id>] [--decision <id>] [--since <event id>]
     Prints the events, for one item, for one decision or after one event id when given.
   item add --roadmap <name> --title <text> [--description <text>] [--description-file <path|->] [--criterion <text>] [--criteria-file <path|->] --kind epic|research|design|build [--parent <epic id>] [--after <ids, comma-separated>] [--from <id>] [--origin planned|user-bug|follow-up] [--priority <0 (highest) to 4 (lowest), default 2>] [--exclusive]
@@ -58,7 +58,7 @@ Commands:
   item claim <id> --session <name> [--branch <name>] [--base <branch>]
     Gives a ready item with at least one acceptance criterion to a new session and marks it dispatched. The branch defaults to the session name and the base to the repository's default branch.
   item advance <id> <open|dispatched|reported|in_review|fixing|merging|merged|accepted|dropped> [--kind build]
-    Moves an item to another status. A research or design item reaches reported only through a done report, and a build reaches in_review only through a done or fixed report or pr head. A build moves to merging only when, among each reviewer's latest verdict on its pull request's head, one approves and none asks for changes, and every acceptance criterion has a met verdict on that head. It closes as merged only when those reviews still approve and every acceptance criterion still has a met verdict on that head.
+    Moves an item to another status. A research or design item reaches reported only through a done report, and a build reaches in_review only through a done or fixed report or pr head. A build moves to merging only when, among each reviewer's latest verdict on its pull request's head that the manager did not dismiss, one approves and none asks for changes, and every acceptance criterion has a met verdict on that head. It closes as merged only when those reviews still approve and every acceptance criterion still has a met verdict on that head.
   item close <id>
     Marks a merging build merged once the reviews on its pull request's head still approve it and every acceptance criterion still has a met verdict on that head, or a reported research or design item accepted.
   item drop <id> --reason <text>
@@ -166,7 +166,7 @@ Commands:
   settled [--roadmap <name>]
     Lists the accepted decisions and the rulings nothing supersedes, for every roadmap by default. Read it before proposing anything.
   export
-    Prints the whole ledger as one JSON document, with or without --json: every roadmap, item, acceptance criterion, criterion verdict, dependency, session, report, pull request, review, decision, decision option, decision option point, decision block, proposal, proposal criterion, proposal dependency, option skip, ruling and event.
+    Prints the whole ledger as one JSON document, with or without --json: every roadmap, item, acceptance criterion, criterion verdict, dependency, session, report, pull request, review with its dismissal, review finding with its rebuttal, accepted dismissal, decision, decision option, decision option point, decision block, proposal, proposal criterion, proposal dependency, option skip, ruling and event.
   proposal add <source> --file <path|-> --session <name>
     Records one document of the follow-up items a research or design item's report proposes. Every proposal needs an id, a title, a kind, a priority, a description and at least one acceptance criterion. after names other proposals in the same document or items in the ledger it comes after, and decision links it to one option of a decision the source item raised. The document replaces the source item's proposals, all or nothing, and only the item's live session or the roadmap's manager records them.
     Document:
@@ -202,9 +202,9 @@ Commands:
   report <item> --session <name> --kind done|fixed|question [--text <text>] [--file <path|->] [--pr <number>] [--head <commit sha>]
     Records a report from the item's live session, with its body in --text, or in --file (- reads stdin). done moves a dispatched research or design item to reported, and a dispatched build to in_review with its pull request in --pr and its head in --head. fixed moves a fixing build to in_review with the head it pushed in --head, and a build with no pull request yet attaches one there with --pr. question leaves the status as it is.
   review start <item> --session <name> [--kind behavior|design]
-    Starts a live review session on a build that is in_review, so the reviewer can record its verdict with pr review, and lists the findings of the pull request's earlier reviews so the reviewer can check them. A live work or fix session and one live review session may run together. --kind records whether the session runs a behavior or a design review, and its pr review must then give the same --kind.
-  pr review <item> --verdict changes|approve --kind behavior|design --head <commit sha> --reviewer <session> [--findings <path|->]
-    Records a review of the build's pull request at --head, which must be the pull request's current head in the ledger, by the reviewer session's live review session, and ends that session. A session started with --kind must record that same kind. It never moves the item. --findings reads the review's findings from a JSON document (- reads stdin): each has a kind, blocking or non-blocking, and a text, and may name a file and, with a file, a line. An approve holds no blocking finding. A changes verdict holds at least one, unless it is a behavior review whose session's latest verdict on some criterion is failed on the head. A refused review writes nothing and leaves the review session live. The build moves to merging, and closes as merged, only when, among each reviewer's latest verdict on the pull request's head, one approves and none asks for changes.
+    Starts a live review session on a build that is in_review, so the reviewer can record its verdict with pr review, and lists the findings of the pull request's earlier reviews so the reviewer can check them, and each dismissed review on the current head with who dismissed it, when and why. A live work or fix session and one live review session may run together. --kind records whether the session runs a behavior or a design review, and its pr review must then give the same --kind.
+  pr review <item> --verdict changes|approve --kind behavior|design --head <commit sha> --reviewer <session> [--findings <path|->] [--accepts-dismissal <review id>]
+    Records a review of the build's pull request at --head, which must be the pull request's current head in the ledger, by the reviewer session's live review session, and ends that session. A session started with --kind must record that same kind. It never moves the item. --findings reads the review's findings from a JSON document (- reads stdin): each has a kind, blocking or non-blocking, and a text, and may name a file and, with a file, a line. An approve holds no blocking finding. A changes verdict holds at least one, unless it is a behavior review whose session's latest verdict on some criterion is failed on the head. On a head with a dismissed review, a changes verdict answers each dismissal once: by a blocking finding that gives rebuts, the dismissed review's id, and a rebuttal, or by --accepts-dismissal with that id, repeated once per dismissal. An approve needs neither. A refused review writes nothing and leaves the review session live. The build moves to merging, and closes as merged, only when, among each reviewer's latest verdict on the pull request's head that the manager did not dismiss, one approves and none asks for changes.
     Document:
       {
         "findings": [
@@ -212,14 +212,18 @@ Commands:
             "file": "<path>",
             "kind": "blocking",
             "line": 12,
+            "rebuts": 3,
+            "rebuttal": "<text>",
             "text": "<text>"
           }
         ]
       }
+  pr dismiss <item> --review <review id> --reason <text> --by <session>
+    Dismisses a changes review of the build's pull request, by its id, with a reason, while the build is in_review. Only the roadmap's manager session, named by --by, may dismiss, and never a work or fix session of the item. The review stays in the history, but its verdict stops counting toward approval on its head, as if the head had moved. A dismissal never approves: the build still needs an approve from a reviewer on that head, so a fresh reviewer reviews the same head. The reviewer whose review was dismissed may not review that head again. The manager may dismiss at most one review per head; a second dismissal on that head needs --actor user.
   pr head <item> <commit sha>
     Records a new head for the build's pull request when its branch moved without a fixed report, and moves an in_review or merging build back to in_review. Any live review session ends as superseded, and reviews on older heads stop counting toward its approval.
   pr show <item>
-    Shows the build's pull request with its reviews and their findings, whether they approve its head, and each live or ended review session with the kind it started with.
+    Shows the build's pull request with its reviews and their findings, each dismissed review with who dismissed it, when and why, whether the reviews approve its head, and each live or ended review session with the kind it started with.
   session end <name> --reason abandoned
     Ends a live session by name. The only reason it records today is abandoned.
 
@@ -298,6 +302,22 @@ Refusal codes:
   approve-with-blocking-finding     An approve holds a blocking finding.
   changes-without-blocking-finding  A changes verdict holds no blocking finding. A behavior review may leave it out only when its review session's latest verdict on some criterion is failed on the head. A design review always needs one.
   not-approved                      Among each reviewer's latest verdict on the pull request's head, none approves or one asks for changes. The error lists the head, approved_by, changes_requested and stale_heads.
+  dismisser-is-worker               The session that dismisses a review is a work or fix session of the item, live or ended.
+  dismisser-not-manager             Only the roadmap's manager session may dismiss a review. The error names the session and the manager.
+  blank-dismissal-reason            pr dismiss needs a --reason that is not blank.
+  review-not-found                  No review has that id.
+  review-of-other-item              The review belongs to another item's pull request. The error names the review and its item.
+  review-already-dismissed          The review is already dismissed.
+  dismissal-of-approve              The review approves. Only a changes review may be dismissed. The error names the review.
+  dismissal-not-in-review           A review can be dismissed only while the build is in_review. The error names the item and its status.
+  reviewer-dismissed                The manager dismissed this reviewer's review on the head, so the reviewer may not review that head again. A fresh reviewer must. The error names the reviewer and the head.
+  second-dismissal-on-head          The manager may dismiss at most one review per head. A second dismissal on that head needs --actor user. The error names the head and the review already dismissed on it.
+  dismissal-unaddressed             A changes verdict on a head with a dismissal leaves that dismissal unanswered. Answer it with a blocking finding that carries rebuts and a rebuttal, or with --accepts-dismissal. The error names the dismissed review.
+  dismissal-addressed-twice         A review answers one dismissed review more than once, by two rebuttals, two --accepts-dismissal, or one of each. The error names the dismissed review.
+  not-a-dismissal                   A rebuttal or --accepts-dismissal names a review that is not a dismissed review of the head under review. The error names the review.
+  blank-rebuttal                    A finding in the findings document of pr review gives rebuts with a blank or missing rebuttal. The error names the finding by its place in the document.
+  rebuttal-without-review           A finding in the findings document of pr review gives a rebuttal without rebuts. The error names the finding by its place in the document.
+  rebuttal-on-non-blocking          A non-blocking finding in the findings document of pr review rebuts a review. Only a blocking finding may. The error names the finding by its place in the document.
   criteria-unmet                    A build needs a met verdict on the pull request's current head for every acceptance criterion before it can move to merging. The error lists each criterion without one or with failed.
   verifier-not-reviewer             The verifier has no live review session for this item. Start one with review start.
   verifier-is-worker                The verifier is a work or fix session of the item, live or ended.

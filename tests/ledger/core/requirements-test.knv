@@ -11,6 +11,7 @@
 (use ledger/refusal refusal)
 (use ledger/pull-request-refusals pull-request-refusal)
 (use ledger/core/move move)
+(use ledger/model/dismissals ->dismissal)
 
 (use ledger/model/criteria ->criterion-verdict
                            ->criterion-verdict-id
@@ -72,7 +73,15 @@
             :head (->head :sha (str sha))
             :verdict verdict
             :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))
-            :findings (vec)))
+            :findings (vec)
+            :accepted-dismissals (vec)
+            :dismissal none))
+
+(defn dismissed (review)
+  (assoc review
+         :dismissal (some (->dismissal :by (->session :name (str "m1"))
+                                       :at (->timestamp :value (str "2026-01-04T00:00:00Z"))
+                                       :reason (str "the finding is wrong")))))
 
 (defn approval-at (sha reviews)
   (approval-of (ref (pull-request-at sha reviews))))
@@ -237,3 +246,37 @@
                                    (ref move/close)
                                    (ref none)
                                    (ref (vec))))))
+
+(deftest a-dismissed-change-request-stops-counting
+  (let (approval (approval-at
+                   first-sha
+                   (vec (review-by 1 "r1" verdict/approve first-sha)
+                        (dismissed
+                          (review-by 2 "r2" verdict/changes first-sha)))))
+    (assert (approved? (ref approval)))
+    (assert (= (:changes-requested approval) (vec)))))
+
+(deftest a-dismissal-alone-never-approves
+  (let (approval (approval-at
+                   first-sha
+                   (vec (dismissed
+                          (review-by 1 "r1" verdict/changes first-sha)))))
+    (assert (not (approved? (ref approval))))
+    (assert (= (:approved-by approval) (vec)))
+    (assert (= (:changes-requested approval) (vec)))))
+
+(deftest a-dismissed-approval-stops-counting
+  (assert (not (approved? (ref (approval-at first-sha
+                                            (vec (dismissed (review-by
+                                                              1
+                                                              "r1"
+                                                              verdict/approve
+                                                              first-sha)))))))))
+
+(deftest merging-after-a-dismissal-without-an-approve-is-refused
+  (assert (err? (to-merging (some (pull-request-at first-sha
+                                                   (vec (dismissed (review-by
+                                                                     1
+                                                                     "r1"
+                                                                     verdict/changes
+                                                                     first-sha)))))))))
