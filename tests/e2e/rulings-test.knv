@@ -27,6 +27,39 @@
     (unwrap-ok (write-file (as-str path) proposal))
     path))
 
+(type superseded-pair (fn (string string) string))
+
+(defn superseded-pair (database item)
+  (let (target (ruled (clone database) (clone item))
+        successor (rule (clone database)
+                        (clone item)
+                        "Which store?" "SQLite" "Simpler"
+                        (vec "--supersedes" (as-str target))))
+    (assert (= (:exit-code successor) 0))
+    (text-at (ref successor) "ruling" "id")))
+
+(defn ruling-deliveries (database)
+  (let (reply (run-rmap (clone database) (vec "next"))
+        found (vec))
+    (for-each (unwrap (json->items (unwrap (field (:json reply) "next"))))
+      (fn (entry)
+        (match (field entry "ruling")
+          ((some id) (push! found (delivery-cells entry id)))
+          (none (do)))))
+    found))
+
+(defn delivery-cells (entry id)
+  (let (planned (at (unwrap (json->items (unwrap (field entry "actions"))))
+                    0))
+    (vec (unwrap (json->text (ref (unwrap (field planned "action")))))
+         (unwrap (json->text (ref (unwrap (field planned "actor")))))
+         (unwrap (json->text (ref (unwrap (field planned "session")))))
+         (unwrap (json->text id)))))
+
+(defn read-ruling-by (database id session)
+  (run-rmap (clone database)
+            (vec "ruling" "read" (as-str id) "--session" session)))
+
 (type ruled (fn (string string) string))
 
 (defn ruled (database item)
@@ -222,39 +255,6 @@
                     (str "reason")
                     (str "ruled_by")
                     (str "supersedes_id"))))))
-
-(type superseded-pair (fn (string string) string))
-
-(defn superseded-pair (database item)
-  (let (target (ruled (clone database) (clone item))
-        successor (rule (clone database)
-                        (clone item)
-                        "Which store?" "SQLite" "Simpler"
-                        (vec "--supersedes" (as-str target))))
-    (assert (= (:exit-code successor) 0))
-    (text-at (ref successor) "ruling" "id")))
-
-(defn ruling-deliveries (database)
-  (let (reply (run-rmap (clone database) (vec "next"))
-        found (vec))
-    (for-each (unwrap (json->items (unwrap (field (:json reply) "next"))))
-      (fn (entry)
-        (match (field entry "ruling")
-          ((some id) (push! found (delivery-cells entry id)))
-          (none (do)))))
-    found))
-
-(defn delivery-cells (entry id)
-  (let (planned (at (unwrap (json->items (unwrap (field entry "actions"))))
-                    0))
-    (vec (unwrap (json->text (ref (unwrap (field planned "action")))))
-         (unwrap (json->text (ref (unwrap (field planned "actor")))))
-         (unwrap (json->text (ref (unwrap (field planned "session")))))
-         (unwrap (json->text id)))))
-
-(defn read-ruling-by (database id session)
-  (run-rmap (clone database)
-            (vec "ruling" "read" (as-str id) "--session" session)))
 
 (deftest a-superseding-ruling-is-listed-for-delivery-until-the-manager-reads-it
   (let (database (database-with-roadmap "e2e-ruling-delivery")
