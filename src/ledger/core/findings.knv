@@ -1,0 +1,83 @@
+(module
+  "Decides whether a review's findings are well formed and agree with its verdict.")
+
+(use ledger/model/findings finding finding-id finding-kind)
+
+(use ledger/model/pull-requests head review-kind
+                                review-request verdict)
+
+(use ledger/model/criteria criterion-result
+                           criterion-verdict)
+
+(use ledger/refusal pull-request-refusal refusal)
+(use ledger/core/criterion-statuses latest-per-position)
+(use ledger/core/finding-drafts placed-findings)
+
+(export approved-findings)
+
+(type approved-findings
+  (fn ((ref review-request)
+       finding-id
+       (ref (vec criterion-verdict))
+       (ref head))
+    (result (vec finding) refusal)))
+
+(defn approved-findings (request first-id session-verdicts head)
+  (let-try (findings (placed-findings (ref (:findings request)) first-id)
+            _ (check-verdict-findings request
+                                      (ref findings)
+                                      session-verdicts
+                                      head))
+    (ok findings)))
+
+(type check-verdict-findings
+  (fn ((ref review-request)
+       (ref (vec finding))
+       (ref (vec criterion-verdict))
+       (ref head))
+    (result unit refusal)))
+
+(defn check-verdict-findings (request findings session-verdicts head)
+  (match (:verdict request)
+    (verdict/approve (check-approve-findings findings))
+    (verdict/changes (check-changes-findings
+                       (:kind request)
+                       findings session-verdicts head))))
+
+(defn check-approve-findings (findings)
+  (if (any-blocking? findings)
+    (err (refusal/pull-request
+           pull-request-refusal/approve-with-blocking-finding))
+    (ok (do))))
+
+(defn check-changes-findings (kind findings session-verdicts head)
+  (if (or (any-blocking? findings)
+          (failed-criterion-allowed? kind session-verdicts head))
+    (ok (do))
+    (err (refusal/pull-request (pull-request-refusal/changes-without-blocking-finding
+                                 kind)))))
+
+(type any-blocking?
+  (fn ((ref (vec finding))) bool))
+
+(defn any-blocking? (findings)
+  (any? (iter findings)
+    (fn (finding)
+      (= (:kind finding) finding-kind/blocking))))
+
+(defn failed-criterion-allowed? (kind session-verdicts head)
+  (and (= kind review-kind/behavior)
+       (any-failed-on? (ref (latest-per-position session-verdicts))
+                       head)))
+
+(type any-failed-on?
+  (fn ((ref (vec criterion-verdict))
+       (ref head))
+    bool))
+
+(defn any-failed-on? (session-verdicts head)
+  (any? (iter session-verdicts)
+    (fn (verdict)
+      (and (= (:verdict verdict) criterion-result/failed)
+           (= (ref (:head verdict))
+              (ref (some (clone head))))))))
