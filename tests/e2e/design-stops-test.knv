@@ -3,7 +3,8 @@
 (use support/rmap database-with-roadmap error-code run-rmap
                   run-rmap-with-stdin text-at)
 
-(use support/pr-commands build-id first-sha report-build)
+(use support/pr-commands build-id first-sha report-build
+                         second-sha)
 
 (defn stopped-ledger (name)
   (let-match ((pair database id) (stopping-ledger name))
@@ -31,21 +32,24 @@
     (pair database id)))
 
 (defn behavior-approved (database id)
-  (start database id "b1" "behavior")
+  (behavior-approved-on database id "b1" first-sha))
+
+(defn behavior-approved-on (database id reviewer sha)
+  (start database id reviewer "behavior")
   (assert (= (:exit-code (run-rmap
                            (clone database)
                            (vec "item" "verify"
                                 (as-str id)
                                 "1" "--met" "--reviewer"
-                                "b1" "--head" first-sha)))
+                                reviewer "--head" sha)))
              0))
-  (assert (= (:exit-code
-               (run-rmap (clone database)
-                         (vec "pr" "review"
-                              (as-str id)
-                              "--verdict" "approve" "--kind"
-                              "behavior" "--head" first-sha
-                              "--reviewer" "b1")))
+  (assert (= (:exit-code (run-rmap
+                           (clone database)
+                           (vec "pr" "review"
+                                (as-str id)
+                                "--verdict" "approve"
+                                "--kind" "behavior" "--head"
+                                sha "--reviewer" reviewer)))
              0)))
 
 (defn start (database id reviewer kind)
@@ -57,6 +61,9 @@
              0)))
 
 (defn design-changes (database id reviewer blocking)
+  (design-changes-on database id reviewer blocking first-sha))
+
+(defn design-changes-on (database id reviewer blocking sha)
   (start database id reviewer "design")
   (run-rmap-with-stdin (clone database)
                        (vec (str "pr")
@@ -67,7 +74,7 @@
                             (str "--kind")
                             (str "design")
                             (str "--head")
-                            (str first-sha)
+                            (str sha)
                             (str "--reviewer")
                             (str reviewer)
                             (str "--findings")
@@ -189,8 +196,29 @@
                0))
     (assert (= (item-actions database id)
                (vec (vec (str "send-fixes")))))
-    (let (again (design-changes database id "d3" 1))
+    (fixed-on-second-head database id)
+    (behavior-approved-on database id "b2" second-sha)
+    (assert (= (item-review-kind database id)
+               (some (str "design"))))
+    (let (again (design-changes-on database id "d3" 1 second-sha))
       (assert (some? (raised-decision again))))))
+
+(defn item-review-kind (database id)
+  (let (next (run-rmap (clone database) (vec "next"))
+        entry (unwrap (find (iter (entries-of (ref (:json next))))
+                        (fn (entry) (item-entry? entry id))))
+        action (unwrap (first (unwrap (json->items (ref (unwrap (field entry
+                                                                       "actions"))))))))
+    (then-some (field action "review_kind")
+      (fn (kind) (json->text (ref kind))))))
+
+(defn fixed-on-second-head (database id)
+  (assert (= (:exit-code (run-rmap (clone database)
+                                   (vec "item" "advance" (as-str id) "fixing")))
+             0))
+  (assert (= (:exit-code (report-build database id "fixed"
+                                       (vec "--head" second-sha)))
+             0)))
 
 (deftest accepting-drop-drops-the-build
   (let (stopped (stopped-ledger "e2e-stop-drop")
