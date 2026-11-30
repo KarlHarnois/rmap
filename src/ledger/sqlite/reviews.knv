@@ -1,24 +1,30 @@
 (module
-  "Reads and writes the `reviews` table, with the name of the reviewer session that gave each review and the findings it holds.")
+  "Reads and writes the `reviews` table, with the name of the reviewer session that gave each review, the findings it holds, the dismissals it accepted and its own dismissal.")
 
 (use ledger/sqlite/values int->sql text->sql)
+(use ledger/model/dismissals ->dismissal dismissal)
 (use ledger/model ->item-id ->session ->timestamp)
 (use ledger/model/sessions ->session-id)
 
 (use ledger/model/pull-requests ->head ->review ->review-id
-                                review)
+                                review review-id)
 
 (use ledger/model/findings filed-finding)
 (use ledger/names case-name review-kind-names verdict-names)
 (use ledger/sqlite/findings all-findings)
 
+(use ledger/sqlite/accepted-dismissals accepted-dismissal
+                                       all-accepted-dismissals)
+
 (use ledger/sqlite/connection connection database-error
                               execute query)
 
-(use ledger/sqlite/rows int-cell named-cell rows->values
+(use ledger/sqlite/rows int-cell named-cell
+                        optional-text-cell rows->values
                         single-row text-cell)
 
-(export all-reviews insert-review next-review-id)
+(export all-reviews dismiss-review insert-review
+        next-review-id)
 
 (defn next-review-id (connection)
   (let-try (rows (query connection
@@ -43,15 +49,31 @@
                      (text->sql (case-name verdict-names (:verdict review)))
                      (text->sql (as-str (:value (:created-at review))))))))
 
+(type dismiss-review
+  (fn ((ref connection)
+       (ref review-id)
+       (ref dismissal))
+    (result int database-error)))
+
+(defn dismiss-review (connection review dismissal)
+  (execute connection
+           "UPDATE reviews SET dismissed_at = ?1, dismissed_by = ?2, dismissal_reason = ?3 WHERE id = ?4"
+           (ref (vec (text->sql (as-str (:value (:at dismissal))))
+                     (text->sql (as-str (:name (:by dismissal))))
+                     (text->sql (as-str (:reason dismissal)))
+                     (int->sql (:value review))))))
+
 (defn all-reviews (connection)
   (let-try (rows (query connection
-                        "SELECT r.id, r.item_id, r.session_id, s.name, r.kind, r.head_sha, r.verdict, r.created_at FROM reviews r JOIN sessions s ON s.id = r.session_id ORDER BY r.id"
+                        "SELECT r.id, r.item_id, r.session_id, s.name, r.kind, r.head_sha, r.verdict, r.created_at, r.dismissed_at, r.dismissed_by, r.dismissal_reason FROM reviews r JOIN sessions s ON s.id = r.session_id ORDER BY r.id"
                         (ref (vec)))
             reviews (rows->values (ref rows) row->review)
-            findings (all-findings connection))
+            findings (all-findings connection)
+            accepted (all-accepted-dismissals connection))
     (ok (collect (map (iter reviews)
                    (fn (review)
-                     (with-findings review (ref findings))))))))
+                     (-> (with-findings review (ref findings))
+                         (with-accepted-dismissals (ref accepted)))))))))
 
 (type with-findings
   (fn ((ref review) (ref (vec filed-finding)))
@@ -65,6 +87,19 @@
                                         (ref (:id review)))))
                                  (fn (filed) (clone (:finding filed)))))))
 
+(type with-accepted-dismissals
+  (fn (review (ref (vec accepted-dismissal)))
+    review))
+
+(defn with-accepted-dismissals (review accepted)
+  (let (id (clone (:id review)))
+    (assoc review
+           :accepted-dismissals (collect (map (filter (iter accepted)
+                                                (fn (entry)
+                                                  (= (:review entry) id)))
+                                              (fn (entry)
+                                                (clone (:dismissed entry))))))))
+
 (defn row->review (row)
   (let-try (id (int-cell row 0)
             item (text-cell row 1)
@@ -73,7 +108,8 @@
             kind (named-cell row 4 review-kind-names)
             head (text-cell row 5)
             verdict (named-cell row 6 verdict-names)
-            created-at (text-cell row 7))
+            created-at (text-cell row 7)
+            dismissal (dismissal-cells row))
     (ok (->review :id (->review-id :value id)
                   :item (->item-id :value item)
                   :session-id (->session-id :value session-id)
@@ -82,4 +118,16 @@
                   :head (->head :sha head)
                   :verdict verdict
                   :created-at (->timestamp :value created-at)
-                  :findings (vec)))))
+                  :findings (vec)
+                  :accepted-dismissals (vec)
+                  :dismissal dismissal))))
+
+(defn dismissal-cells (row)
+  (let-try (at (optional-text-cell row 8)
+            by (optional-text-cell row 9)
+            reason (optional-text-cell row 10))
+    (ok (map-some at
+          (fn (dismissed-at)
+            (->dismissal :by (->session :name (unwrap-or (clone by) (str "")))
+                         :at (->timestamp :value dismissed-at)
+                         :reason (unwrap-or (clone reason) (str ""))))))))

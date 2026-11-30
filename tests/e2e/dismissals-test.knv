@@ -1,0 +1,293 @@
+(use json/value copy-of field json->int json->items
+                json->text)
+
+(use support/rmap database-with-roadmap error-code reply
+                  run-rmap run-rmap-text
+                  run-rmap-with-stdin)
+
+(use support/pr-commands build-id first-sha report-build
+                         review-build review-start
+                         verify-and-review-build)
+
+(def rebutting-document
+  "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"the loop never ends\", \"rebuts\": 1, \"rebuttal\": \"it still loops on an empty list\"}]}")
+
+(def blank-rebuttal-document
+  "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"the loop never ends\", \"rebuts\": 1, \"rebuttal\": \" \"}]}")
+
+(def other-finding-document
+  "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"the name is wrong\"}]}")
+
+(defn changes-reviewed (name)
+  (let (database (database-with-roadmap name)
+        id (build-id (ref database)))
+    (assert (= (:exit-code (report-build (ref database)
+                                         (ref id)
+                                         "done"
+                                         (vec "--pr" "1" "--head" first-sha)))
+               0))
+    (assert (= (:exit-code (review-build (ref database)
+                                         (ref id)
+                                         "r1" "changes"
+                                         first-sha))
+               0))
+    (pair database id)))
+
+(defn dismiss-as (database id by reason)
+  (run-rmap (clone database)
+            (vec "pr" "dismiss"
+                 (as-str id)
+                 "--review" "1" "--reason" reason "--by"
+                 by)))
+
+(defn dismissed (name)
+  (let (reviewed (changes-reviewed name)
+        database (clone (first reviewed))
+        id (clone (second reviewed)))
+    (assert (= (:exit-code (dismiss-as (ref database)
+                                       (ref id)
+                                       "m1"
+                                       "the finding is wrong"))
+               0))
+    (pair database id)))
+
+(defn first-action (database)
+  (let (reply (run-rmap (clone database) (vec "next"))
+        entries (listed (ref reply) "next")
+        entry (copy-of (unwrap (first entries)))
+        actions (unwrap (json->items (ref (unwrap (field (ref entry)
+                                                         "actions")))))
+        action (copy-of (unwrap (first actions))))
+    (unwrap (text-of (ref action) "action"))))
+
+(type pr-review-with
+  (fn ((ref string)
+       (ref string)
+       (ref str)
+       (ref str)
+       (ref str)
+       (vec (ref str)))
+    reply))
+
+(defn pr-review-with (database id reviewer verdict document extra)
+  (let (args (vec (str "pr")
+                  (str "review")
+                  (clone id)
+                  (str "--verdict")
+                  (str verdict)
+                  (str "--kind")
+                  (str "behavior")
+                  (str "--head")
+                  (str first-sha)
+                  (str "--reviewer")
+                  (str reviewer)
+                  (str "--findings")
+                  (str "-")))
+    (for-each extra
+      (fn (arg) (push! args (str arg))))
+    (run-rmap-with-stdin (clone database) args (str document))))
+
+(defn first-review (database id)
+  (let (shown (run-rmap (clone database)
+                        (vec "pr" "show" (as-str id)))
+        pull-request (copy-of (unwrap (field (ref (:json shown))
+                                             "pull_request"))))
+    (copy-of (unwrap (first (unwrap (json->items (ref (unwrap (field (ref pull-request)
+                                                                     "reviews"))))))))))
+
+(defn text-of (value key)
+  (json->text (ref (unwrap (field value key)))))
+
+(defn listed (reply key)
+  (unwrap (json->items (ref (unwrap (field (ref (:json reply)) key))))))
+
+(defn shown-text (database id)
+  (let (output (run-rmap-text
+                 (vec "--db" (as-str database) "item" "show" (as-str id))))
+    (clone (:stdout output))))
+
+(deftest a-dismissed-changes-review-stops-counting-and-next-lists-review
+  (let (setup (dismissed "e2e-dismiss-next")
+        database (first setup))
+    (assert (= (first-action (ref database))
+               (str "review")))))
+
+(deftest a-worker-or-another-session-cannot-dismiss
+  (let (setup (changes-reviewed "e2e-dismiss-who")
+        database (first setup)
+        id (second setup))
+    (let (by-worker (dismiss-as (ref database) (ref id) "s1" "wrong")
+          by-other (dismiss-as (ref database) (ref id) "r9" "wrong"))
+      (assert (= (error-code (ref by-worker))
+                 (str "dismisser-is-worker")))
+      (assert (= (error-code (ref by-other))
+                 (str "dismisser-not-manager")))
+      (assert (= (text-of (ref (first-review (ref database) (ref id)))
+                          "dismissed_by")
+                 none)))))
+
+(deftest a-dismissal-needs-a-reason-that-is-not-blank
+  (let (setup (changes-reviewed "e2e-dismiss-reason")
+        database (first setup)
+        id (second setup))
+    (assert (= (error-code (ref (dismiss-as (ref database) (ref id) "m1" "  ")))
+               (str "blank-dismissal-reason")))
+    (assert (not= (:exit-code (run-rmap (clone database)
+                                        (vec "pr" "dismiss"
+                                             (as-str id)
+                                             "--review" "1"
+                                             "--by" "m1")))
+                  0))))
+
+(deftest a-dismissal-never-lets-the-build-merge-without-an-approve
+  (let (setup (dismissed "e2e-dismiss-merge")
+        database (first setup)
+        id (second setup))
+    (assert (= (error-code
+                 (ref (run-rmap (clone database)
+                                (vec "item" "advance" (as-str id) "merging"))))
+               (str "not-approved")))
+    (assert (= (:exit-code (verify-and-review-build
+                             (ref database)
+                             (ref id)
+                             "r2" "approve" first-sha))
+               0))
+    (assert (= (:exit-code (run-rmap
+                             (clone database)
+                             (vec "item" "advance" (as-str id) "merging")))
+               0))))
+
+(deftest pr-show-and-export-show-who-dismissed-when-and-why
+  (let (setup (dismissed "e2e-dismiss-show")
+        database (first setup)
+        id (second setup)
+        review (first-review (ref database) (ref id))
+        exported (copy-of (unwrap (first (listed (ref (run-rmap (clone database)
+                                                                (vec "export")))
+                                                 "reviews")))))
+    (assert (= (text-of (ref review) "dismissed_by")
+               (some (str "m1"))))
+    (assert (= (text-of (ref review) "dismissal_reason")
+               (some (str "the finding is wrong"))))
+    (assert (some? (text-of (ref review) "dismissed_at")))
+    (assert (= (text-of (ref exported) "dismissed_by")
+               (some (str "m1"))))
+    (assert (= (text-of (ref exported) "dismissal_reason")
+               (some (str "the finding is wrong"))))))
+
+(deftest a-new-reviewer-is-accepted-on-the-same-head
+  (let (setup (dismissed "e2e-dismiss-fresh")
+        database (first setup)
+        id (second setup))
+    (assert (= (:exit-code (review-start (ref database) (ref id) "r2"))
+               0))))
+
+(deftest review-start-and-item-show-list-the-dismissals-on-the-head
+  (let (setup (dismissed "e2e-dismiss-listed")
+        database (first setup)
+        id (second setup)
+        started (review-start (ref database) (ref id) "r2")
+        dismissal (copy-of (unwrap (first (listed (ref started)
+                                                  "dismissals")))))
+    (assert (= (text-of (ref dismissal) "dismissal_reason")
+               (some (str "the finding is wrong"))))
+    (assert (contains? (shown-text (ref database) (ref id))
+                       "the finding is wrong"))))
+
+(deftest only-the-user-dismisses-a-second-review-on-one-head
+  (let (setup (dismissed "e2e-dismiss-second")
+        database (first setup)
+        id (second setup))
+    (review-start (ref database) (ref id) "r2")
+    (assert (= (:exit-code (pr-review-with (ref database)
+                                           (ref id)
+                                           "r2" "changes"
+                                           other-finding-document
+                                           (vec "--accepts-dismissal" "1")))
+               0))
+    (let (second-review (vec "pr" "dismiss"
+                             (as-str id)
+                             "--review" "2" "--reason"
+                             "also wrong" "--by" "m1"))
+      (assert (= (error-code (ref (run-rmap (clone database)
+                                            (clone second-review))))
+                 (str "second-dismissal-on-head")))
+      (let (as-user (clone second-review))
+        (push! as-user "--actor")
+        (push! as-user "user")
+        (assert (= (:exit-code (run-rmap (clone database) as-user))
+                   0))))))
+
+(deftest a-changes-that-leaves-a-dismissal-unanswered-is-refused
+  (let (setup (dismissed "e2e-dismiss-unanswered")
+        database (first setup)
+        id (second setup))
+    (review-start (ref database) (ref id) "r2")
+    (assert (= (error-code (ref (pr-review-with (ref database)
+                                                (ref id)
+                                                "r2"
+                                                "changes"
+                                                other-finding-document
+                                                (vec))))
+               (str "dismissal-unaddressed")))
+    (assert (= (error-code (ref (pr-review-with (ref database)
+                                                (ref id)
+                                                "r2"
+                                                "changes"
+                                                blank-rebuttal-document
+                                                (vec))))
+               (str "blank-rebuttal")))
+    (assert (= (len (listed (ref (run-rmap (clone database) (vec "export")))
+                            "reviews"))
+               1))))
+
+(deftest each-answer-to-a-dismissal-reaches-pr-show-and-export
+  (let (setup (dismissed "e2e-dismiss-answered")
+        database (first setup)
+        id (second setup))
+    (review-start (ref database) (ref id) "r2")
+    (assert (= (:exit-code (pr-review-with (ref database)
+                                           (ref id)
+                                           "r2" "changes"
+                                           rebutting-document
+                                           (vec)))
+               0))
+    (let (exported (run-rmap (clone database) (vec "export"))
+          finding (copy-of (unwrap (last (listed (ref exported)
+                                                 "review_findings")))))
+      (assert (= (json->int (ref (unwrap (field (ref finding)
+                                                "rebuts_review_id"))))
+                 (some 1)))
+      (assert (= (text-of (ref finding) "rebuttal")
+                 (some (str "it still loops on an empty list")))))
+    (assert (contains? (shown-text (ref database) (ref id))
+                       "it still loops on an empty list"))))
+
+(deftest an-accepted-dismissal-reaches-export
+  (let (setup (dismissed "e2e-dismiss-accepted")
+        database (first setup)
+        id (second setup))
+    (review-start (ref database) (ref id) "r2")
+    (assert (= (:exit-code (pr-review-with (ref database)
+                                           (ref id)
+                                           "r2" "changes"
+                                           other-finding-document
+                                           (vec "--accepts-dismissal" "1")))
+               0))
+    (let (accepted (copy-of (unwrap (first (listed
+                                             (ref (run-rmap (clone database)
+                                                            (vec "export")))
+                                             "review_accepted_dismissals")))))
+      (assert (= (json->int (ref (unwrap (field (ref accepted)
+                                                "dismissed_review_id"))))
+                 (some 1))))))
+
+(deftest an-approve-on-a-head-with-a-dismissal-needs-no-answer
+  (let (setup (dismissed "e2e-dismiss-approve")
+        database (first setup)
+        id (second setup))
+    (assert (= (:exit-code (verify-and-review-build
+                             (ref database)
+                             (ref id)
+                             "r2" "approve" first-sha))
+               0))))

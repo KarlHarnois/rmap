@@ -1,11 +1,12 @@
 (module
-  "Reads and writes the `review_findings` table, each finding with the review it belongs to.")
+  "Reads and writes the `review_findings` table, each finding with the review it belongs to and the dismissed review it rebuts.")
 
 (use ledger/model/findings ->filed-finding ->finding
-                           ->finding-id ->review-id
-                           file-place finding
+                           ->finding-id ->rebuttal
+                           ->review-id file-place finding
                            finding-kind-names finding-place
-                           place-file place-line review-id)
+                           finding-rebuts place-file
+                           place-line review-id)
 
 (use ledger/names case-name)
 
@@ -44,7 +45,7 @@
 
 (defn all-findings (connection)
   (let-try (rows (query connection
-                        "SELECT id, review_id, kind, file, line, text FROM review_findings ORDER BY id"
+                        "SELECT id, review_id, kind, file, line, text, rebuts_review_id, rebuttal FROM review_findings ORDER BY id"
                         (ref (vec))))
     (rows->values (ref rows) row->filed-finding)))
 
@@ -56,14 +57,31 @@
 
 (defn insert-finding (connection review finding)
   (execute connection
-           "INSERT INTO review_findings (id, review_id, kind, file, line, text) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+           "INSERT INTO review_findings (id, review_id, kind, file, line, text, rebuts_review_id, rebuttal) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
            (ref (vec (int->sql (:value (:id finding)))
                      (int->sql (:value review))
                      (text->sql (case-name finding-kind-names (:kind finding)))
                      (optional-text->sql (ref (place-file (ref (:place
                                                                  finding)))))
                      (optional-int->sql (place-line (ref (:place finding))))
-                     (text->sql (as-str (:text finding)))))))
+                     (text->sql (as-str (:text finding)))
+                     (optional-int->sql (rebutted-review finding))
+                     (optional-text->sql (ref (rebuttal-text finding)))))))
+
+(type rebutted-review
+  (fn ((ref finding)) (option int)))
+
+(defn rebutted-review (finding)
+  (map-some (finding-rebuts finding)
+    (fn (rebuts) (:value rebuts))))
+
+(type rebuttal-text
+  (fn ((ref finding)) (option string)))
+
+(defn rebuttal-text (finding)
+  (match (:rebuttal finding)
+    ((some rebuttal) (some (clone (:text rebuttal))))
+    (none none)))
 
 (defn row->filed-finding (row)
   (let-try (id (int-cell row 0)
@@ -71,12 +89,23 @@
             kind (named-cell row 2 finding-kind-names)
             file (optional-text-cell row 3)
             line (optional-int-cell row 4)
-            text (text-cell row 5))
-    (ok (->filed-finding :review (->review-id :value review)
-                         :finding (->finding :id (->finding-id :value id)
-                                             :kind kind
-                                             :place (cells->place file line)
-                                             :text text)))))
+            text (text-cell row 5)
+            rebuts (optional-int-cell row 6)
+            rebuttal (optional-text-cell row 7))
+    (ok (->filed-finding
+          :review (->review-id :value review)
+          :finding (->finding :id (->finding-id :value id)
+                              :kind kind
+                              :place (cells->place file line)
+                              :text text
+                              :rebuttal (cells->rebuttal rebuts rebuttal))))))
+
+(defn cells->rebuttal (rebuts text)
+  (match rebuts
+    ((some id)
+     (some (->rebuttal :rebuts (->review-id :value id)
+                       :text (unwrap-or text (str "")))))
+    (none none)))
 
 (defn cells->place (file line)
   (match file

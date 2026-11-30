@@ -1,0 +1,124 @@
+(use ledger/model ->item-id ->session ->timestamp)
+(use ledger/model/sessions ->session-id)
+(use ledger/model/findings ->review-id)
+
+(use ledger/model/pull-requests ->head ->review review-kind
+                                verdict)
+
+(use ledger/model/dismissals ->dismissal
+                             ->dismissal-request)
+
+(use ledger/refusal refusal)
+(use ledger/dismissal-refusals dismissal-refusal)
+
+(use ledger/core/dismissals approved-dismissal
+                            dismissal-authority dismissal-of
+                            dismissed)
+
+(def first-sha "1111111111111111111111111111111111111111")
+
+(def second-sha "2222222222222222222222222222222222222222")
+
+(defn review-at (id item sha)
+  (->review :id (->review-id :value id)
+            :item (->item-id :value (str item))
+            :session-id (->session-id :value id)
+            :reviewer (->session :name (str "r1"))
+            :kind review-kind/behavior
+            :head (->head :sha (str sha))
+            :verdict verdict/changes
+            :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))
+            :findings (vec)
+            :accepted-dismissals (vec)
+            :dismissal none))
+
+(defn request (id reason by)
+  (->dismissal-request :item (->item-id :value (str "rm-0001"))
+                       :review (->review-id :value id)
+                       :reason (str reason)
+                       :by (->session :name (str by))))
+
+(defn dismissed-review (id sha)
+  (dismissed (review-at id "rm-0001" sha)
+             (ref (dismissal-of (ref (request id "wrong" "m1"))
+                                (->timestamp :value (str "2026-01-04T00:00:00Z"))))))
+
+(defn approval (request reviews authority)
+  (approved-dismissal (ref request)
+                      (ref reviews)
+                      (ref (vec (->session :name (str "s1"))))
+                      (ref (->session :name (str "m1")))
+                      authority))
+
+(defn by-manager (request reviews)
+  (approval request reviews dismissal-authority/manager))
+
+(defn refused (refused)
+  (err (refusal/dismissal refused)))
+
+(deftest the-manager-dismisses-a-review-of-the-item
+  (assert (= (by-manager (request 1 "wrong" "m1")
+                         (vec (review-at 1 "rm-0001" first-sha)))
+             (ok (review-at 1 "rm-0001" first-sha)))))
+
+(deftest a-dismissal-records-who-when-and-why
+  (assert (= (:dismissal (dismissed-review 1 first-sha))
+             (some (->dismissal :by (->session :name (str "m1"))
+                                :at (->timestamp :value (str "2026-01-04T00:00:00Z"))
+                                :reason (str "wrong"))))))
+
+(deftest a-work-or-fix-session-cannot-dismiss
+  (assert (= (by-manager (request 1 "wrong" "s1")
+                         (vec (review-at 1 "rm-0001" first-sha)))
+             (refused (dismissal-refusal/dismisser-is-worker (->session :name (str
+                                                                                "s1")))))))
+
+(deftest a-session-other-than-the-manager-cannot-dismiss
+  (assert (= (by-manager (request 1 "wrong" "r9")
+                         (vec (review-at 1 "rm-0001" first-sha)))
+             (refused (dismissal-refusal/dismisser-not-manager
+                        (->session :name (str "r9"))
+                        (->session :name (str "m1")))))))
+
+(deftest a-blank-reason-is-refused
+  (assert (= (by-manager (request 1 "   " "m1")
+                         (vec (review-at 1 "rm-0001" first-sha)))
+             (refused dismissal-refusal/blank-dismissal-reason))))
+
+(deftest an-unknown-review-is-refused
+  (assert (= (by-manager (request 7 "wrong" "m1")
+                         (vec (review-at 1 "rm-0001" first-sha)))
+             (refused (dismissal-refusal/review-not-found (->review-id
+                                                            :value 7))))))
+
+(deftest a-review-of-another-item-is-refused
+  (assert (= (by-manager (request 1 "wrong" "m1")
+                         (vec (review-at 1 "rm-0009" first-sha)))
+             (refused (dismissal-refusal/review-of-other-item
+                        (->review-id :value 1)
+                        (->item-id :value (str "rm-0009")))))))
+
+(deftest a-review-already-dismissed-is-refused
+  (assert (= (by-manager (request 1 "wrong" "m1")
+                         (vec (dismissed-review 1 first-sha)))
+             (refused (dismissal-refusal/review-already-dismissed
+                        (->review-id :value 1))))))
+
+(deftest the-manager-cannot-dismiss-a-second-review-on-one-head
+  (assert (= (by-manager (request 2 "wrong" "m1")
+                         (vec (dismissed-review 1 first-sha)
+                              (review-at 2 "rm-0001" first-sha)))
+             (refused (dismissal-refusal/second-dismissal-on-head
+                        (->head :sha (str first-sha))
+                        (->review-id :value 1))))))
+
+(deftest the-user-may-dismiss-a-second-review-on-one-head
+  (assert (ok? (approval (request 2 "wrong" "m1")
+                         (vec (dismissed-review 1 first-sha)
+                              (review-at 2 "rm-0001" first-sha))
+                         dismissal-authority/user))))
+
+(deftest a-dismissal-on-another-head-leaves-this-head-free
+  (assert (ok? (by-manager (request 2 "wrong" "m1")
+                           (vec (dismissed-review 1 second-sha)
+                                (review-at 2 "rm-0001" first-sha))))))

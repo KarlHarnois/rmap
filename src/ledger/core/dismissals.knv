@@ -1,0 +1,138 @@
+(module
+  "Decides whether the roadmap's manager may dismiss a review, and the dismissal it stamps on that review.")
+
+(use ledger/model session timestamp)
+
+(use ledger/model/dismissals ->dismissal dismissal
+                             dismissal-request)
+
+(use ledger/model/findings review-id)
+(use ledger/model/pull-requests review)
+(use ledger/refusal dismissal-refusal refusal)
+(use ledger/core/head-dismissals dismissed-reviews-on)
+
+(export approved-dismissal dismissal-authority dismissal-of
+        dismissed)
+
+(defenum dismissal-authority
+  manager
+  user)
+
+(type approved-dismissal
+  (fn ((ref dismissal-request)
+       (ref (vec review))
+       (ref (vec session))
+       (ref session)
+       dismissal-authority)
+    (result review refusal)))
+
+(defn approved-dismissal (request reviews workers manager authority)
+  (let-try (_ (check-dismisser (ref (:by request)) workers manager)
+            _ (check-reason (ref (:reason request)))
+            review (undismissed-review request reviews)
+            _ (check-first-on-head (ref review) reviews authority))
+    (ok review)))
+
+(type dismissal-of
+  (fn ((ref dismissal-request) timestamp) dismissal))
+
+(defn dismissal-of (request now)
+  (->dismissal :by (clone (:by request))
+               :at now
+               :reason (clone (:reason request))))
+
+(type dismissed
+  (fn (review (ref dismissal)) review))
+
+(defn dismissed (review dismissal)
+  (assoc review :dismissal (some (clone dismissal))))
+
+(type check-dismisser
+  (fn ((ref session)
+       (ref (vec session))
+       (ref session))
+    (result unit refusal)))
+
+(defn check-dismisser (by workers manager)
+  (cond
+    ((contains? workers (clone by))
+     (refused (dismissal-refusal/dismisser-is-worker (clone by))))
+    ((not= by manager)
+     (refused (dismissal-refusal/dismisser-not-manager (clone by)
+                                                       (clone manager))))
+    (else (ok (do)))))
+
+(type check-reason
+  (fn ((ref string))
+    (result unit refusal)))
+
+(defn check-reason (reason)
+  (if (empty? (trim (as-str reason)))
+    (refused dismissal-refusal/blank-dismissal-reason)
+    (ok (do))))
+
+(type undismissed-review
+  (fn ((ref dismissal-request)
+       (ref (vec review)))
+    (result review refusal)))
+
+(defn undismissed-review (request reviews)
+  (match (review-with reviews (ref (:review request)))
+    ((some found) (check-dismissable request found))
+    (none (refused (dismissal-refusal/review-not-found (clone (:review
+                                                                request)))))))
+
+(type check-dismissable
+  (fn ((ref dismissal-request) review)
+    (result review refusal)))
+
+(defn check-dismissable (request review)
+  (cond
+    ((not= (ref (:item review))
+           (ref (:item request)))
+     (refused (dismissal-refusal/review-of-other-item (clone (:id review))
+                                                      (clone (:item review)))))
+    ((some? (:dismissal review))
+     (refused (dismissal-refusal/review-already-dismissed (clone (:id
+                                                                   review)))))
+    (else (ok review))))
+
+(type check-first-on-head
+  (fn ((ref review)
+       (ref (vec review))
+       dismissal-authority)
+    (result unit refusal)))
+
+(defn check-first-on-head (review reviews authority)
+  (match authority
+    (user (ok (do)))
+    (manager (check-no-dismissal-on-head review reviews))))
+
+(type check-no-dismissal-on-head
+  (fn ((ref review) (ref (vec review)))
+    (result unit refusal)))
+
+(defn check-no-dismissal-on-head (review reviews)
+  (match (first (collect (filter (iter (dismissed-reviews-on reviews
+                                                             (ref (:head
+                                                                    review))))
+                                 (fn (other)
+                                   (= (ref (:item other))
+                                      (ref (:item review)))))))
+    ((some earlier)
+     (refused (dismissal-refusal/second-dismissal-on-head (clone (:head review))
+                                                          (clone (:id
+                                                                   earlier)))))
+    (none (ok (do)))))
+
+(type review-with
+  (fn ((ref (vec review)) (ref review-id))
+    (option review)))
+
+(defn review-with (reviews id)
+  (map-some (find (iter reviews)
+              (fn (review) (= (ref (:id review)) id)))
+            clone))
+
+(defn refused (refusal)
+  (err (refusal/dismissal refusal)))
