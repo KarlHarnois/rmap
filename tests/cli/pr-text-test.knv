@@ -12,8 +12,14 @@
                                 verdict)
 
 (use cli/pr-text pr-reply->text pull-request-text)
+(use ledger/model/dismissals ->dismissal)
 
 (def sha "1111111111111111111111111111111111111111")
+
+(def dismissals-table
+  (str "Dismissed reviews:\n  REVIEW  REVIEWER  HEAD                                      DISMISSED BY  DISMISSED AT          REASON\n  1       r1        "
+       "1111111111111111111111111111111111111111"
+       "  m1            2026-01-04T00:00:00Z  the finding is wrong"))
 
 (defn review-by (reviewer verdict)
   (->review :id (->review-id :value 1)
@@ -24,7 +30,9 @@
             :head (->head :sha (str sha))
             :verdict verdict
             :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))
-            :findings (vec)))
+            :findings (vec)
+            :accepted-dismissals (vec)
+            :dismissal none))
 
 (defn pull-request-with (reviews)
   (->pull-request :item (->item-id :value (str "rm-0001"))
@@ -33,6 +41,12 @@
                   :opened-at (->timestamp :value (str "2026-01-02T00:00:00Z"))
                   :reviews reviews
                   :review-sessions (vec)))
+
+(defn dismissed-by-manager (review)
+  (assoc review
+         :dismissal (some (->dismissal :by (->session :name (str "m1"))
+                                       :at (->timestamp :value (str "2026-01-04T00:00:00Z"))
+                                       :reason (str "the finding is wrong")))))
 
 (deftest a-pull-request-without-reviews-is-not-approved
   (assert (= (pull-request-text (ref (pull-request-with (vec))))
@@ -43,8 +57,8 @@
   (assert (= (pull-request-text (ref (pull-request-with (vec (review-by "r1"
                                                                         verdict/approve)))))
              (str "Pull request #12 of rm-0001 at " sha
-                  ", opened 2026-01-02T00:00:00Z\nApproved by r1.\n\nReviews:\n  ID  REVIEWER  KIND      VERDICT  HEAD                                      CREATED\n  1   r1        behavior  approve  "
-                  sha "  2026-01-03T00:00:00Z"))))
+                  ", opened 2026-01-02T00:00:00Z\nApproved by r1.\n\nReviews:\n  ID  REVIEWER  KIND      VERDICT  HEAD                                      CREATED               ACCEPTS DISMISSAL\n  1   r1        behavior  approve  "
+                  sha "  2026-01-03T00:00:00Z  -"))))
 
 (deftest a-recorded-review-names-its-verdict-and-the-approval
   (assert (= (pr-reply->text (pr-reply/reviewed
@@ -64,3 +78,16 @@
                                  :pull-request (pull-request-with (vec)))))
              (str "Recorded head " sha
                   " on pull request #12 of rm-0001, which is in_review. Not approved at its head."))))
+
+(deftest a-pull-request-lists-the-dismissals-on-its-head-with-their-reason
+  (let (text (pull-request-text (ref (pull-request-with (vec (dismissed-by-manager
+                                                               (review-by "r1"
+                                                                          verdict/changes)))))))
+    (assert (contains? text (as-str dismissals-table)))
+    (assert (contains? text "Not approved at its head."))))
+
+(deftest a-pull-request-keeps-listing-a-dismissal-after-its-head-moves
+  (let (old-head (assoc (dismissed-by-manager (review-by "r1" verdict/changes))
+                        :head (->head :sha (str "2222222222222222222222222222222222222222")))
+        text (pull-request-text (ref (pull-request-with (vec old-head)))))
+    (assert (contains? text "the finding is wrong"))))

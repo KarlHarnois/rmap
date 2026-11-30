@@ -1,0 +1,103 @@
+(use json/value copy-of field json->text)
+
+(use ledger/api ->dismissal-request ->review-id ->session
+                settings)
+
+(use ledger/delivery-api approval-of dismiss record-review)
+(use ledger/state show-item)
+(use ledger/model kind)
+(use ledger/model/pull-requests verdict)
+
+(use support/ledger added-id all-events claimed item-draft
+                    refusal-code-of scratch-ledger)
+
+(use support/report-requests worker-of)
+
+(use support/pull-requests first-head in-review-build
+                           review-as review-start-as)
+
+(type changes-reviewed
+  (fn ((ref settings)) _))
+
+(defn changes-reviewed (settings)
+  (let (id (in-review-build settings
+                            (ref (claimed settings
+                                          (added-id settings
+                                                    (item-draft kind/build))))
+                            12))
+    (review-start-as settings (ref id) "r1")
+    (unwrap-ok (record-review
+                 settings
+                 (review-as (ref id) "r1" verdict/changes first-head)))
+    id))
+
+(defn dismissal-by (id review by)
+  (->dismissal-request :item (clone id)
+                       :review (->review-id :value review)
+                       :reason (str "the finding is wrong")
+                       :by (->session :name (str by))))
+
+(type as-user
+  (fn ((ref settings)) settings))
+
+(defn as-user (settings)
+  (assoc (clone settings) :actor (str "user")))
+
+(defn reviews-of (settings id)
+  (let (detail (unwrap-ok (show-item settings (clone id))))
+    (clone (:reviews (unwrap (clone (:pull-request detail)))))))
+
+(deftest the-manager-dismisses-a-changes-review
+  (let (settings (scratch-ledger "dismissal-recorded")
+        id (changes-reviewed (ref settings))
+        dismissed (unwrap-ok (dismiss (ref settings)
+                                      (dismissal-by (ref id) 1 "manager")))
+        approval (approval-of (ref (:pull-request dismissed))))
+    (assert (some? (:dismissal (:review dismissed))))
+    (assert (empty? (:changes-requested approval)))
+    (assert (empty? (:approved-by approval)))))
+
+(deftest a-dismissal-records-one-event-with-the-reason
+  (let (settings (scratch-ledger "dismissal-event")
+        id (changes-reviewed (ref settings))
+        before (len (unwrap-ok (all-events (ref settings)))))
+    (unwrap-ok (dismiss (ref settings)
+                        (dismissal-by (ref id) 1 "manager")))
+    (let (events (unwrap-ok (all-events (ref settings)))
+          payload (copy-of (ref (:payload (unwrap (last events))))))
+      (assert (= (len events) (inc before)))
+      (assert (= (json->text (ref (unwrap (field (ref payload) "reason"))))
+                 (some (str "the finding is wrong")))))))
+
+(deftest a-refused-dismissal-writes-nothing
+  (let (settings (scratch-ledger "dismissal-refused")
+        id (changes-reviewed (ref settings))
+        before (len (unwrap-ok (all-events (ref settings)))))
+    (assert (= (refusal-code-of (dismiss (ref settings)
+                                         (dismissal-by (ref id)
+                                                       1
+                                                       (worker-of (ref id)))))
+               (some (str "dismisser-is-worker"))))
+    (assert (= (refusal-code-of (dismiss (ref settings)
+                                         (dismissal-by (ref id) 1 "r1")))
+               (some (str "dismisser-not-manager"))))
+    (assert (= (len (unwrap-ok (all-events (ref settings))))
+               before))
+    (assert (none? (:dismissal (unwrap (first (reviews-of (ref settings)
+                                                          (ref id)))))))))
+
+(deftest only-the-user-dismisses-a-second-review-on-one-head
+  (let (settings (scratch-ledger "dismissal-second")
+        id (changes-reviewed (ref settings)))
+    (unwrap-ok (dismiss (ref settings)
+                        (dismissal-by (ref id) 1 "manager")))
+    (review-start-as (ref settings) (ref id) "r2")
+    (unwrap-ok (record-review
+                 (ref settings)
+                 (assoc (review-as (ref id) "r2" verdict/changes first-head)
+                        :accepted-dismissals (vec (->review-id :value 1)))))
+    (assert (= (refusal-code-of (dismiss (ref settings)
+                                         (dismissal-by (ref id) 2 "manager")))
+               (some (str "second-dismissal-on-head"))))
+    (assert (ok? (dismiss (ref (as-user (ref settings)))
+                          (dismissal-by (ref id) 2 "manager"))))))

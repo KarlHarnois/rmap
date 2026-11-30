@@ -1,0 +1,104 @@
+(module
+  "Decides whether a review answers the dismissals on the head it reviews: a changes verdict answers each dismissed review once, by a blocking finding that rebuts it or by accepting it, and any review names only dismissed reviews of that head.")
+
+(use ledger/model/findings finding finding-rebuts review-id)
+
+(use ledger/model/pull-requests review review-request
+                                verdict)
+
+(use ledger/refusal dismissal-refusal refusal)
+
+(export check-rebuttals)
+
+(type check-rebuttals
+  (fn ((ref review-request)
+       (ref (vec finding))
+       (ref (vec review)))
+    (result unit refusal)))
+
+(defn check-rebuttals (request findings dismissals)
+  (let (answered (answered-reviews request findings)
+        dismissed (review-ids dismissals))
+    (let-try (_ (check-each-dismissed (ref answered) (ref dismissed))
+              _ (check-answered-once (ref answered)))
+      (check-every-answered (:verdict request)
+                            (ref answered)
+                            (ref dismissed)))))
+
+(type answered-reviews
+  (fn ((ref review-request)
+       (ref (vec finding)))
+    (vec review-id)))
+
+(defn answered-reviews (request findings)
+  (let (answered (vec))
+    (for-each findings
+      (fn (finding)
+        (match (finding-rebuts finding)
+          ((some rebuts) (push! answered rebuts))
+          (none (do)))))
+    (for-each (:accepted-dismissals request)
+      (fn (id) (push! answered (clone id))))
+    answered))
+
+(type review-ids
+  (fn ((ref (vec review)))
+    (vec review-id)))
+
+(defn review-ids (reviews)
+  (collect (map (iter reviews)
+             (fn (review) (clone (:id review))))))
+
+(type check-each-dismissed
+  (fn ((ref (vec review-id))
+       (ref (vec review-id)))
+    (result unit refusal)))
+
+(defn check-each-dismissed (answered dismissed)
+  (match (find (iter answered)
+           (fn (id)
+             (not (contains? dismissed (clone id)))))
+    ((some stranger)
+     (refused (dismissal-refusal/not-a-dismissal (clone stranger))))
+    (none (ok (do)))))
+
+(type check-answered-once
+  (fn ((ref (vec review-id)))
+    (result unit refusal)))
+
+(defn check-answered-once (answered)
+  (match (find (iter answered)
+           (fn (id)
+             (> (times-answered answered id) 1)))
+    ((some twice)
+     (refused (dismissal-refusal/dismissal-addressed-twice (clone twice))))
+    (none (ok (do)))))
+
+(type times-answered
+  (fn ((ref (vec review-id)) (ref review-id))
+    int))
+
+(defn times-answered (answered id)
+  (count (filter (iter answered)
+           (fn (other) (= other id)))))
+
+(type check-every-answered
+  (fn (verdict (ref (vec review-id))
+               (ref (vec review-id)))
+    (result unit refusal)))
+
+(defn check-every-answered (given answered dismissed)
+  (match given
+    (changes (check-none-unanswered answered dismissed))
+    (approve (ok (do)))))
+
+(defn check-none-unanswered (answered dismissed)
+  (match (find (iter dismissed)
+           (fn (id)
+             (not (contains? answered (clone id)))))
+    ((some unanswered)
+     (refused (dismissal-refusal/dismissal-unaddressed (clone unanswered))))
+    (none (ok (do)))))
+
+(defn refused (refusal)
+  (err (refusal/dismissal refusal)))
