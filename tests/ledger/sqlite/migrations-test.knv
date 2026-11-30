@@ -91,6 +91,38 @@ INSERT INTO reports (item_id, session_id, kind, body, created_at) VALUES ('rm-00
   "INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
 INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-0002', 'rm-0001', 'old', 'research', 'open', 't');")
 
+(def version-sixteen-rows
+  "BEGIN;
+INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
+INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-0002', 'rm-0001', 'old', 'research', 'open', 't');
+INSERT INTO decisions (id, roadmap_id, title, context, status, recommended_option, recommendation_reason, decided_at, created_at) VALUES
+  ('rm-0010', 'rm-0001', 'q', 'c', 'accepted', 1, 'r', 'd1', 't'),
+  ('rm-0011', 'rm-0001', 'q', 'c', 'rejected', 1, 'r', 'd2', 't'),
+  ('rm-0012', 'rm-0001', 'q', 'c', 'proposed', 1, 'r', NULL, 't');
+INSERT INTO decision_options (decision_id, number, title) VALUES ('rm-0010', 1, 'a'), ('rm-0011', 1, 'a'), ('rm-0012', 1, 'a');
+INSERT INTO rulings (id, item_id, question, choice, reason, supersedes_id, ruled_by, created_at) VALUES
+  ('rm-0020', 'rm-0002', 'q', 'a', 'r', NULL, 'o', 'c1'),
+  ('rm-0021', 'rm-0002', 'q', 'b', 'r', 'rm-0020', 'o', 'c2');
+COMMIT;")
+
+(def version-seventeen-rows
+  "INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
+INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-0002', 'rm-0001', 'old', 'build', 'in_review', 't');
+INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('w1', 'rm-0002', 'work', 't');
+INSERT INTO sessions (name, item_id, kind, started_at, ended_at, end_reason) VALUES ('r1', 'rm-0002', 'review', 't', 't', 'finished');
+INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('r2', 'rm-0002', 'review', 't');")
+
+(def version-twenty-rows
+  "BEGIN;
+INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
+INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-0002', 'rm-0001', 'old', 'research', 'reported', 't');
+INSERT INTO decisions (id, roadmap_id, item_id, title, context, status, recommended_option, recommendation_reason, chosen_option, asked_at, decided_at, created_at) VALUES
+  ('rm-0010', 'rm-0001', 'rm-0002', 'q', 'c', 'accepted', 1, 'r', 2, 'a1', 'd1', 't');
+INSERT INTO decision_options (decision_id, number, title) VALUES ('rm-0010', 1, 'a'), ('rm-0010', 2, 'b');
+INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, priority, description, decision_id, decision_option) VALUES ('rm-0002', 'p1', 0, 'title', 'build', 2, 'desc', 'rm-0010', 2);
+INSERT INTO item_proposal_criteria (source_item_id, proposal_id, position, text) VALUES ('rm-0002', 'p1', 0, 'criterion');
+COMMIT;")
+
 (def proposal-row
   "INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, priority, description) VALUES ('rm-0002', 'p1', 0, 'title', 'build', 2, 'desc');")
 
@@ -233,6 +265,49 @@ INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-
     (unwrap-ok (run-batch (ref connection) version-ten-rows))
     (unwrap-ok (migrate (ref connection) (migration-sources)))
     connection))
+
+(defn upgraded-from-version-sixteen (name)
+  (let (connection (opened name))
+    (unwrap-ok (migrate (ref connection) (migrations-through 16)))
+    (unwrap-ok (run-batch (ref connection) version-sixteen-rows))
+    (unwrap-ok (migrate (ref connection) (migration-sources)))
+    connection))
+
+(defn upgraded-from-version-seventeen (name)
+  (let (connection (opened name))
+    (unwrap-ok (migrate (ref connection) (migrations-through 17)))
+    (unwrap-ok (run-batch (ref connection) version-seventeen-rows))
+    (unwrap-ok (migrate (ref connection) (migration-sources)))
+    connection))
+
+(defn upgraded-from-version-twenty (name)
+  (let (connection (opened name))
+    (unwrap-ok (migrate (ref connection) (migrations-through 20)))
+    (unwrap-ok (run-batch (ref connection) version-twenty-rows))
+    (unwrap-ok (migrate (ref connection) (migration-sources)))
+    connection))
+
+(deftest the-decision-effects-migration-gives-each-option-an-id-by-its-number
+  (let (connection (upgraded-from-version-twenty "effects-option-ids"))
+    (assert (= (row-count (ref connection)
+                          "decision_options WHERE decision_id = 'rm-0010' AND ((number = 1 AND option_id = 'o1') OR (number = 2 AND option_id = 'o2')) AND effect IS NULL")
+               2))
+    (assert (= (row-count (ref connection)
+                          "decisions WHERE id = 'rm-0010' AND chosen_option_id = 'o2' AND first_asked_at = 'a1' AND head_sha IS NULL")
+               1))))
+
+(deftest the-decision-effects-migration-links-proposals-by-option-id
+  (let (connection (upgraded-from-version-twenty "effects-proposals"))
+    (assert (= (row-count (ref connection)
+                          "item_proposals WHERE proposal_id = 'p1' AND decision_option_id = 'o2'")
+               1))
+    (assert (= (row-count (ref connection) "item_proposal_criteria") 1))))
+
+(deftest the-decision-effects-migration-requires-the-design-review-on-existing-roadmaps
+  (let (connection (upgraded-from-version-twenty "effects-roadmaps"))
+    (assert (= (row-count (ref connection)
+                          "roadmaps WHERE design_review = 'required' AND max_design_rounds IS NULL")
+               1))))
 
 (deftest every-migration-file-is-embedded
   (assert (= (embedded-files)
@@ -641,3 +716,151 @@ INSERT INTO item_criteria (item_id, position, text) VALUES ('rm-0002', 1, 'x');"
                              "INSERT INTO item_proposal_criteria (source_item_id, proposal_id, position, text) VALUES ('rm-0002', 'p2', 0, 'criterion');")))
     (assert (err? (run-batch (ref connection)
                              "INSERT INTO item_proposal_deps (source_item_id, proposal_id, position, on_id) VALUES ('rm-0002', 'p2', 0, 'rm-0002');")))))
+
+(deftest the-manager-reads-migration-counts-settled-decisions-as-read-when-decided
+  (let (connection (upgraded-from-version-sixteen "manager-reads-decisions"))
+    (assert (= (row-count (ref connection)
+                          "decisions WHERE id = 'rm-0010' AND deliver_to = 'm1' AND read_at = 'd1'")
+               1))
+    (assert (= (row-count (ref connection)
+                          "decisions WHERE id = 'rm-0011' AND deliver_to = 'm1' AND read_at = 'd2'")
+               1))))
+
+(deftest the-manager-reads-migration-leaves-a-proposed-decision-undelivered
+  (let (connection (upgraded-from-version-sixteen "manager-reads-proposed"))
+    (assert (= (row-count (ref connection)
+                          "decisions WHERE id = 'rm-0012' AND deliver_to IS NULL AND read_at IS NULL")
+               1))))
+
+(deftest the-manager-reads-migration-counts-superseding-rulings-as-read-when-recorded
+  (let (connection (upgraded-from-version-sixteen "manager-reads-rulings"))
+    (assert (= (row-count (ref connection)
+                          "rulings WHERE id = 'rm-0021' AND deliver_to = 'm1' AND read_at = 'c2'")
+               1))
+    (assert (= (row-count (ref connection)
+                          "rulings WHERE id = 'rm-0020' AND deliver_to IS NULL AND read_at IS NULL")
+               1))))
+
+(deftest a-read-without-a-manager-to-deliver-to-is-refused
+  (let (connection (upgraded-from-version-sixteen "manager-reads-check"))
+    (assert (err? (run-batch (ref connection)
+                             "UPDATE decisions SET read_at = 'x' WHERE id = 'rm-0012';")))))
+
+(deftest the-findings-migration-keeps-every-review-with-no-findings
+  (let (connection (upgraded-from-version-nine "findings-kept"))
+    (assert (= (row-count (ref connection) "reviews") 1))
+    (assert (= (row-count (ref connection) "review_findings") 0))))
+
+(deftest a-finding-needs-a-review-a-kind-and-text
+  (let (connection (upgraded-from-version-nine "findings-checks"))
+    (assert (ok? (run-batch (ref connection)
+                            "INSERT INTO review_findings (review_id, kind, file, line, text) VALUES (1, 'blocking', 'src/x.knv', 3, 'x');")))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO review_findings (review_id, kind, text) VALUES (9, 'blocking', 'x');")))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO review_findings (review_id, kind, text) VALUES (1, 'minor', 'x');")))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO review_findings (review_id, kind, text) VALUES (1, 'blocking', '  ');")))))
+
+(deftest a-finding-line-needs-a-file
+  (let (connection (upgraded-from-version-nine "findings-line"))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO review_findings (review_id, kind, line, text) VALUES (1, 'blocking', 3, 'x');")))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO review_findings (review_id, kind, file, line, text) VALUES (1, 'blocking', 'a', 0, 'x');")))))
+
+(deftest the-review-kind-migration-keeps-every-session-without-a-kind
+  (let (connection (upgraded-from-version-seventeen "review-kind-none"))
+    (assert (= (row-count (ref connection)
+                          "sessions WHERE review_kind IS NULL")
+               3))))
+
+(deftest a-review-kind-on-a-work-session-is-refused
+  (let (connection (upgraded-from-version-seventeen "review-kind-work"))
+    (assert (err? (run-batch (ref connection)
+                             "UPDATE sessions SET review_kind = 'design' WHERE name = 'w1';")))))
+
+(deftest an-unknown-review-kind-is-refused
+  (let (connection (upgraded-from-version-seventeen "review-kind-unknown"))
+    (assert (err? (run-batch (ref connection)
+                             "UPDATE sessions SET review_kind = 'style' WHERE name = 'r2';")))))
+
+(deftest a-review-session-takes-a-review-kind
+  (let (connection (upgraded-from-version-seventeen "review-kind-review"))
+    (assert (ok? (run-batch (ref connection)
+                            "UPDATE sessions SET review_kind = 'design' WHERE name = 'r2';")))))
+
+(deftest the-dismissals-migration-keeps-every-review-undismissed
+  (let (connection (upgraded-from-version-nine "dismissals-kept"))
+    (assert (= (row-count (ref connection)
+                          "reviews WHERE dismissed_at IS NULL AND dismissed_by IS NULL AND dismissal_reason IS NULL")
+               1))
+    (assert (= (row-count (ref connection) "review_accepted_dismissals")
+               0))))
+
+(deftest a-dismissal-needs-a-time-a-session-and-a-reason
+  (let (connection (upgraded-from-version-nine "dismissals-checks"))
+    (assert (err? (run-batch (ref connection)
+                             "UPDATE reviews SET dismissed_at = 't', dismissed_by = 'm1' WHERE id = 1;")))
+    (assert (err? (run-batch (ref connection)
+                             "UPDATE reviews SET dismissed_at = 't', dismissed_by = 'm1', dismissal_reason = '  ' WHERE id = 1;")))
+    (assert (ok? (run-batch (ref connection)
+                            "UPDATE reviews SET dismissed_at = 't', dismissed_by = 'm1', dismissal_reason = 'wrong' WHERE id = 1;")))))
+
+(deftest a-rebuttal-needs-a-review-text-and-a-blocking-finding
+  (let (connection (upgraded-from-version-nine "rebuttal-checks"))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO review_findings (review_id, kind, text, rebuts_review_id) VALUES (1, 'blocking', 'x', 1);")))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO review_findings (review_id, kind, text, rebuttal) VALUES (1, 'blocking', 'x', 'y');")))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO review_findings (review_id, kind, text, rebuts_review_id, rebuttal) VALUES (1, 'non-blocking', 'x', 1, 'y');")))
+    (assert (ok? (run-batch (ref connection)
+                            "INSERT INTO review_findings (review_id, kind, text, rebuts_review_id, rebuttal) VALUES (1, 'blocking', 'x', 1, 'y');")))))
+
+(deftest an-accepted-dismissal-needs-two-reviews
+  (let (connection (upgraded-from-version-nine "accepted-dismissal-checks"))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO review_accepted_dismissals (review_id, dismissed_review_id) VALUES (1, 9);")))
+    (assert (ok? (run-batch (ref connection)
+                            "INSERT INTO review_accepted_dismissals (review_id, dismissed_review_id) VALUES (1, 1);")))))
+
+(deftest the-delivery-notices-migration-leaves-every-delivery-without-a-notice
+  (let (connection (upgraded-from-version-sixteen "delivery-notices-none"))
+    (assert (= (row-count (ref connection)
+                          "decisions WHERE notified_at IS NOT NULL")
+               0))
+    (assert (= (row-count (ref connection)
+                          "rulings WHERE notified_at IS NOT NULL")
+               0))))
+
+(deftest a-notice-without-a-manager-to-deliver-to-is-refused
+  (let (connection (upgraded-from-version-sixteen "delivery-notices-check"))
+    (assert (err? (run-batch (ref connection)
+                             "UPDATE decisions SET notified_at = 'x' WHERE id = 'rm-0012';")))
+    (assert (err? (run-batch (ref connection)
+                             "UPDATE rulings SET notified_at = 'x' WHERE id = 'rm-0020';")))))
+
+(deftest a-delivery-to-the-manager-takes-a-notice
+  (let (connection (upgraded-from-version-sixteen "delivery-notices-due"))
+    (assert (ok? (run-batch (ref connection)
+                            "UPDATE decisions SET notified_at = 'x' WHERE id = 'rm-0010';")))))
+
+(deftest the-item-notices-table-keeps-one-row-per-item-and-kind
+  (let (connection (upgraded-from-version-sixteen "item-notices-key"))
+    (assert (ok? (run-batch (ref connection)
+                            "INSERT INTO item_notices (item_id, kind, count, notified_at) VALUES ('rm-0002', 'stall', 1, 't');")))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO item_notices (item_id, kind, count, notified_at) VALUES ('rm-0002', 'stall', 2, 't');")))))
+
+(deftest an-item-notice-without-a-notice-is-refused
+  (let (connection (upgraded-from-version-sixteen "item-notices-count"))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO item_notices (item_id, kind, count, notified_at) VALUES ('rm-0002', 'stall', 0, 't');")))))
+
+(deftest the-decision-notices-table-keeps-one-row-per-decision-and-kind
+  (let (connection (upgraded-from-version-sixteen "decision-notices-key"))
+    (assert (ok? (run-batch (ref connection)
+                            "INSERT INTO decision_notices (decision_id, kind, count, notified_at) VALUES ('rm-0010', 'ask', 1, 't');")))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO decision_notices (decision_id, kind, count, notified_at) VALUES ('rm-0010', 'ask', 2, 't');")))))

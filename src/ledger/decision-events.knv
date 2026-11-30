@@ -3,19 +3,22 @@
 
 (use json/value array json object text->json)
 (use ledger/model/decisions decision)
-(use ledger/model/events ->event-draft event-type)
+
+(use ledger/model/events ->event-draft event-draft
+                         event-type)
+
 (use ledger/names case-name decision-status-names)
 (use ledger/json-values ids->json)
+(use ledger/decision-columns decision->columns)
+(use ledger/option-columns options->json)
 
-(use ledger/decision-columns decision->columns
-                             options->json)
-
-(use ledger/changes inserted-columns only-changed
-                    payload-with-changes updated-columns)
+(use ledger/changes appended-context inserted-columns
+                    only-changed payload-with-changes
+                    updated-columns)
 
 (export decision-accepted decision-asked decision-deprecated
-        decision-proposed decision-rejected
-        decision-revised)
+        decision-notified decision-proposed decision-read
+        decision-rejected decision-revised)
 
 (defn decision-proposed (decision)
   (decision-event decision event-type/decision-proposed
@@ -38,11 +41,12 @@
                   (payload-with-changes (ref (changed-columns before after))
                                         (vec))))
 
-(defn decision-accepted (before after superseded)
+(defn decision-accepted (before after superseded effect)
   (decision-event after event-type/decision-accepted
                   (payload-with-changes
                     (ref (changed-columns before after))
-                    (accepted-context before after superseded))))
+                    (appended-context (accepted-context before after superseded)
+                                      effect))))
 
 (defn decision-rejected (before after)
   (decision-event after event-type/decision-rejected
@@ -54,9 +58,23 @@
                   (payload-with-changes (ref (changed-columns before after))
                                         (vec))))
 
+(defn decision-read (before after)
+  (decision-event after event-type/decision-read
+                  (payload-with-changes (ref (changed-columns before after))
+                                        (vec))))
+
+(defn decision-notified (before after)
+  (decision-event after event-type/decision-notified
+                  (payload-with-changes (ref (changed-columns before after))
+                                        (vec))))
+
 (defn changed-columns (before after)
   (only-changed (updated-columns (ref (decision->columns before))
                                  (ref (decision->columns after)))))
+
+(type option-changes
+  (fn ((ref decision) (ref decision))
+    (vec (pair string json))))
 
 (defn option-changes (before after)
   (if (= (:options before) (:options after))
@@ -72,10 +90,17 @@
           (pair (str "superseded") (superseded-json target))))
     (none (vec))))
 
+(type blocks-change
+  (fn ((ref decision) (ref decision))
+    (pair string json)))
+
 (defn blocks-change (before after)
   (old-and-new "blocks"
                (ids->json (ref (:blocks before)))
                (ids->json (ref (:blocks after)))))
+
+(type decision-event
+  (fn ((ref decision) event-type json) event-draft))
 
 (defn decision-event (decision type payload)
   (->event-draft :roadmap-id (some (clone (:roadmap-id decision)))
@@ -99,6 +124,9 @@
                      (object (vec (pair (str "old")
                                         (ids->json (ref (:blocks before))))
                                   (pair (str "new") (array (vec)))))))))
+
+(type status-json
+  (fn ((ref decision)) json))
 
 (defn status-json (decision)
   (text->json (case-name decision-status-names (:status decision))))

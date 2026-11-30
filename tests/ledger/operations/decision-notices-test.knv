@@ -1,0 +1,96 @@
+(use ledger/model ->decision-id ->timestamp decision-id)
+(use ledger/model/notice-kinds ->notice-kind)
+
+(use ledger/model/decision-notices ->decision-notice
+                                   decision-notice)
+
+(use ledger/model/events event-type)
+(use ledger/api ->acceptance option-choice)
+(use ledger/decision-api accept-decision show-decision)
+(use ledger/operations/decision-notices notify-proposed-decision)
+
+(use support/ledger all-events refusal-code-of
+                    scratch-ledger session-named)
+
+(use support/decisions proposed-id)
+
+(defn notify (settings id session kind)
+  (notify-proposed-decision settings id
+                            (session-named session)
+                            (str kind)))
+
+(defn event-count (settings)
+  (len (unwrap-ok (all-events settings))))
+
+(defn notices-of (settings id)
+  (clone (:notices (unwrap-ok (show-decision settings (clone id))))))
+
+(type stored
+  (fn ((ref decision-id) (ref str) int)
+    decision-notice))
+
+(defn stored (id kind count)
+  (->decision-notice :decision (clone id)
+                     :kind (->notice-kind :value (str kind))
+                     :count count
+                     :notified-at (->timestamp :value (str "2026-03-03T00:00:00Z"))))
+
+(defn accept (settings id)
+  (unwrap-ok (accept-decision settings
+                              (clone id)
+                              (->acceptance :option (option-choice/by-number 1)
+                                            :justification (str "Because.")
+                                            :consequences (str "Do it.")))))
+
+(deftest a-notice-about-a-proposed-decision-stores-it-and-records-one-event
+  (let (settings (scratch-ledger "decision-notice-first")
+        id (proposed-id (ref settings))
+        before (event-count (ref settings))
+        shown (unwrap-ok (notify (ref settings) (ref id) "manager" "ask"))
+        event (unwrap (last (unwrap-ok (all-events (ref settings))))))
+    (assert (= (:notices shown)
+               (vec (stored (ref id) "ask" 1))))
+    (assert (= (event-count (ref settings))
+               (inc before)))
+    (assert (= (:type event) event-type/decision-notified))
+    (assert (= (:decision-id event)
+               (some (clone id))))))
+
+(deftest a-second-notice-of-a-kind-counts-two
+  (let (settings (scratch-ledger "decision-notice-second")
+        id (proposed-id (ref settings)))
+    (unwrap-ok (notify (ref settings) (ref id) "manager" "ask"))
+    (unwrap-ok (notify (ref settings) (ref id) "manager" "ask"))
+    (assert (= (notices-of (ref settings) (ref id))
+               (vec (stored (ref id) "ask" 2))))))
+
+(deftest a-notice-to-another-session-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "decision-notice-other")
+        id (proposed-id (ref settings))
+        before (event-count (ref settings)))
+    (assert (= (refusal-code-of (notify (ref settings) (ref id) "worker" "ask"))
+               (some (str "notice-not-manager"))))
+    (assert (= (event-count (ref settings)) before))
+    (assert (empty? (notices-of (ref settings) (ref id))))))
+
+(deftest a-notice-of-a-kind-about-a-settled-decision-is-refused
+  (let (settings (scratch-ledger "decision-notice-settled")
+        id (proposed-id (ref settings)))
+    (accept (ref settings) (ref id))
+    (assert (= (refusal-code-of
+                 (notify (ref settings) (ref id) "manager" "ask"))
+               (some (str "notice-decision-settled"))))))
+
+(deftest a-notice-about-an-unknown-decision-is-refused
+  (let (settings (scratch-ledger "decision-notice-unknown"))
+    (assert (= (refusal-code-of (notify (ref settings)
+                                        (ref (->decision-id :value (str "rm-none")))
+                                        "manager" "ask"))
+               (some (str "decision-not-found"))))))
+
+(deftest a-notice-of-an-invalid-kind-is-refused
+  (let (settings (scratch-ledger "decision-notice-kind")
+        id (proposed-id (ref settings)))
+    (assert (= (refusal-code-of
+                 (notify (ref settings) (ref id) "manager" "Ask"))
+               (some (str "notice-kind-invalid"))))))

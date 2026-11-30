@@ -1,17 +1,20 @@
 (module
-  "Describes what a review session adds to an event: the event of a review session starting and the event of the review it records when it ends.")
+  "Describes what a review session adds to an event: the event of a review session starting and the event of the review, its findings, its rebuttals and the dismissals it accepted, recorded when it ends.")
 
-(use json/value int->json text->json)
+(use json/value array int->json json object text->json)
 (use ledger/model item work-session)
+(use ledger/model/items review-kind)
 (use ledger/model/sessions session-end)
 
 (use ledger/model/events ->event-draft event-draft
                          event-type)
 
 (use ledger/model/pull-requests pull-request review)
+(use ledger/model/decisions decision)
+(use ledger/stop-events with-raised-stop)
 (use ledger/names case-name review-kind-names verdict-names)
 
-(use ledger/changes copy-change inserted
+(use ledger/changes column-change copy-change inserted
                     payload-with-changes)
 
 (use ledger/json-values head->json id->json pr-number->json)
@@ -25,42 +28,62 @@
   (fn ((ref item)
        (ref review)
        (ref session-end)
-       (ref pull-request))
+       (ref pull-request)
+       (ref (option decision)))
     event-draft))
 
-(defn item-reviewed (item review end pull-request)
+(defn item-reviewed (item review end pull-request raised)
   (let (changes (review-columns review))
     (for-each (ended-session-columns end)
       (fn (change)
         (push! changes (copy-change change))))
     (->event-draft :roadmap-id (some (clone (:roadmap-id item)))
                    :item-id (some (clone (:id item)))
-                   :decision-id none
+                   :decision-id (map-some (clone raised)
+                                  (fn (decision) (clone (:id decision))))
                    :type event-type/item-reviewed
-                   :payload (payload-with-changes
-                              (ref changes)
-                              (review-context review pull-request)))))
+                   :payload (payload-with-changes (ref changes)
+                                                  (with-raised-stop (review-context
+                                                                      review
+                                                                      pull-request)
+                                                                    raised)))))
 
 (type review-started
-  (fn ((ref item) (ref work-session))
+  (fn ((ref item)
+       (ref work-session)
+       (option review-kind))
     event-draft))
 
-(defn review-started (item session)
+(defn review-started (item session kind)
   (->event-draft :roadmap-id (some (clone (:roadmap-id item)))
                  :item-id (some (clone (:id item)))
                  :decision-id none
                  :type event-type/review-started
-                 :payload (payload-with-changes (ref (started-session-columns
-                                                       session))
-                                                (vec))))
+                 :payload (payload-with-changes
+                            (ref (review-start-columns session kind))
+                            (vec))))
+
+(defn review-start-columns (session kind)
+  (let (changes (started-session-columns session))
+    (match kind
+      ((some declared)
+       (push! changes (review-kind-column declared)))
+      (none (do)))
+    changes))
+
+(defn review-kind-column (kind)
+  (inserted "review_kind"
+            (text->json (case-name review-kind-names kind))))
+
+(type review-columns
+  (fn ((ref review)) (vec column-change)))
 
 (defn review-columns (review)
   (vec (inserted "item_id"
                  (id->json (ref (:item review))))
        (inserted "session_id"
                  (int->json (:value (:session-id review))))
-       (inserted "review_kind"
-                 (text->json (case-name review-kind-names (:kind review))))
+       (review-kind-column (:kind review))
        (inserted "head_sha"
                  (head->json (ref (:head review))))
        (inserted "verdict"
@@ -68,8 +91,39 @@
        (inserted "created_at"
                  (text->json (as-str (:value (:created-at review)))))))
 
+(type review-context
+  (fn ((ref review) (ref pull-request))
+    (vec (pair string json))))
+
 (defn review-context (review pull-request)
   (vec (pair (str "review_id")
              (int->json (:value (:id review))))
        (pair (str "pr_number")
-             (pr-number->json (:pr-number pull-request)))))
+             (pr-number->json (:pr-number pull-request)))
+       (pair (str "findings")
+             (array (collect (map (iter (:findings review))
+                               (fn (finding)
+                                 (int->json (:value (:id finding))))))))
+       (pair (str "rebuttals") (rebuttals->json review))
+       (pair (str "accepted_dismissals")
+             (array (collect (map (iter (:accepted-dismissals review))
+                               (fn (id) (int->json (:value id)))))))))
+
+(type rebuttals->json
+  (fn ((ref review)) json))
+
+(defn rebuttals->json (review)
+  (let (rebuttals (vec))
+    (for-each (:findings review)
+      (fn (finding)
+        (match (:rebuttal finding)
+          ((some rebuttal)
+           (push! rebuttals
+                  (object (vec (pair (str "finding_id")
+                                     (int->json (:value (:id finding))))
+                               (pair (str "rebuts_review_id")
+                                     (int->json (:value (:rebuts rebuttal))))
+                               (pair (str "rebuttal")
+                                     (text->json (as-str (:text rebuttal))))))))
+          (none (do)))))
+    (array rebuttals)))

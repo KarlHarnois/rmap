@@ -1,0 +1,164 @@
+(use ledger/model ->timestamp)
+
+(use ledger/model/deliveries ->awaited-read ->manager-read
+                             delivery notice)
+
+(use ledger/model/events event-type)
+(use ledger/api ->acceptance option-choice)
+
+(use ledger/decision-api accept-decision read-decision
+                         show-decision)
+
+(use ledger/ruling-api show-ruling)
+
+(use ledger/operations/manager-notices notify-decision
+                                       notify-ruling)
+
+(use support/ledger all-events refusal-code-of research
+                    scratch-ledger session-named)
+
+(use support/decisions decision-id-of proposed-id)
+(use support/rulings added-ruling superseding-ruling)
+
+(defn accepted-id (settings)
+  (let (id (proposed-id settings))
+    (unwrap-ok (accept-decision settings
+                                (clone id)
+                                (->acceptance :option (option-choice/by-number
+                                                        1)
+                                              :justification (str "Because.")
+                                              :consequences (str "Move the sessions."))))
+    id))
+
+(defn event-types (settings)
+  (collect (map (iter (unwrap-ok (all-events settings)))
+             (fn (event) (:type event)))))
+
+(defn last-event-type (settings)
+  (:type (unwrap (last (unwrap-ok (all-events settings))))))
+
+(defn notified-unread ()
+  (delivery/unread (->awaited-read :manager (session-named "manager")
+                                   :notice (notice/sent (fixed-clock)))))
+
+(defn fixed-clock ()
+  (->timestamp :value (str "2026-03-03T00:00:00Z")))
+
+(deftest a-notice-to-the-manager-records-its-time-and-an-event
+  (let (settings (scratch-ledger "notify-decision-manager")
+        id (accepted-id (ref settings))
+        notified (unwrap-ok (notify-decision (ref settings)
+                                             (ref id)
+                                             (session-named "manager"))))
+    (assert (= (:delivery notified) (notified-unread)))
+    (assert (= (:delivery (unwrap-ok (show-decision (ref settings) (clone id))))
+               (notified-unread)))
+    (assert (= (last-event-type (ref settings))
+               event-type/decision-notified))))
+
+(deftest each-notice-records-its-own-event
+  (let (settings (scratch-ledger "notify-decision-twice")
+        id (accepted-id (ref settings)))
+    (unwrap-ok (notify-decision (ref settings)
+                                (ref id)
+                                (session-named "manager")))
+    (unwrap-ok (notify-decision (ref settings)
+                                (ref id)
+                                (session-named "manager")))
+    (assert (= (count (filter (iter (event-types (ref settings)))
+                        (fn (type)
+                          (= (deref type) event-type/decision-notified))))
+               2))))
+
+(deftest the-managers-read-keeps-the-last-notice
+  (let (settings (scratch-ledger "notify-decision-then-read")
+        id (accepted-id (ref settings)))
+    (unwrap-ok (notify-decision (ref settings)
+                                (ref id)
+                                (session-named "manager")))
+    (assert (= (:delivery (unwrap-ok (read-decision (ref settings)
+                                                    (ref id)
+                                                    (session-named "manager"))))
+               (delivery/read (->manager-read :session (session-named "manager")
+                                              :at (fixed-clock)
+                                              :notice (notice/sent (fixed-clock))))))))
+
+(deftest a-notice-to-another-session-is-refused
+  (let (settings (scratch-ledger "notify-decision-other")
+        id (accepted-id (ref settings)))
+    (assert (= (refusal-code-of (notify-decision (ref settings)
+                                                 (ref id)
+                                                 (session-named "worker")))
+               (some (str "notice-not-manager"))))))
+
+(deftest a-notice-of-a-read-decision-is-refused
+  (let (settings (scratch-ledger "notify-decision-read")
+        id (accepted-id (ref settings)))
+    (unwrap-ok (read-decision (ref settings)
+                              (ref id)
+                              (session-named "manager")))
+    (assert (= (refusal-code-of (notify-decision (ref settings)
+                                                 (ref id)
+                                                 (session-named "manager")))
+               (some (str "delivery-not-listed"))))))
+
+(deftest a-notice-of-a-proposed-decision-is-refused
+  (let (settings (scratch-ledger "notify-decision-proposed")
+        id (proposed-id (ref settings)))
+    (assert (= (refusal-code-of (notify-decision (ref settings)
+                                                 (ref id)
+                                                 (session-named "manager")))
+               (some (str "delivery-not-listed"))))))
+
+(deftest a-notice-of-an-unknown-decision-is-refused
+  (let (settings (scratch-ledger "notify-decision-unknown"))
+    (assert (= (refusal-code-of (notify-decision (ref settings)
+                                                 (ref (decision-id-of
+                                                        "rm-ffff"))
+                                                 (session-named "manager")))
+               (some (str "decision-not-found"))))))
+
+(deftest a-notice-of-a-superseding-ruling-records-its-time-and-an-event
+  (let (settings (scratch-ledger "notify-ruling-manager")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (as-str (:id first)))
+        notified (unwrap-ok (notify-ruling (ref settings)
+                                           (as-str (:id second))
+                                           (session-named "manager"))))
+    (assert (= (:delivery notified) (notified-unread)))
+    (assert (= (:delivery (unwrap-ok (show-ruling (ref settings)
+                                                  (as-str (:id second)))))
+               (notified-unread)))
+    (assert (= (last-event-type (ref settings))
+               event-type/ruling-notified))))
+
+(deftest a-notice-of-a-ruling-that-supersedes-nothing-is-refused
+  (let (settings (scratch-ledger "notify-ruling-not-due")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item)))
+    (assert (= (refusal-code-of (notify-ruling (ref settings)
+                                               (as-str (:id first))
+                                               (session-named "manager")))
+               (some (str "delivery-not-listed"))))))
+
+(deftest a-notice-of-a-ruling-to-another-session-is-refused
+  (let (settings (scratch-ledger "notify-ruling-other")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (as-str (:id first))))
+    (assert (= (refusal-code-of (notify-ruling (ref settings)
+                                               (as-str (:id second))
+                                               (session-named "worker")))
+               (some (str "notice-not-manager"))))))
+
+(deftest a-notice-of-an-unknown-ruling-is-refused
+  (let (settings (scratch-ledger "notify-ruling-unknown"))
+    (assert (= (refusal-code-of (notify-ruling (ref settings)
+                                               "rm-rfff"
+                                               (session-named "manager")))
+               (some (str "ruling-not-found"))))))

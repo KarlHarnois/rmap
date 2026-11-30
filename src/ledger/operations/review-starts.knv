@@ -1,11 +1,15 @@
 (module
-  "Starts a reviewer session's live review session on a build's pull request, in one transaction with its event. It never moves the item.")
+  "Starts a reviewer session's live review session on a build's pull request, in one transaction with its event, and hands back the earlier reviews of that pull request with their findings and the dismissed reviews on its head. It never moves the item.")
 
-(use ledger/model session)
+(use ledger/model item-id session)
+(use ledger/model/items review-kind)
 
-(use ledger/model/pull-requests ->started-review
+(use ledger/model/pull-requests ->started-review head
+                                pull-request
                                 review-start-request
                                 started-review)
+
+(use ledger/core/head-dismissals dismissals-of)
 
 (use ledger/core/review-starts approved-review-start
                                review-start-session)
@@ -24,8 +28,9 @@
                             live-session-named?
                             start-session)
 
+(use ledger/sqlite/review-sessions store-review-kind)
 (use ledger/sqlite/snapshot load-snapshot)
-(use ledger/sqlite/connection connection)
+(use ledger/sqlite/connection connection database-error)
 (use ledger/failure failure)
 
 (export start-review)
@@ -63,14 +68,46 @@
         (let-try (_ (start-session connection
                                    (ref (:id item))
                                    (ref session))
+                  _ (store-declared-kind connection
+                                         (ref (:id item))
+                                         (ref (:reviewer request))
+                                         (:kind request))
                   _ (record transaction
-                            (review-started (ref item) (ref session))))
-          (ok (->started-review :item item :session session)))))))
+                            (review-started (ref item)
+                                            (ref session)
+                                            (:kind request))))
+          (ok (->started-review :item item
+                                :session session
+                                :earlier-reviews (pull-request-reviews (ref pull-request))
+                                :dismissals (dismissals-of (ref pull-request)))))))))
+
+(type store-declared-kind
+  (fn ((ref connection)
+       (ref item-id)
+       (ref session)
+       (option review-kind))
+    (result unit database-error)))
+
+(defn store-declared-kind (connection item reviewer kind)
+  (match kind
+    ((some declared)
+     (let-try (_ (store-review-kind connection item reviewer declared))
+       (ok (do))))
+    (none (ok (do)))))
+
+(type pull-request-head
+  (fn ((ref (option pull-request)))
+    (option head)))
 
 (defn pull-request-head (pull-request)
   (match pull-request
     ((some present) (some (clone (:head present))))
     (none none)))
+
+(defn pull-request-reviews (pull-request)
+  (match pull-request
+    ((some present) (clone (:reviews present)))
+    (none (vec))))
 
 (type check-name-free
   (fn ((ref connection) (ref session))

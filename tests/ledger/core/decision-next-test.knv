@@ -1,10 +1,14 @@
-(use ledger/model ->decision-id ->roadmap-id ->timestamp
-                  decision-status kind status)
+(use ledger/model ->decision-id ->roadmap-id ->session
+                  ->timestamp decision-status item kind
+                  status)
 
-(use ledger/core/actions action)
+(use ledger/model/decisions decision)
+(use ledger/core/actions action actor next-action)
+(use ledger/model/deliveries ->manager-read delivery notice)
+(use ledger/core/manager-reads due-to)
 
 (use ledger/core/decision-next decision-entries
-                               raised-proposed
+                               decision-next raised-proposed
                                raised-rejected)
 
 (use support/decisions sample-decision)
@@ -20,18 +24,32 @@
   (assoc decision
          :asked-at (some (->timestamp :value (str at)))))
 
+(type entry-ids
+  (fn ((ref (vec decision-next)))
+    (vec string)))
+
 (defn entry-ids (entries)
   (collect (map (iter entries)
              (fn (entry)
                (clone (:value (:decision entry)))))))
+
+(type entry-by
+  (fn ((ref (vec decision-next)) (ref str))
+    decision-next))
 
 (defn entry-by (entries id)
   (clone (unwrap (find (iter entries)
                    (fn (entry)
                      (= (:value (:decision entry)) (str id)))))))
 
+(type sole-action
+  (fn ((ref decision-next)) next-action))
+
 (defn sole-action (entry)
   (clone (unwrap (first (:actions entry)))))
+
+(type raised-by
+  (fn ((ref item) decision-status) decision))
 
 (defn raised-by (item status)
   (assoc (sample-decision status)
@@ -113,3 +131,31 @@
                1))
     (assert (= (len (raised-rejected (ref decisions) (ref item)))
                1))))
+
+(deftest a-settled-decision-the-manager-has-not-read-is-listed-for-delivery
+  (let (road (roadmap-of "rm-road" "manager")
+        unread (assoc (decision-with "rm-d1"
+                                     decision-status/accepted
+                                     "2026-01-01T00:00:00Z")
+                      :delivery (due-to (ref (->session :name (str
+                                                                "manager")))))
+        entries (decision-entries (ref road)
+                                  (ref (vec unread)))
+        planned (sole-action (ref (entry-by (ref entries) "rm-d1"))))
+    (assert (= (:action planned) action/deliver-decision))
+    (assert (= (:actor planned) actor/controller))
+    (assert (= (:session planned)
+               (some (->session :name (str "manager")))))
+    (assert (= (:notice planned) (some notice/unsent)))))
+
+(deftest a-settled-decision-the-manager-has-read-is-not-listed
+  (let (road (roadmap-of "rm-road" "manager")
+        read (assoc (decision-with "rm-d1"
+                                   decision-status/rejected
+                                   "2026-01-01T00:00:00Z")
+                    :delivery (delivery/read (->manager-read
+                                               :session (->session :name (str "manager"))
+                                               :at (->timestamp :value (str "2026-01-02T00:00:00Z"))
+                                               :notice notice/unsent))))
+    (assert (empty? (decision-entries (ref road)
+                                      (ref (vec read)))))))

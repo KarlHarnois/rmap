@@ -1,0 +1,54 @@
+(use json/value parse-json)
+(use ledger/api ->finding-draft ->review-id)
+(use ledger/model/findings finding-kind)
+(use cli/findings-document-json json->finding-drafts)
+
+(defn drafts-of (text)
+  (json->finding-drafts (ref (unwrap-ok (parse-json text)))))
+
+(deftest a-document-gives-one-draft-per-finding
+  (assert (= (drafts-of "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"loop\", \"file\": \"src/x.knv\", \"line\": 12}, {\"kind\": \"non-blocking\", \"text\": \"name\"}]}")
+             (ok (vec (->finding-draft :kind finding-kind/blocking
+                                       :file (some (str "src/x.knv"))
+                                       :line (some 12)
+                                       :text (str "loop")
+                                       :rebuts none
+                                       :rebuttal none)
+                      (->finding-draft :kind finding-kind/non-blocking
+                                       :file none
+                                       :line none
+                                       :text (str "name")
+                                       :rebuts none
+                                       :rebuttal none))))))
+
+(deftest a-document-needs-a-findings-list
+  (assert (= (drafts-of "{}")
+             (err (str "the findings document needs \"findings\" as a list")))))
+
+(deftest a-finding-needs-a-known-kind
+  (assert
+    (= (drafts-of "{\"findings\": [{\"kind\": \"minor\", \"text\": \"x\"}]}")
+       (err (str "finding 1 needs \"kind\" as blocking or non-blocking")))))
+
+(deftest a-finding-needs-text
+  (assert (= (drafts-of "{\"findings\": [{\"kind\": \"blocking\"}]}")
+             (err (str "finding 1 needs \"text\" as text")))))
+
+(deftest a-finding-line-must-be-a-whole-number
+  (assert (= (drafts-of "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"x\", \"file\": \"a\", \"line\": \"3\"}]}")
+             (err (str
+                    "finding 1 gives \"line\" that is not a whole number")))))
+
+(deftest a-finding-reads-the-review-it-rebuts-and-its-rebuttal
+  (assert (= (drafts-of "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"loop\", \"rebuts\": 4, \"rebuttal\": \"it still loops\"}]}")
+             (ok (vec (->finding-draft :kind finding-kind/blocking
+                                       :file none
+                                       :line none
+                                       :text (str "loop")
+                                       :rebuts (some (->review-id :value 4))
+                                       :rebuttal (some (str "it still loops"))))))))
+
+(deftest a-rebuts-that-is-not-a-whole-number-is-refused
+  (assert (= (drafts-of "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"loop\", \"rebuts\": \"four\"}]}")
+             (err (str
+                    "finding 1 gives \"rebuts\" that is not a whole number")))))

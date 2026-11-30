@@ -1,13 +1,16 @@
 (module
-  "Turns the next entries for items and proposed decisions into the JSON objects `rmap next` prints.")
+  "Turns the next entries for items, decisions and rulings into the JSON objects `rmap next` prints.")
 
-(use json/value array int->json json object text->json)
+(use json/value array json object text->json)
 
-(use ledger/api action-names actor-names case-name
+(use ledger/api case-name decision-next
                 decision-status-names kind-names next-entry
-                report-id status-names)
+                next-item status-names)
 
-(use cli/blockage-json blockage-fields)
+(use cli/next-action-json next-action->json)
+(use cli/decision-option-json option-summary->json)
+(use cli/item-notice-json item-notices->json)
+(use cli/decision-notice-json decision-notices->json)
 
 (export next-entry->json)
 
@@ -15,7 +18,12 @@
   (match entry
     ((next-entry/listed-item item) (next-item->json item))
     ((next-entry/listed-decision decision)
-     (decision-next->json decision))))
+     (decision-next->json decision))
+    ((next-entry/listed-ruling ruling)
+     (ruling-next->json ruling))))
+
+(type next-item->json
+  (fn ((ref next-item)) json))
 
 (defn next-item->json (entry)
   (let (item (ref (:item entry)))
@@ -31,7 +39,12 @@
                        (text->json (as-str (:title item))))
                  (pair (str "actions")
                        (array (collect (map (iter (:actions entry))
-                                            next-action->json))))))))
+                                            next-action->json))))
+                 (pair (str "notices")
+                       (item-notices->json (ref (:notices entry))))))))
+
+(type decision-next->json
+  (fn ((ref decision-next)) json))
 
 (defn decision-next->json (entry)
   (object (vec (pair (str "decision")
@@ -45,48 +58,26 @@
                      (text->json (str "decision")))
                (pair (str "title")
                      (text->json (as-str (:title entry))))
+               (pair (str "options")
+                     (array (collect (map (iter (:options entry))
+                                          option-summary->json))))
+               (pair (str "actions")
+                     (array (collect (map (iter (:actions entry))
+                                          next-action->json))))
+               (pair (str "notices")
+                     (decision-notices->json (ref (:notices entry)))))))
+
+(defn ruling-next->json (entry)
+  (object (vec (pair (str "ruling")
+                     (text->json (as-str (:ruling entry))))
+               (pair (str "roadmap")
+                     (text->json (as-str (:name (:roadmap entry)))))
+               (pair (str "kind")
+                     (text->json (str "ruling")))
+               (pair (str "item")
+                     (text->json (as-str (:value (:item entry)))))
+               (pair (str "title")
+                     (text->json (as-str (:question entry))))
                (pair (str "actions")
                      (array (collect (map (iter (:actions entry))
                                           next-action->json)))))))
-
-(defn next-action->json (planned)
-  (object (-> (vec (pair (str "action")
-                         (text->json (case-name action-names
-                                                (:action planned))))
-                   (pair (str "actor")
-                         (text->json (case-name actor-names (:actor planned)))))
-              (with-session (ref (:session planned)))
-              (with-reasons (ref (:reasons planned)))
-              (with-report (ref (:report planned))))))
-
-(defn with-session (fields session)
-  (match session
-    ((some present)
-     (appended fields
-               (pair (str "session")
-                     (text->json (as-str (:name present))))))
-    (none fields)))
-
-(defn with-reasons (fields reasons)
-  (match reasons
-    ((some blockage)
-     (appended fields
-               (pair (str "reasons")
-                     (object (blockage-fields blockage)))))
-    (none fields)))
-
-(type with-report
-  (fn ((vec (pair string json))
-       (ref (option report-id)))
-    (vec (pair string json))))
-
-(defn with-report (fields report)
-  (match report
-    ((some id)
-     (appended fields
-               (pair (str "report")
-                     (int->json (:value id)))))
-    (none fields)))
-
-(defn appended (fields field)
-  (let (all fields) (push! all field) all))

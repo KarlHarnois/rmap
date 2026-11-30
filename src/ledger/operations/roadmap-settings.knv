@@ -1,10 +1,20 @@
 (module
-  "Sets or clears a roadmap's max active cap in one transaction with its event.")
+  "Changes a roadmap's max active cap and manager session in one transaction with their events. A new manager takes the unread deliveries, and the notices about items and proposed decisions sent to the former manager are cleared.")
 
 (use ledger/model roadmap timestamp)
-(use ledger/core/max-active check-max-active)
-(use ledger/roadmap-events roadmap-max-active-changed)
-(use ledger/sqlite/roadmaps update-roadmap-max-active)
+(use ledger/model/events event-draft)
+
+(use ledger/model/roadmap-changes ->manager-handover
+                                  manager-handover
+                                  redelivery roadmap-change)
+
+(use ledger/core/roadmap-changes changed-roadmap)
+(use ledger/roadmap-events roadmap-settings-events)
+(use ledger/sqlite/roadmaps update-roadmap-settings)
+(use ledger/sqlite/delivery-redirects redirect-unread-deliveries)
+(use ledger/sqlite/item-notices clear-roadmap-item-notices)
+(use ledger/sqlite/decision-notices clear-roadmap-decision-notices)
+(use ledger/sqlite/connection connection database-error)
 (use ledger/operations/lookups roadmap-required)
 
 (use ledger/operations/transaction in-transaction now record
@@ -12,33 +22,82 @@
 
 (use ledger/failure failure)
 
-(export cap-result set-max-active)
+(export ->roadmap-update change-roadmap roadmap-update)
 
-(defstruct cap-result
+(defstruct roadmap-update
+  :earlier roadmap
   :roadmap roadmap
   :changed-at (option timestamp))
 
-(defn set-max-active (settings name change)
+(defn change-roadmap (settings name change)
   (in-transaction settings
     (fn (transaction)
-      (apply-change transaction (as-str name) change))))
+      (apply-change transaction (as-str name) (ref change)))))
 
 (type apply-change
   (fn ((ref transaction)
        (ref str)
-       (option int))
-    (result cap-result failure)))
+       (ref roadmap-change))
+    (result roadmap-update failure)))
 
-(defn apply-change (transaction name max-active)
-  (let-try (_ (check-max-active max-active)
-            before (roadmap-required (ref (:connection transaction)) name))
-    (if (= (:max-active before) max-active)
-      (ok (->cap-result :roadmap (clone before) :changed-at none))
-      (let (after (assoc (clone before) :max-active (clone max-active)))
-        (let-try (_ (update-roadmap-max-active (ref (:connection transaction))
-                                               (ref after))
-                  _ (record transaction
-                            (roadmap-max-active-changed (ref before)
-                                                        (ref after))))
-          (ok (->cap-result :roadmap after
-                            :changed-at (some (now transaction)))))))))
+(defn apply-change (transaction name change)
+  (let-try (before (roadmap-required (ref (:connection transaction)) name)
+            after (changed-roadmap (ref before) change))
+    (if (= before after)
+      (ok (->roadmap-update :earlier before
+                            :roadmap after
+                            :changed-at none))
+      (store-change transaction before after))))
+
+(type store-change
+  (fn ((ref transaction) roadmap roadmap)
+    (result roadmap-update failure)))
+
+(defn store-change (transaction before after)
+  (let-try (_ (update-roadmap-settings (ref (:connection transaction))
+                                       (ref after))
+            redelivered (redirect-unread-deliveries (ref (:connection
+                                                           transaction))
+                                                    (ref after))
+            handover (handover-to (ref (:connection transaction))
+                                  (ref before)
+                                  (ref after)
+                                  redelivered)
+            _ (record-all transaction
+                          (roadmap-settings-events (ref before)
+                                                   (ref after)
+                                                   (ref handover))))
+    (ok (->roadmap-update :earlier before
+                          :roadmap after
+                          :changed-at (some (now transaction))))))
+
+(type handover-to
+  (fn ((ref connection)
+       (ref roadmap)
+       (ref roadmap)
+       redelivery)
+    (result manager-handover database-error)))
+
+(defn handover-to (connection before after redelivered)
+  (if (= (:manager before) (:manager after))
+    (ok (->manager-handover :redelivered redelivered
+                            :cleared-notices (vec)
+                            :cleared-decision-notices (vec)))
+    (let-try (items (clear-roadmap-item-notices connection after)
+              decisions (clear-roadmap-decision-notices connection after))
+      (ok (->manager-handover :redelivered redelivered
+                              :cleared-notices items
+                              :cleared-decision-notices decisions)))))
+
+(type record-all
+  (fn ((ref transaction) (vec event-draft))
+    (result unit failure)))
+
+(defn record-all (transaction drafts)
+  (loop (pending drafts)
+    (if (empty? pending)
+      (ok (do))
+      (let (rest pending
+            draft (remove-at! rest 0))
+        (let-try (_ (record transaction draft))
+          (recur rest))))))

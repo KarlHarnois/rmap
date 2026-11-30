@@ -1,4 +1,5 @@
-(use json/value copy-of field json->int)
+(use support/design-terms design-off-terms)
+(use json/value copy-of field json->int json->items)
 
 (use ledger/model ->item-id ->session ->timestamp
                   ->work-session kind runtime session-kind
@@ -12,6 +13,10 @@
                                 ->review-id review-kind
                                 verdict)
 
+(use ledger/model/findings ->finding ->finding-id ->rebuttal
+                           ->review-id finding-kind
+                           finding-place)
+
 (use ledger/core/pull-requests pr-change)
 
 (use ledger/pull-request-events head-recorded
@@ -22,7 +27,8 @@
 (use ledger/core/session-changes session-change)
 (use ledger/move-events ->applied-move)
 (use ledger/changes payload-with-changes)
-(use ledger/names case-name event-type-names)
+(use ledger/names case-name)
+(use ledger/event-type-names event-type-names)
 (use support/items claimed work-item)
 (use support/payloads columns side-int side-text)
 
@@ -35,7 +41,8 @@
                         (work-item "rm-0001" kind/build status/in-review)))
                  (ref (review))
                  (ref (finished))
-                 (ref (opened))))
+                 (ref (opened))
+                 (ref none)))
 
 (defn payload-of (existing change)
   (payload-with-changes (ref (pr-change-columns (ref existing)
@@ -48,7 +55,9 @@
                   :pr-number (->pr-number :value 12)
                   :head (->head :sha (str first-sha))
                   :opened-at (at)
-                  :reviews (vec)))
+                  :reviews (vec)
+                  :review-sessions (vec)
+                  :design-terms (design-off-terms)))
 
 (defn review ()
   (->review :id (->review-id :value 4)
@@ -58,7 +67,11 @@
             :kind review-kind/design
             :head (->head :sha (str first-sha))
             :verdict verdict/approve
-            :created-at (at)))
+            :created-at (at)
+            :findings (vec)
+            :accepted-dismissals (vec)
+            :dismissal none
+            :carried none))
 
 (defn finished ()
   (->session-end :reason end-reason/finished :at (at)))
@@ -86,6 +99,13 @@
                               (ref (at))))
       (ref none)
       (ref (opened)))))
+
+(defn finding-numbered (id)
+  (->finding :id (->finding-id :value id)
+             :kind finding-kind/non-blocking
+             :place finding-place/unplaced
+             :text (str "a nit")
+             :rebuttal none))
 
 (deftest an-opened-pull-request-inserts-its-number-head-and-time
   (let (payload (payload-of none
@@ -128,7 +148,8 @@
   (let (draft (review-started (ref (claimed (work-item "rm-0001"
                                                        kind/build
                                                        status/in-review)))
-                              (ref (review-session))))
+                              (ref (review-session))
+                              none))
     (assert (= (case-name event-type-names (:type draft))
                "review-started"))
     (assert (= (columns (copy-of (ref (:payload draft))))
@@ -139,12 +160,45 @@
                     (str "session_kind")
                     (str "started_at"))))))
 
+(deftest a-review-started-event-records-the-declared-review-kind
+  (let (draft (review-started (ref (claimed (work-item "rm-0001"
+                                                       kind/build
+                                                       status/in-review)))
+                              (ref (review-session))
+                              (some review-kind/design)))
+    (assert (= (side-text (copy-of (ref (:payload draft)))
+                          "review_kind" "new")
+               (some (str "design"))))))
+
 (deftest a-review-event-names-the-review-and-the-pull-request
   (let (payload (copy-of (ref (:payload (reviewed-draft)))))
     (assert (= (json->int (ref (unwrap (field (ref payload) "review_id"))))
                (some 4)))
     (assert (= (json->int (ref (unwrap (field (ref payload) "pr_number"))))
                (some 12)))))
+
+(deftest a-review-event-lists-its-finding-ids
+  (let (draft (item-reviewed (ref (claimed (work-item "rm-0001"
+                                                      kind/build
+                                                      status/in-review)))
+                             (ref (assoc (review)
+                                         :findings (vec (finding-numbered 7)
+                                                        (finding-numbered 8))))
+                             (ref (finished))
+                             (ref (opened))
+                             (ref none))
+        payload (copy-of (ref (:payload draft)))
+        ids (unwrap (json->items (ref (unwrap (field (ref payload)
+                                                     "findings"))))))
+    (assert (= (collect (map (iter ids)
+                          (fn (id) (unwrap (json->int id)))))
+               (vec 7 8)))))
+
+(deftest a-review-event-without-findings-lists-none
+  (let (payload (copy-of (ref (:payload (reviewed-draft))))
+        ids (unwrap (json->items (ref (unwrap (field (ref payload)
+                                                     "findings"))))))
+    (assert (empty? ids))))
 
 (deftest a-recorded-head-event-moves-the-status-and-the-head
   (let (draft (head-recorded-draft))
@@ -174,3 +228,31 @@
                (vec (str "end_reason")
                     (str "ended_at")
                     (str "status"))))))
+
+(deftest a-review-event-lists-its-rebuttals-and-accepted-dismissals
+  (let (rebutting (assoc (finding-numbered 7)
+                         :rebuttal (some (->rebuttal :rebuts (->review-id
+                                                               :value 2)
+                                                     :text (str "it still loops"))))
+        draft (item-reviewed
+                (ref (claimed
+                       (work-item "rm-0001" kind/build status/in-review)))
+                (ref (assoc (review)
+                            :findings (vec rebutting)
+                            :accepted-dismissals (vec (->review-id :value 3))))
+                (ref (finished))
+                (ref (opened))
+                (ref none))
+        payload (copy-of (ref (:payload draft)))
+        rebuttal (copy-of (unwrap (first (unwrap (json->items
+                                                   (ref (unwrap (field (ref payload)
+                                                                       "rebuttals"))))))))
+        accepted (unwrap (json->items (ref (unwrap (field
+                                                     (ref payload)
+                                                     "accepted_dismissals"))))))
+    (assert (= (json->int (ref (unwrap (field (ref rebuttal)
+                                              "rebuts_review_id"))))
+               (some 2)))
+    (assert (= (collect (map (iter accepted)
+                          (fn (id) (unwrap (json->int id)))))
+               (vec 3)))))

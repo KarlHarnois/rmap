@@ -1,5 +1,5 @@
 (module
-  "Opens the ledger and runs each write in one transaction that also records its event.")
+  "Opens the ledger and runs each write in one transaction that also records its event and clears the notices whose lines in rmap next the write changed.")
 
 (use ledger/model timestamp)
 (use ledger/failure failure)
@@ -16,6 +16,10 @@
 (use ledger/sqlite/migration-sources migration-sources)
 (use ledger/sqlite/events append-event)
 (use ledger/sqlite/generated database-now)
+
+(use ledger/operations/notice-resets clear-moved-notices
+                                     noticed-lines)
+
 (use files/presence file-presence file-presence-at)
 
 (export ->settings clock connect in-read-transaction
@@ -49,7 +53,8 @@
                                                              settings))))))))
 
 (defn in-transaction (settings work)
-  (run-transaction settings begin work))
+  (run-transaction settings begin
+    (fn (transaction) (with-notice-resets transaction work))))
 
 (defn in-read-transaction (settings work)
   (run-transaction settings begin-read work))
@@ -66,6 +71,20 @@
                             (ref (:stamp transaction))
                             (ref draft)))
     (ok (do))))
+
+(type with-notice-resets
+  (where (a)
+    (fn ((ref transaction)
+         (fn ((ref transaction))
+           (result a failure)))
+      (result a failure))))
+
+(defn with-notice-resets (transaction work)
+  (let-try (before (noticed-lines (ref (:connection transaction)))
+            outcome (work transaction)
+            _ (clear-moved-notices (ref (:connection transaction))
+                                   (ref before)))
+    (ok outcome)))
 
 (type open-ledger
   (fn ((ref settings))

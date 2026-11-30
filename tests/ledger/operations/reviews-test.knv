@@ -1,11 +1,17 @@
 (use json/value copy-of)
 
 (use ledger/api ->item-id ->review-start-request ->session
-                claim-item clock record-head record-review
-                show-item)
+                clock review-request settings)
 
+(use ledger/delivery-api dismiss record-head record-review)
+(use ledger/api ->dismissal-request ->review-id)
+
+(use ledger/model/findings ->finding-draft ->rebuttal
+                           finding-kind)
+
+(use ledger/state claim-item show-item)
 (use ledger/model ->timestamp claim kind status)
-(use ledger/model/pull-requests verdict)
+(use ledger/model/pull-requests review-kind verdict)
 (use ledger/sqlite/connection open query)
 
 (use ledger/sqlite/rows optional-text-cell rows->values
@@ -17,9 +23,25 @@
                     claimed item-draft refusal-code-of
                     scratch-ledger)
 
-(use support/pull-requests first-head in-review-build
-                           review-as review-start-as
-                           second-head start-review-result)
+(use support/pull-requests blocking-finding first-head
+                           in-review-build review-as
+                           review-start-as second-head
+                           start-review-of-kind
+                           start-review-result)
+
+(defn dismissed-changes (settings)
+  (let (id (build-in-review settings))
+    (review-start-as settings (ref id) "r1")
+    (unwrap-ok (record-review
+                 settings
+                 (review-as (ref id) "r1" verdict/changes first-head)))
+    (unwrap-ok (dismiss settings
+                        (->dismissal-request :item (clone id)
+                                             :review (->review-id :value 1)
+                                             :reason (str
+                                                       "the finding is wrong")
+                                             :by (->session :name (str "manager")))))
+    id))
 
 (defn build-in-review (settings)
   (in-review-build settings
@@ -30,6 +52,15 @@
 (defn with-clock (settings at)
   (assoc (clone settings)
          :clock (clock/fixed (->timestamp :value at))))
+
+(defn live-review-session-count (settings)
+  (let (sessions (review-sessions settings))
+    (count (filter (iter sessions)
+             (fn (row) (none? (at row 3)))))))
+
+(type review-sessions
+  (fn ((ref settings))
+    (vec (vec (option string)))))
 
 (defn review-sessions (settings)
   (let (connection (unwrap-ok (open (as-str (:database-path settings))))
@@ -51,6 +82,24 @@
 (defn last-payload (settings)
   (let (events (unwrap-ok (all-events settings)))
     (copy-of (ref (:payload (unwrap (last events)))))))
+
+(type with-findings (fn (review-request _) review-request))
+
+(defn with-findings (request findings)
+  (assoc request :findings findings))
+
+(defn rebutting-finding ()
+  (->finding-draft :kind finding-kind/blocking
+                   :file none
+                   :line none
+                   :text (str "the loop never ends")
+                   :rebuts (some (->review-id :value 1))
+                   :rebuttal (some (str "it still loops on an empty list"))))
+
+(defn record-review-after-start (settings id reviewer)
+  (review-start-as settings id reviewer)
+  (record-review settings
+                 (review-as id reviewer verdict/approve first-head)))
 
 (deftest a-review-is-recorded-without-moving-the-build
   (let (settings (scratch-ledger "review-recorded")
@@ -249,3 +298,144 @@
                                            "other-item-worker"
                                            verdict/approve
                                            first-head))))))
+
+(deftest a-review-stores-its-findings-with-the-verdict
+  (let (settings (scratch-ledger "review-findings-stored")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (let (recorded (unwrap-ok
+                     (record-review
+                       (ref settings)
+                       (review-as (ref id) "r1" verdict/changes first-head)))
+          stored (unwrap (first (:reviews (:pull-request recorded)))))
+      (assert (= (len (:findings (:review recorded)))
+                 1))
+      (assert (= (:findings stored)
+                 (:findings (:review recorded)))))))
+
+(deftest a-refused-review-writes-nothing-and-keeps-the-session-live
+  (let (settings (scratch-ledger "review-findings-refused")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (refusal-code-of
+                 (record-review
+                   (ref settings)
+                   (with-findings
+                     (review-as (ref id) "r1" verdict/approve first-head)
+                     (vec (blocking-finding)))))
+               (some (str "approve-with-blocking-finding"))))
+    (assert (= (live-review-session-count (ref settings)) 1))
+    (let (detail (unwrap-ok (show-item (ref settings) (clone id))))
+      (assert (empty? (:reviews (unwrap (clone (:pull-request detail)))))))))
+
+(deftest a-changes-review-without-a-blocking-finding-is-refused
+  (let (settings (scratch-ledger "review-findings-changes")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (refusal-code-of
+                 (record-review
+                   (ref settings)
+                   (with-findings
+                     (review-as (ref id) "r1" verdict/changes first-head)
+                     (vec))))
+               (some (str "changes-without-blocking-finding"))))
+    (assert (= (live-review-session-count (ref settings)) 1))))
+
+(deftest a-review-start-hands-back-the-earlier-findings
+  (let (settings (scratch-ledger "review-start-earlier")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (unwrap-ok (record-review
+                 (ref settings)
+                 (review-as (ref id) "r1" verdict/changes first-head)))
+    (unwrap-ok (record-head (ref settings)
+                            (clone id)
+                            (str second-head)))
+    (let (started (unwrap-ok
+                    (start-review-result (ref settings) (ref id) "r2")))
+      (assert (= (len (:earlier-reviews started)) 1))
+      (assert (= (len (:findings (at (:earlier-reviews started) 0)))
+                 1)))))
+
+(deftest a-verdict-of-another-kind-than-the-session-started-with-is-refused
+  (let (settings (scratch-ledger "review-kind-mismatch")
+        id (build-in-review (ref settings)))
+    (assert (ok? (start-review-of-kind (ref settings)
+                                       (ref id)
+                                       "r1"
+                                       review-kind/design)))
+    (let (events-before (len (unwrap-ok (all-events (ref settings)))))
+      (assert (= (refusal-code-of
+                   (record-review
+                     (ref settings)
+                     (review-as (ref id) "r1" verdict/approve first-head)))
+                 (some (str "review-kind-mismatch"))))
+      (assert (= (len (unwrap-ok (all-events (ref settings))))
+                 events-before))
+      (assert (= (review-sessions (ref settings))
+                 (vec (vec (some (str "r1"))
+                           (some (str "review"))
+                           (some (str "2026-03-03T00:00:00Z"))
+                           none none)))))))
+
+(deftest a-verdict-of-the-kind-the-session-started-with-is-recorded
+  (let (settings (scratch-ledger "review-kind-match")
+        id (build-in-review (ref settings)))
+    (assert (ok? (start-review-of-kind (ref settings)
+                                       (ref id)
+                                       "r1"
+                                       review-kind/behavior)))
+    (assert (ok? (record-review
+                   (ref settings)
+                   (review-as (ref id) "r1" verdict/approve first-head))))))
+
+(deftest a-review-start-hands-back-the-dismissals-on-the-head
+  (let (settings (scratch-ledger "review-start-dismissals")
+        id (dismissed-changes (ref settings))
+        started (unwrap-ok (start-review-result (ref settings) (ref id) "r2")))
+    (assert (= (len (:dismissals started)) 1))))
+
+(deftest a-changes-that-leaves-a-dismissal-unanswered-writes-nothing
+  (let (settings (scratch-ledger "review-dismissal-unanswered")
+        id (dismissed-changes (ref settings)))
+    (review-start-as (ref settings) (ref id) "r2")
+    (assert (= (refusal-code-of
+                 (record-review
+                   (ref settings)
+                   (review-as (ref id) "r2" verdict/changes first-head)))
+               (some (str "dismissal-unaddressed"))))
+    (assert (= (live-review-session-count (ref settings)) 1))))
+
+(deftest a-changes-that-rebuts-the-dismissal-stores-the-rebuttal
+  (let (settings (scratch-ledger "review-dismissal-rebutted")
+        id (dismissed-changes (ref settings)))
+    (review-start-as (ref settings) (ref id) "r2")
+    (let (recorded (unwrap-ok
+                     (record-review
+                       (ref settings)
+                       (with-findings
+                         (review-as (ref id) "r2" verdict/changes first-head)
+                         (vec (rebutting-finding)))))
+          stored (unwrap (last (:reviews (:pull-request recorded)))))
+      (assert (= (:rebuttal (unwrap (first (:findings stored))))
+                 (some (->rebuttal :rebuts (->review-id :value 1)
+                                   :text (str "it still loops on an empty list"))))))))
+
+(deftest a-changes-that-accepts-the-dismissal-stores-the-acceptance
+  (let (settings (scratch-ledger "review-dismissal-accepted")
+        id (dismissed-changes (ref settings)))
+    (review-start-as (ref settings) (ref id) "r2")
+    (let (recorded (unwrap-ok
+                     (record-review
+                       (ref settings)
+                       (assoc
+                         (review-as (ref id) "r2" verdict/changes first-head)
+                         :accepted-dismissals (vec (->review-id :value 1)))))
+          stored (unwrap (last (:reviews (:pull-request recorded)))))
+      (assert (= (:accepted-dismissals stored)
+                 (vec (->review-id :value 1)))))))
+
+(deftest an-approve-on-a-head-with-a-dismissal-needs-no-answer
+  (let (settings (scratch-ledger "review-dismissal-approve")
+        id (dismissed-changes (ref settings)))
+    (assert (ok? (record-review-after-start (ref settings) (ref id) "r2")))))

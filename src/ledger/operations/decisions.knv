@@ -1,25 +1,24 @@
 (module
-  "Proposes a decision and revises a proposed one, each in one transaction with its event.")
+  "Proposes a decision in one transaction with its event.")
 
 (use ledger/model ->decision-id roadmap-id)
 (use ledger/model/decisions decision)
+(use ledger/core/option-ids with-recommended-number)
 
-(use ledger/core/decisions ->decision-stamp check-revisable
+(use ledger/operations/decision-options check-options
+                                        fresh-option-ids
+                                        raiser-of)
+
+(use ledger/core/decisions ->decision-stamp
                            check-supersede-target
-                           decision-revision new-decision
-                           proposed-decision
-                           revised-decision
-                           supersedes-change)
+                           new-decision proposed-decision)
 
 (use ledger/core/decision-placement check-blocks
                                     check-raising-item)
 
 (use ledger/core/proposals check-proposal)
 (use ledger/core/new-items distinct)
-
-(use ledger/sqlite/decisions insert-decision
-                             update-decision)
-
+(use ledger/sqlite/decisions insert-decision)
 (use ledger/sqlite/snapshot load-snapshot)
 (use ledger/sqlite/generated fresh-id)
 
@@ -31,12 +30,10 @@
 (use ledger/operations/lookups existing-decision
                                roadmap-id-named)
 
-(use ledger/decision-events decision-proposed
-                            decision-revised)
-
+(use ledger/decision-events decision-proposed)
 (use ledger/sqlite/connection connection)
 
-(export propose-decision revise-decision)
+(export check-supersedes propose-decision)
 
 (type propose-decision
   (fn ((ref settings) new-decision)
@@ -49,20 +46,28 @@
                        (assoc request
                               :blocks (distinct (ref (:blocks request))))))))
 
-(type revise-decision
-  (fn ((ref settings) decision-revision)
-    (result decision failure)))
-
-(defn revise-decision (settings revision)
-  (in-transaction settings
-    (fn (transaction)
-      (store-revision transaction (ref revision)))))
+(defn check-supersedes (connection roadmap-id target)
+  (match target
+    ((some id)
+     (let-try (found (existing-decision connection id)
+               _ (check-supersede-target (ref found) roadmap-id))
+       (ok (do))))
+    (none (ok (do)))))
 
 (type insert-proposed
   (fn ((ref transaction) new-decision)
     (result decision failure)))
 
 (defn insert-proposed (transaction request)
+  (let-try (proposal (with-recommended-number (clone (:proposal request))))
+    (insert-resolved transaction
+                     (assoc request :proposal proposal))))
+
+(type insert-resolved
+  (fn ((ref transaction) new-decision)
+    (result decision failure)))
+
+(defn insert-resolved (transaction request)
   (let (connection (ref (:connection transaction)))
     (let-try (roadmap-id (roadmap-id-named connection
                                            (as-str (:roadmap request)))
@@ -71,6 +76,12 @@
                                   (ref roadmap-id)
                                   (ref (:supersedes request)))
               _ (check-proposal (ref (:proposal request)))
+              raiser (raiser-of connection (ref (:item request)))
+              _ (check-options (ref (:proposal request))
+                               (ref raiser))
+              fresh (fresh-option-ids connection
+                                      (ref (:proposal request))
+                                      (vec))
               id (fresh-id connection))
       (store-proposed transaction
                       (proposed-decision (ref request)
@@ -79,6 +90,8 @@
                                            :roadmap-id roadmap-id
                                            :roadmap-name (clone (:roadmap
                                                                   request))
+                                           :head (clone (:head raiser))
+                                           :fresh-option-ids fresh
                                            :created-at (now transaction)))))))
 
 (type check-placement
@@ -97,14 +110,6 @@
                             (ref (:blocks request))))
     (ok (do))))
 
-(defn check-supersedes (connection roadmap-id target)
-  (match target
-    ((some id)
-     (let-try (found (existing-decision connection id)
-               _ (check-supersede-target (ref found) roadmap-id))
-       (ok (do))))
-    (none (ok (do)))))
-
 (type store-proposed
   (fn ((ref transaction) decision)
     (result decision failure)))
@@ -114,29 +119,3 @@
                                (ref decision))
             _ (record transaction (decision-proposed (ref decision))))
     (ok decision)))
-
-(type store-revision
-  (fn ((ref transaction) (ref decision-revision))
-    (result decision failure)))
-
-(defn store-revision (transaction revision)
-  (let (connection (ref (:connection transaction)))
-    (let-try (before (existing-decision connection (ref (:id revision)))
-              _ (check-revisable (ref before))
-              _ (check-retarget connection
-                                (ref (:roadmap-id before))
-                                (ref (:supersedes revision)))
-              _ (check-proposal (ref (:proposal revision))))
-      (let (after (revised-decision (ref before) revision))
-        (let-try (_ (update-decision connection (ref after))
-                  _ (record transaction
-                            (decision-revised (ref before) (ref after))))
-          (ok after))))))
-
-(defn check-retarget (connection roadmap-id change)
-  (match change
-    (supersedes-change/keep (ok (do)))
-    (supersedes-change/clear (ok (do)))
-    ((supersedes-change/retarget id)
-     (check-supersedes connection roadmap-id
-                       (ref (some (clone id)))))))

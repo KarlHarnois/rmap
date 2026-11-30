@@ -2,8 +2,13 @@
   "Names each refusal about a build's pull request and its reviews, and gives it a sentence for the user.")
 
 (use ledger/model item-id session status)
+(use ledger/approval-refusal-messages not-approved-message)
+(use ledger/model/items review-kind)
 (use ledger/model/pull-requests approval head pr-number)
-(use ledger/names case-name status-names)
+(use ledger/names case-name review-kind-names status-names)
+
+(use ledger/carry-refusals carry-refusal
+                           carry-refusal->message)
 
 (export pull-request-refusal pull-request-refusal->message)
 
@@ -21,7 +26,14 @@
   (review-not-in-review item-id status)
   (review-already-live session)
   (review-session-required session)
-  (not-approved approval))
+  (blank-finding int)
+  (finding-line-without-file int)
+  (invalid-finding-line int int)
+  approve-with-blocking-finding
+  (changes-without-blocking-finding review-kind)
+  (review-kind-mismatch session review-kind review-kind)
+  (not-approved approval)
+  (carry carry-refusal))
 
 (defn pull-request-refusal->message (refused)
   (match refused
@@ -60,6 +72,14 @@
      (str "the reviewer "
           (:name reviewer)
           " has no live review session for this item"))
+    ((review-kind-mismatch reviewer started recorded)
+     (str "the reviewer "
+          (:name reviewer)
+          " started a "
+          (case-name review-kind-names started)
+          " review, so it cannot record a "
+          (case-name review-kind-names recorded)
+          " review"))
     ((reviewer-not-fresh reviewer reviewed tried)
      (str "the reviewer "
           (:name reviewer)
@@ -67,36 +87,26 @@
           (:sha reviewed)
           " of this pull request, so it cannot review the head "
           (:sha tried)))
-    ((not-approved approval) (not-approved-message approval))))
+    ((blank-finding number)
+     (str "the finding " number
+          " of the findings document has blank text"))
+    ((finding-line-without-file number)
+     (str "the finding " number
+          " of the findings document gives a line and no file"))
+    ((invalid-finding-line number line)
+     (str "the finding " number
+          " of the findings document gives the line " line
+          ", and a line starts at 1"))
+    (approve-with-blocking-finding (str "an approve cannot hold a blocking finding"))
+    ((changes-without-blocking-finding kind)
+     (changes-without-blocking-message kind))
+    ((not-approved approval) (not-approved-message approval))
+    ((carry refused) (carry-refusal->message refused))))
 
-(type not-approved-message
-  (fn ((ref approval)) string))
-
-(defn not-approved-message (approval)
-  (str "the pull request #"
-       (:value (:pr-number approval))
-       " is not approved at its head "
-       (:sha (:head approval))
-       ": "
-       (approval-gap approval)))
-
-(defn approval-gap (approval)
-  (cond
-    ((not (empty? (:changes-requested approval)))
-     (str "changes asked by "
-          (names (ref (:changes-requested approval)))))
-    ((not (empty? (:stale-heads approval)))
-     (str "the reviews are on other heads ("
-          (shas (ref (:stale-heads approval)))
-          ")"))
-    (else (str "no reviewer approved it"))))
-
-(defn names (sessions)
-  (join (collect (map (iter sessions)
-                   (fn (session) (clone (:name session)))))
-        ", "))
-
-(defn shas (heads)
-  (join (collect (map (iter heads)
-                   (fn (head) (clone (:sha head)))))
-        ", "))
+(defn changes-without-blocking-message (kind)
+  (str "a changes verdict on a "
+       (case-name review-kind-names kind)
+       " review needs a blocking finding"
+       (match kind
+         (behavior (str ", or a criterion whose latest verdict from this review session failed on the head"))
+         (design (str "")))))

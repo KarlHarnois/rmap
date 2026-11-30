@@ -1,0 +1,130 @@
+(use ledger/model/findings ->finding ->finding-draft
+                           ->finding-id ->rebuttal
+                           ->review-id finding-kind
+                           finding-place)
+
+(use ledger/refusal refusal)
+(use ledger/pull-request-refusals pull-request-refusal)
+(use ledger/dismissal-refusals dismissal-refusal)
+(use ledger/core/finding-drafts placed-findings)
+
+(defn blocking ()
+  (draft finding-kind/blocking
+         (some (str "src/x.knv"))
+         (some 12)
+         "it breaks"))
+
+(defn non-blocking ()
+  (draft finding-kind/non-blocking none none "a better name"))
+
+(defn draft (kind file line text)
+  (->finding-draft :kind kind
+                   :file file
+                   :line line
+                   :text (str text)
+                   :rebuts none
+                   :rebuttal none))
+
+(defn placed (drafts)
+  (placed-findings (ref drafts) (->finding-id :value 7)))
+
+(defn refused (refused)
+  (err (refusal/pull-request refused)))
+
+(defn rebutting (kind rebuttal)
+  (assoc (draft kind none none "the loop never ends")
+         :rebuts (some (->review-id :value 4))
+         :rebuttal rebuttal))
+
+(defn dismissal-refused (refused)
+  (err (refusal/dismissal refused)))
+
+(deftest findings-take-ids-from-the-first-free-id-in-document-order
+  (let (findings (unwrap-ok (placed (vec (blocking) (non-blocking)))))
+    (assert (= (collect (map (iter findings)
+                          (fn (finding) (:value (:id finding)))))
+               (vec 7 8)))))
+
+(deftest a-finding-keeps-its-file-and-line
+  (assert (= (placed (vec (blocking)))
+             (ok (vec (->finding :id (->finding-id :value 7)
+                                 :kind finding-kind/blocking
+                                 :place (finding-place/at-line (str "src/x.knv")
+                                                               12)
+                                 :text (str "it breaks")
+                                 :rebuttal none))))))
+
+(deftest a-finding-with-a-file-and-no-line-is-placed-in-the-file
+  (let (findings (unwrap-ok (placed (vec (draft finding-kind/non-blocking
+                                                (some (str "README.md"))
+                                                none
+                                                "typo")))))
+    (assert (= (:place (at findings 0))
+               (finding-place/in-file (str "README.md"))))))
+
+(deftest a-finding-with-no-file-is-unplaced
+  (let (findings (unwrap-ok (placed (vec (non-blocking)))))
+    (assert (= (:place (at findings 0)) finding-place/unplaced))))
+
+(deftest a-finding-with-blank-text-is-refused-by-its-number
+  (assert (= (placed (vec (blocking)
+                          (draft finding-kind/blocking none none "  ")))
+             (refused (pull-request-refusal/blank-finding 2)))))
+
+(deftest a-finding-with-a-line-and-no-file-is-refused-by-its-number
+  (assert (= (placed (vec (draft finding-kind/blocking none (some 4) "x")))
+             (refused (pull-request-refusal/finding-line-without-file 1)))))
+
+(deftest a-blank-file-counts-as-no-file
+  (assert (= (placed (vec (draft finding-kind/blocking
+                                 (some (str " "))
+                                 (some 4)
+                                 "x")))
+             (refused (pull-request-refusal/finding-line-without-file 1)))))
+
+(deftest a-blank-file-with-no-line-is-unplaced
+  (let (findings (unwrap-ok (placed (vec (draft finding-kind/blocking
+                                                (some (str ""))
+                                                none
+                                                "x")))))
+    (assert (= (:place (at findings 0)) finding-place/unplaced))))
+
+(deftest a-finding-line-below-one-is-refused-by-its-number
+  (assert (= (placed (vec (blocking)
+                          (draft finding-kind/blocking
+                                 (some (str "src/x.knv"))
+                                 (some 0)
+                                 "x")))
+             (refused (pull-request-refusal/invalid-finding-line 2 0)))))
+
+(deftest line-one-is-a-line
+  (assert (ok? (placed (vec (draft finding-kind/blocking
+                                   (some (str "a"))
+                                   (some 1)
+                                   "x"))))))
+
+(deftest a-blocking-finding-keeps-the-review-it-rebuts-and-its-rebuttal
+  (let (findings (unwrap-ok (placed (vec (rebutting finding-kind/blocking
+                                                    (some (str "it still loops"))))))
+        finding (unwrap (first findings)))
+    (assert (= (:rebuttal finding)
+               (some (->rebuttal :rebuts (->review-id :value 4)
+                                 :text (str "it still loops")))))))
+
+(deftest a-rebuttal-that-is-blank-or-missing-is-refused
+  (assert (= (placed (vec (rebutting finding-kind/blocking (some (str "  ")))))
+             (dismissal-refused (dismissal-refusal/blank-rebuttal 1))))
+  (assert (= (placed (vec (blocking) (rebutting finding-kind/blocking none)))
+             (dismissal-refused (dismissal-refusal/blank-rebuttal 2)))))
+
+(deftest a-rebuttal-without-the-review-it-rebuts-is-refused
+  (assert (= (placed (vec (assoc (blocking)
+                                 :rebuttal (some (str "it loops")))))
+             (dismissal-refused (dismissal-refusal/rebuttal-without-review
+                                  1)))))
+
+(deftest a-non-blocking-finding-cannot-rebut
+  (assert (= (placed (vec (rebutting finding-kind/non-blocking
+                                     (some (str "it loops")))))
+             (dismissal-refused (dismissal-refusal/rebuttal-on-non-blocking
+                                  1)))))

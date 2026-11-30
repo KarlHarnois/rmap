@@ -1,0 +1,78 @@
+(use ledger/model ->item-id ->session ->timestamp kind
+                  status)
+
+(use ledger/model/item-notices ->item-notice)
+(use ledger/model/notice-kinds ->notice-kind)
+
+(use ledger/core/item-notices check-notice-to-manager
+                              item-notices-of
+                              next-item-notice)
+
+(use ledger/refusal refusal)
+(use support/items work-item)
+
+(defn manager ()
+  (->session :name (str "manager")))
+
+(defn merge-failure ()
+  (->notice-kind :value (str "merge-failure")))
+
+(defn notice-of (item kind count value)
+  (->item-notice :item (->item-id :value (str item))
+                 :kind (->notice-kind :value (str kind))
+                 :count count
+                 :notified-at (at value)))
+
+(defn at (value)
+  (->timestamp :value (str value)))
+
+(deftest the-manager-may-be-sent-a-notice-about-an-unfinished-item
+  (assert (ok? (check-notice-to-manager
+                 (ref (work-item "rm-0001" kind/build status/merging))
+                 (ref (manager))
+                 (ref (manager))))))
+
+(deftest a-notice-to-another-session-is-refused
+  (assert (= (unwrap-err (check-notice-to-manager
+                           (ref (work-item "rm-0001" kind/build status/merging))
+                           (ref (manager))
+                           (ref (->session :name (str "worker")))))
+             (refusal/notice-not-manager (->session :name (str "worker"))))))
+
+(deftest a-notice-about-a-finished-item-is-refused
+  (for-each (vec status/merged status/accepted status/dropped)
+    (fn (finished)
+      (assert (= (unwrap-err (check-notice-to-manager (ref (work-item "rm-0001"
+                                                                      kind/build
+                                                                      (deref finished)))
+                                                      (ref (manager))
+                                                      (ref (manager))))
+                 (refusal/item-closed (->item-id :value (str "rm-0001"))))))))
+
+(deftest the-first-notice-of-a-kind-counts-one
+  (assert (= (next-item-notice (ref none)
+                               (ref (->item-id :value (str "rm-0001")))
+                               (ref (merge-failure))
+                               (ref (at "2026-03-03T00:00:00Z")))
+             (notice-of "rm-0001" "merge-failure" 1
+                        "2026-03-03T00:00:00Z"))))
+
+(deftest a-later-notice-counts-up-and-replaces-the-time
+  (assert (= (next-item-notice (ref (some (notice-of "rm-0001"
+                                                     "merge-failure"
+                                                     2
+                                                     "2026-03-03T00:00:00Z")))
+                               (ref (->item-id :value (str "rm-0001")))
+                               (ref (merge-failure))
+                               (ref (at "2026-03-04T00:00:00Z")))
+             (notice-of "rm-0001" "merge-failure" 3
+                        "2026-03-04T00:00:00Z"))))
+
+(deftest an-items-notices-leave-out-other-items
+  (assert (= (item-notices-of
+               (ref (vec (notice-of "rm-0001" "stall" 1 "t1")
+                         (notice-of "rm-0002" "stall" 1 "t2")
+                         (notice-of "rm-0001" "merge-failure" 2 "t3")))
+               (ref (->item-id :value (str "rm-0001"))))
+             (vec (notice-of "rm-0001" "stall" 1 "t1")
+                  (notice-of "rm-0001" "merge-failure" 2 "t3")))))

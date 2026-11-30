@@ -1,0 +1,42 @@
+(module
+  "Finds the decision an accepted decision supersedes, and marks it superseded with its blocks moved to the accepted one.")
+
+(use ledger/model/decisions decision)
+(use ledger/core/decisions check-supersede-target)
+(use ledger/sqlite/decision-blocks move-blocks)
+(use ledger/sqlite/decision-state mark-superseded)
+(use ledger/operations/lookups existing-decision)
+(use ledger/operations/transaction transaction)
+(use ledger/failure failure)
+(use ledger/sqlite/connection connection)
+
+(export supersede superseded-target)
+
+(type superseded-target
+  (fn ((ref connection) (ref decision))
+    (result (option decision) failure)))
+
+(defn superseded-target (connection decision)
+  (match (:supersedes decision)
+    ((some id)
+     (let-try (target (existing-decision connection id)
+               _ (check-supersede-target (ref target)
+                                         (ref (:roadmap-id decision))))
+       (ok (some target))))
+    (none (ok none))))
+
+(type supersede
+  (fn ((ref transaction)
+       (ref decision)
+       (ref (option decision)))
+    (result unit failure)))
+
+(defn supersede (transaction accepting target)
+  (match target
+    ((some present)
+     (let-try (_ (mark-superseded (ref (:connection transaction)) present)
+               _ (move-blocks (ref (:connection transaction))
+                              (ref (:id present))
+                              (ref (:id accepting))))
+       (ok (do))))
+    (none (ok (do)))))

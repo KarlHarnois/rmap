@@ -1,0 +1,62 @@
+(module
+  "Turns the `deliver_to`, `read_at` and `notified_at` columns of decisions and rulings into a delivery, and back.")
+
+(use ledger/model ->session ->timestamp)
+
+(use ledger/model/deliveries ->awaited-read ->manager-read
+                             delivery notice)
+
+(use ledger/sqlite/values sql-value text->sql)
+
+(export cells->delivery with-delivery)
+
+(defn cells->delivery (deliver-to read-at notified-at)
+  (match deliver-to
+    ((some manager)
+     (manager-delivery (->session :name manager)
+                       read-at
+                       (cell->notice notified-at)))
+    (none delivery/not-due)))
+
+(defn with-delivery (delivery values)
+  (match delivery
+    (not-due (with-cells values sql-value/null
+                         sql-value/null sql-value/null))
+    ((unread awaited)
+     (with-cells values
+                 (text->sql (as-str (:name (:manager awaited))))
+                 sql-value/null
+                 (notice->sql (ref (:notice awaited)))))
+    ((read reading)
+     (with-cells values
+                 (text->sql (as-str (:name (:session reading))))
+                 (text->sql (as-str (:value (:at reading))))
+                 (notice->sql (ref (:notice reading)))))))
+
+(defn manager-delivery (manager read-at notice)
+  (match read-at
+    ((some at)
+     (delivery/read (->manager-read :session manager
+                                    :at (->timestamp :value at)
+                                    :notice notice)))
+    (none (delivery/unread (->awaited-read :manager manager :notice notice)))))
+
+(defn cell->notice (notified-at)
+  (match notified-at
+    ((some at) (notice/sent (->timestamp :value at)))
+    (none notice/unsent)))
+
+(defn with-cells (values deliver-to read-at notified-at)
+  (let (all values)
+    (push! all deliver-to)
+    (push! all read-at)
+    (push! all notified-at)
+    all))
+
+(type notice->sql
+  (fn ((ref notice)) sql-value))
+
+(defn notice->sql (notice)
+  (match notice
+    (unsent sql-value/null)
+    ((sent at) (text->sql (as-str (:value at))))))

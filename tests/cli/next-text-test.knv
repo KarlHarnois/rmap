@@ -1,14 +1,27 @@
-(use ledger/model ->blockage ->decision-id decision-status
-                  kind status)
+(use ledger/model ->blockage ->decision-id ->item-id
+                  ->timestamp decision-status kind status)
 
+(use ledger/model/deliveries ->awaited-read notice)
+(use ledger/model/item-notices ->item-notice)
+(use ledger/model/notice-kinds ->notice-kind)
 (use ledger/model/roadmap-pauses roadmap-pause)
 (use ledger/api ->session)
-(use ledger/core/actions action planned planned-for-report)
+
+(use ledger/core/actions action planned planned-delivery
+                         planned-for-report)
+
 (use ledger/model/reports ->report-id)
 (use ledger/core/decision-next ->decision-next)
+(use ledger/core/ruling-next ->ruling-next)
 (use ledger/core/next ->next-item next-entry)
 (use cli/next-text next-text)
 (use support/items roadmap-of work-item)
+
+(defn ruling-delivery (notice)
+  (planned-delivery action/deliver-ruling
+                    (ref (->awaited-read :manager (->session :name (str
+                                                                     "manager"))
+                                         :notice notice))))
 
 (deftest with-nothing-to-do-the-text-says-so
   (assert (= (next-text (ref (vec)))
@@ -29,7 +42,8 @@
                                                :decisions (vec)
                                                :capacity none
                                                :external-blockers (vec)
-                                               :exclusive none))))))
+                                               :exclusive none))))
+                :notices (vec)))
     (assert (= (next-text (ref (vec (next-entry/listed-item entry))))
                (str "review  controller  s1  rm-0001  work\n"
                     "wait    controller  -   rm-0001  work")))))
@@ -43,7 +57,8 @@
                                                   (->report-id :value 3))
                               (planned-for-report action/answer
                                                   (some (->session :name (str "s1")))
-                                                  (->report-id :value 4)))))
+                                                  (->report-id :value 4)))
+                :notices (vec)))
     (assert (= (next-text (ref (vec (next-entry/listed-item entry))))
                (str "accept-report (report 3)  manager  -   rm-0001  work\n"
                     "answer (report 4)         manager  s1  rm-0001  work")))))
@@ -55,6 +70,43 @@
                   :roadmap (roadmap-of "rm-road" "manager")
                   :status decision-status/proposed
                   :title (str "Where?")
-                  :actions (vec (planned action/await-decision none none)))))
+                  :options (vec)
+                  :actions (vec (planned action/await-decision none none))
+                  :notices (vec))))
     (assert (= (next-text (ref (vec entry)))
                (str "await-decision  user  -  rm-d1  Where?")))))
+
+(deftest a-ruling-delivery-names-the-manager-and-the-ruling
+  (let (entry (next-entry/listed-ruling
+                (->ruling-next :ruling (str "rm-r1")
+                               :roadmap (roadmap-of "rm-road" "manager")
+                               :item (->item-id :value (str "rm-0001"))
+                               :question (str "Which store?")
+                               :actions (vec (ruling-delivery notice/unsent)))))
+    (assert (= (next-text (ref (vec entry)))
+               (str "deliver-ruling (not notified)  controller  manager  rm-r1  Which store?")))))
+
+(deftest a-notified-delivery-shows-the-last-notice-time
+  (let (entry (next-entry/listed-ruling
+                (->ruling-next :ruling (str "rm-r1")
+                               :roadmap (roadmap-of "rm-road" "manager")
+                               :item (->item-id :value (str "rm-0001"))
+                               :question (str "Which store?")
+                               :actions (vec (ruling-delivery (notice/sent
+                                                                (->timestamp
+                                                                  :value (str "2026-01-01T00:00:00Z"))))))))
+    (assert (= (next-text (ref (vec entry)))
+               (str "deliver-ruling (notified 2026-01-01T00:00:00Z)  controller  manager  rm-r1  Which store?")))))
+
+(deftest each-action-of-an-item-names-its-notices
+  (let (entry (->next-item :item (work-item "rm-0001" kind/build status/merging)
+                           :roadmap (roadmap-of "rm-road" "manager")
+                           :actions (vec (planned action/merge none none))
+                           :notices (vec
+                                      (->item-notice
+                                        :item (->item-id :value (str "rm-0001"))
+                                        :kind (->notice-kind :value (str "merge-failure"))
+                                        :count 2
+                                        :notified-at (->timestamp :value (str "t2"))))))
+    (assert (= (next-text (ref (vec (next-entry/listed-item entry))))
+               (str "merge (notices merge-failure: 2, last t2)  controller  -  rm-0001  work")))))

@@ -1,0 +1,181 @@
+(use json/value copy-of field json json->int json->items
+                json->text)
+
+(use support/rmap database-with-roadmap error-code
+                  research-id run-rmap run-rmap-text)
+
+(defn notified (database id kind)
+  (let (reply (notify database id "m1" kind))
+    (assert (= (:exit-code reply) 0))
+    reply))
+
+(defn notify (database id session kind)
+  (run-rmap (clone database)
+            (vec "item" "notify"
+                 (as-str id)
+                 "--session" session "--notice" kind)))
+
+(defn shown-notices (database id)
+  (notices-in (ref (:json (run-rmap (clone database)
+                                    (vec "item" "show" (as-str id)))))))
+
+(defn next-notices (database)
+  (let (entries (unwrap (json->items (ref (unwrap (field (ref (:json (run-rmap
+                                                                       (clone database)
+                                                                       (vec "next"))))
+                                                         "next"))))))
+    (notices-in (ref (copy-of (unwrap (first entries)))))))
+
+(type notices-in
+  (fn ((ref json)) (vec json)))
+
+(defn notices-in (value)
+  (collect (map (iter (unwrap (json->items (ref (unwrap (field value
+                                                               "notices"))))))
+                copy-of)))
+
+(type notice-count
+  (fn ((ref json)) int))
+
+(defn notice-count (notice)
+  (unwrap (json->int (ref (unwrap (field notice "count"))))))
+
+(type notice-text
+  (fn ((ref json) (ref str)) string))
+
+(defn notice-text (notice key)
+  (unwrap (json->text (ref (unwrap (field notice key))))))
+
+(defn notice-event-count (database id)
+  (-> (unwrap (json->items (unwrap (field (:json (run-rmap (clone database)
+                                                           (vec "log"
+                                                                "--item"
+                                                                (as-str id))))
+                                          "events"))))
+      iter
+      (filter (fn (event)
+                (= (json->text (ref (unwrap (field event "type"))))
+                   (some (str "item-notified")))))
+      count))
+
+(defn stdout-of (output)
+  (clone (:stdout output)))
+
+(deftest a-notice-shows-on-the-item-with-its-count-and-time
+  (let (database (database-with-roadmap "e2e-item-notice")
+        id (research-id (ref database))
+        reply (notified (ref database) (ref id) "merge-failure")
+        notices (notices-in (ref (:json reply))))
+    (assert (= (len notices) 1))
+    (assert (= (notice-text (at notices 0) "kind")
+               (str "merge-failure")))
+    (assert (= (notice-count (at notices 0)) 1))
+    (assert (= (len (shown-notices (ref database) (ref id)))
+               1))
+    (assert (= (notice-event-count (ref database) (ref id))
+               1))))
+
+(deftest a-second-notice-counts-two-and-keeps-both-events
+  (let (database (database-with-roadmap "e2e-item-notice-twice")
+        id (research-id (ref database)))
+    (notified (ref database) (ref id) "stall")
+    (notified (ref database) (ref id) "stall")
+    (let (notices (shown-notices (ref database) (ref id)))
+      (assert (= (len notices) 1))
+      (assert (= (notice-count (at notices 0)) 2)))
+    (assert (= (notice-event-count (ref database) (ref id))
+               2))))
+
+(deftest next-lists-the-notices-of-each-item
+  (let (database (database-with-roadmap "e2e-item-notice-next")
+        id (research-id (ref database)))
+    (assert (empty? (next-notices (ref database))))
+    (notified (ref database) (ref id) "stall")
+    (let (notices (next-notices (ref database)))
+      (assert (= (len notices) 1))
+      (assert (= (notice-text (at notices 0) "kind")
+                 (str "stall"))))
+    (assert (contains? (stdout-of (run-rmap-text
+                                    (vec "--db" (as-str database) "next")))
+                       "(notices stall: 1, last 20"))))
+
+(deftest item-show-text-lists-the-notices
+  (let (database (database-with-roadmap "e2e-item-notice-show-text")
+        id (research-id (ref database)))
+    (notified (ref database) (ref id) "stall")
+    (assert (contains?
+              (stdout-of
+                (run-rmap-text
+                  (vec "--db" (as-str database) "item" "show" (as-str id))))
+              "Notices to the manager:"))))
+
+(deftest a-notice-to-another-session-is-refused
+  (let (database (database-with-roadmap "e2e-item-notice-other")
+        id (research-id (ref database))
+        reply (notify (ref database) (ref id) "worker" "stall"))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "notice-not-manager")))
+    (assert (= (notice-event-count (ref database) (ref id))
+               0))))
+
+(deftest a-notice-of-an-invalid-kind-is-refused
+  (let (database (database-with-roadmap "e2e-item-notice-kind")
+        id (research-id (ref database))
+        reply (notify (ref database) (ref id) "m1" "Merge Failure"))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "notice-kind-invalid")))))
+
+(deftest a-notice-about-an-unknown-item-is-refused
+  (let (database (database-with-roadmap "e2e-item-notice-unknown")
+        reply (notify (ref database)
+                      (ref (str "rm-none"))
+                      "m1" "stall"))
+    (assert (= (error-code (ref reply))
+               (str "item-not-found")))))
+
+(deftest a-notice-about-a-dropped-item-is-refused
+  (let (database (database-with-roadmap "e2e-item-notice-dropped")
+        id (research-id (ref database)))
+    (assert (= (:exit-code
+                 (run-rmap
+                   (clone database)
+                   (vec "item" "drop" (as-str id) "--reason" "obsolete")))
+               0))
+    (assert (= (error-code (ref (notify (ref database) (ref id) "m1" "stall")))
+               (str "item-closed")))))
+
+(deftest a-notice-without-a-kind-is-a-usage-error
+  (let (database (database-with-roadmap "e2e-item-notice-usage")
+        id (research-id (ref database))
+        reply (run-rmap (clone database)
+                        (vec "item" "notify" (as-str id) "--session" "m1")))
+    (assert (= (:exit-code reply) 2))
+    (assert (= (error-code (ref reply))
+               (str "usage")))))
+
+(deftest a-new-manager-starts-with-no-item-notices
+  (let (database (database-with-roadmap "e2e-item-notice-manager")
+        id (research-id (ref database)))
+    (notified (ref database) (ref id) "stall")
+    (assert (= (:exit-code (run-rmap
+                             (clone database)
+                             (vec "roadmap" "set" "road" "--manager" "m2")))
+               0))
+    (assert (empty? (shown-notices (ref database) (ref id))))))
+
+(deftest a-change-to-the-items-line-clears-its-notices-and-keeps-the-log
+  (let (database (database-with-roadmap "e2e-item-notice-reset")
+        id (research-id (ref database)))
+    (notified (ref database) (ref id) "stall")
+    (assert (= (:exit-code (run-rmap
+                             (clone database)
+                             (vec "item" "claim" (as-str id) "--session" "s1")))
+               0))
+    (assert (empty? (shown-notices (ref database) (ref id))))
+    (assert (= (notice-event-count (ref database) (ref id))
+               1))
+    (let (reply (notified (ref database) (ref id) "stall"))
+      (assert (= (notice-count (at (notices-in (ref (:json reply))) 0))
+                 1)))))

@@ -1,0 +1,136 @@
+(module
+  "Turns the findings a reviewer wrote into the findings a review stores: each with its id, its place in the code and the dismissed review it rebuts, or the refusal that names the finding that is wrong.")
+
+(use ledger/model/findings ->finding ->finding-id ->rebuttal
+                           file-place finding finding-draft
+                           finding-id finding-kind
+                           finding-place rebuttal review-id)
+
+(use ledger/refusal dismissal-refusal pull-request-refusal
+                    refusal)
+
+(export placed-findings)
+
+(def first-line 1)
+
+(type placed-findings
+  (fn ((ref (vec finding-draft)) finding-id)
+    (result (vec finding) refusal)))
+
+(defn placed-findings (drafts first-id)
+  (loop (index 0
+         findings (vec))
+    (if (< index (len drafts))
+      (let-try (finding (placed-finding (at drafts index)
+                                        (->finding-id
+                                          :value (+ (:value first-id) index))
+                                        (inc index)))
+        (recur (inc index) (appended findings finding)))
+      (ok findings))))
+
+(defn placed-finding (draft id number)
+  (let-try (_ (check-text draft number)
+            place (draft-place draft number)
+            rebuttal (draft-rebuttal draft number))
+    (ok (->finding :id id
+                   :kind (:kind draft)
+                   :place place
+                   :text (clone (:text draft))
+                   :rebuttal rebuttal))))
+
+(type check-text
+  (fn ((ref finding-draft) int)
+    (result unit refusal)))
+
+(defn check-text (draft number)
+  (if (empty? (trim (as-str (:text draft))))
+    (err (refusal/pull-request (pull-request-refusal/blank-finding number)))
+    (ok (do))))
+
+(type draft-place
+  (fn ((ref finding-draft) int)
+    (result finding-place refusal)))
+
+(defn draft-place (draft number)
+  (match (present-text (ref (:file draft)))
+    ((some file) (filed-place file (:line draft) number))
+    (none (unfiled-place (:line draft) number))))
+
+(defn filed-place (file line number)
+  (match line
+    ((some present) (line-place file present number))
+    (none (ok (file-place file none)))))
+
+(defn line-place (file line number)
+  (if (< line first-line)
+    (err (refusal/pull-request (pull-request-refusal/invalid-finding-line
+                                 number line)))
+    (ok (file-place file (some line)))))
+
+(type draft-rebuttal
+  (fn ((ref finding-draft) int)
+    (result (option rebuttal) refusal)))
+
+(defn draft-rebuttal (draft number)
+  (match (ref (:rebuts draft))
+    ((some rebuts) (rebuttal-of draft (clone rebuts) number))
+    (none (check-no-rebuttal draft number))))
+
+(defn present-text (text)
+  (match text
+    ((some present) (non-blank present))
+    (none none)))
+
+(defn non-blank (text)
+  (if (empty? (trim (as-str text)))
+    none
+    (some (clone text))))
+
+(defn unfiled-place (line number)
+  (match line
+    ((some _)
+     (err (refusal/pull-request (pull-request-refusal/finding-line-without-file
+                                  number))))
+    (none (ok finding-place/unplaced))))
+
+(type rebuttal-of
+  (fn ((ref finding-draft) review-id int)
+    (result (option rebuttal) refusal)))
+
+(defn rebuttal-of (draft rebuts number)
+  (let-try (_ (check-blocking draft number)
+            text (rebuttal-text draft number))
+    (ok (some (->rebuttal :rebuts rebuts :text text)))))
+
+(type check-no-rebuttal
+  (fn ((ref finding-draft) int)
+    (result (option rebuttal) refusal)))
+
+(defn check-no-rebuttal (draft number)
+  (match (:rebuttal draft)
+    ((some _)
+     (refused (dismissal-refusal/rebuttal-without-review number)))
+    (none (ok none))))
+
+(type check-blocking
+  (fn ((ref finding-draft) int)
+    (result unit refusal)))
+
+(defn check-blocking (draft number)
+  (if (= (:kind draft) finding-kind/blocking)
+    (ok (do))
+    (refused (dismissal-refusal/rebuttal-on-non-blocking number))))
+
+(type rebuttal-text
+  (fn ((ref finding-draft) int)
+    (result string refusal)))
+
+(defn rebuttal-text (draft number)
+  (ok-or (present-text (ref (:rebuttal draft)))
+         (refusal/dismissal (dismissal-refusal/blank-rebuttal number))))
+
+(defn refused (refusal)
+  (err (refusal/dismissal refusal)))
+
+(defn appended (items extra)
+  (let (all items) (push! all extra) all))

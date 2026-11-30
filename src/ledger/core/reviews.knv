@@ -1,5 +1,5 @@
 (module
-  "Decides whether a reviewer session may start a review or record its verdict, the review row and the session it ends, and the live review session a start records.")
+  "Decides whether a reviewer session may start a review or record its verdict, the review row with its findings and the session it ends, and the live review session a start records.")
 
 (use ledger/model item session timestamp)
 
@@ -10,10 +10,12 @@
                                 review review-id
                                 review-request)
 
+(use ledger/model/findings finding)
 (use ledger/refusal pull-request-refusal refusal)
 (use ledger/core/heads current-head)
 (use ledger/core/pull-requests present-pull-request)
 (use ledger/core/phases finished?)
+(use ledger/core/dismissed-reviewers check-not-dismissed-reviewer)
 
 (export ->review-stamp approved-head check-live-review
         check-reviewer review-end review-stamp
@@ -56,9 +58,10 @@
     (ok head)))
 
 (type stamped-review
-  (fn ((ref review-request) head review-stamp) review))
+  (fn ((ref review-request) head review-stamp (vec finding))
+    review))
 
-(defn stamped-review (request head stamp)
+(defn stamped-review (request head stamp findings)
   (->review :id (:id stamp)
             :item (clone (:item request))
             :session-id (:session-id stamp)
@@ -66,11 +69,18 @@
             :kind (:kind request)
             :head head
             :verdict (:verdict request)
-            :created-at (clone (:created-at stamp))))
+            :created-at (clone (:created-at stamp))
+            :findings findings
+            :accepted-dismissals (clone (:accepted-dismissals request))
+            :dismissal none
+            :carried none))
 
 (defn check-reviewer (worker-sessions reviewer pull-request head)
   (let-try (_ (check-worker worker-sessions reviewer))
     (check-fresh-review pull-request reviewer head)))
+
+(type check-unfinished
+  (fn ((ref item)) (result unit refusal)))
 
 (defn check-unfinished (item)
   (if (finished? (:status item))
@@ -98,9 +108,10 @@
     (ok (do))))
 
 (defn check-fresh (pull-request reviewer head)
-  (match (stale-review (:reviews pull-request) reviewer head)
-    ((some review) (not-fresh reviewer (ref review) head))
-    (none (ok (do)))))
+  (let-try (_ (check-not-dismissed-reviewer pull-request reviewer head))
+    (match (stale-review (:reviews pull-request) reviewer head)
+      ((some review) (not-fresh reviewer (ref review) head))
+      (none (ok (do))))))
 
 (type stale-review
   (fn ((ref (vec review))
@@ -115,6 +126,10 @@
                                           (not= (ref (:head review)) head))))
                                  clone)))
             clone))
+
+(type not-fresh
+  (fn ((ref session) (ref review) (ref head))
+    (result unit refusal)))
 
 (defn not-fresh (reviewer review head)
   (err (refusal/pull-request (pull-request-refusal/reviewer-not-fresh (clone reviewer)

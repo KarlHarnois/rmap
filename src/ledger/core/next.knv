@@ -1,12 +1,16 @@
 (module
-  "Lists the next actions for each item and proposed decision, roadmap by roadmap, in the order ready uses.")
+  "Lists the next actions for each item, with the notices about it sent to the manager, each proposed decision and each decision or ruling the manager has not read, roadmap by roadmap, in the order ready uses.")
 
 (use ledger/model item roadmap snapshot)
 (use ledger/model/decisions decision)
+(use ledger/model/rulings ruling)
+(use ledger/core/ruling-next ruling-entries ruling-next)
 (use ledger/model/reports report)
 (use ledger/model/criteria criterion-verdict)
 (use ledger/model/pull-requests pull-request)
 (use ledger/model/sessions live-session)
+(use ledger/model/item-notices item-notice)
+(use ledger/core/item-notices item-notices-of)
 (use ledger/core/actions next-action)
 (use ledger/core/report-actions with-reports)
 (use ledger/core/ready readiness-of)
@@ -18,24 +22,29 @@
                                decision-next)
 
 (use ledger/core/decision-actions with-decision-actions)
+(use ledger/core/stop-holds held-actions)
 
 (export ->deliveries ->next-item deliveries next-entry
         next-item next-of)
 
 (defenum next-entry
   (listed-item next-item)
-  (listed-decision decision-next))
+  (listed-decision decision-next)
+  (listed-ruling ruling-next))
 
 (defstruct next-item
   :item item
   :roadmap roadmap
-  :actions (vec next-action))
+  :actions (vec next-action)
+  :notices (vec item-notice))
 
 (defstruct deliveries
   :reports (vec report)
   :pull-requests (vec pull-request)
   :criterion-verdicts (vec criterion-verdict)
-  :live-reviews (vec live-session))
+  :live-reviews (vec live-session)
+  :rulings (vec ruling)
+  :item-notices (vec item-notice))
 
 (type next-of
   (fn ((ref snapshot)
@@ -61,6 +70,9 @@
   (let (entries (collect (map (iter (decision-entries roadmap decisions))
                            (fn (entry)
                              (next-entry/listed-decision (clone entry))))))
+    (for-each (ruling-deliveries roadmap deliveries)
+      (fn (entry)
+        (push! entries (clone entry))))
     (for-each (roadmap-item-entries snapshot readiness
                                     deliveries decisions
                                     roadmap)
@@ -68,20 +80,33 @@
                 (push! entries (clone entry))))
     entries))
 
+(type ruling-deliveries
+  (fn ((ref roadmap) (ref deliveries))
+    (vec next-entry)))
+
+(defn ruling-deliveries (roadmap deliveries)
+  (collect (map (iter (ruling-entries roadmap (ref (:rulings deliveries))))
+             (fn (entry)
+               (next-entry/listed-ruling (clone entry))))))
+
 (defn roadmap-item-entries (snapshot readiness deliveries decisions roadmap)
   (-> (ordered (work-items-in snapshot roadmap))
       iter
       (map (fn (item)
              (next-entry/listed-item
-               (->next-item :item (clone item)
-                            :roadmap (clone roadmap)
-                            :actions (with-reports (actions-of readiness
-                                                               snapshot
-                                                               deliveries
-                                                               decisions
-                                                               item)
-                                                   (ref (:reports deliveries))
-                                                   item)))))
+               (->next-item
+                 :item (clone item)
+                 :roadmap (clone roadmap)
+                 :actions (held-actions
+                            decisions item
+                            (with-reports
+                              (actions-of readiness snapshot
+                                          deliveries
+                                          decisions item)
+                              (ref (:reports deliveries))
+                              item))
+                 :notices (item-notices-of (ref (:item-notices deliveries))
+                                           (ref (:id item)))))))
       (filter (fn (entry) (filled? entry)))
       collect))
 
@@ -90,7 +115,9 @@
     ((next-entry/listed-item item)
      (not (empty? (:actions item))))
     ((next-entry/listed-decision decision)
-     (not (empty? (:actions decision))))))
+     (not (empty? (:actions decision))))
+    ((next-entry/listed-ruling ruling)
+     (not (empty? (:actions ruling))))))
 
 (defn actions-of (readiness snapshot deliveries decisions item)
   (with-decision-actions readiness decisions item

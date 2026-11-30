@@ -1,0 +1,103 @@
+(use ledger/model ->timestamp kind)
+(use ledger/model/item-notices ->item-notice)
+(use ledger/model/notice-kinds ->notice-kind)
+(use ledger/model/events event-type)
+(use ledger/operations/item-notices notify-item)
+(use ledger/state ->item-id drop-item show-item)
+
+(use support/ledger added-id all-events item-draft
+                    refusal-code-of scratch-ledger
+                    session-named)
+
+(defn build (settings)
+  (added-id settings (item-draft kind/build)))
+
+(defn notify (settings id session kind)
+  (notify-item settings
+               (clone id)
+               (session-named session)
+               (str kind)))
+
+(defn event-count (settings)
+  (len (unwrap-ok (all-events settings))))
+
+(defn notices-of (settings id)
+  (clone (:notices (unwrap-ok (show-item settings (clone id))))))
+
+(defn stored (id kind count)
+  (->item-notice :item (clone id)
+                 :kind (->notice-kind :value (str kind))
+                 :count count
+                 :notified-at (->timestamp :value (str
+                                                    "2026-03-03T00:00:00Z"))))
+
+(deftest a-notice-to-the-manager-stores-it-and-records-one-event
+  (let (settings (scratch-ledger "item-notify-first")
+        id (build (ref settings))
+        before (event-count (ref settings))
+        detail (unwrap-ok
+                 (notify (ref settings) (ref id) "manager" "merge-failure"))
+        event (unwrap (last (unwrap-ok (all-events (ref settings))))))
+    (assert (= (:notices detail)
+               (vec (stored (ref id) "merge-failure" 1))))
+    (assert (= (event-count (ref settings))
+               (inc before)))
+    (assert (= (:type event) event-type/item-notified))
+    (assert (= (:item-id event) (some (clone id))))))
+
+(deftest a-second-notice-of-a-kind-counts-two-and-records-another-event
+  (let (settings (scratch-ledger "item-notify-second")
+        id (build (ref settings)))
+    (unwrap-ok (notify (ref settings) (ref id) "manager" "stall"))
+    (let (before (event-count (ref settings)))
+      (unwrap-ok (notify (ref settings) (ref id) "manager" "stall"))
+      (assert (= (notices-of (ref settings) (ref id))
+                 (vec (stored (ref id) "stall" 2))))
+      (assert (= (event-count (ref settings))
+                 (inc before))))))
+
+(deftest each-kind-keeps-its-own-count
+  (let (settings (scratch-ledger "item-notify-kinds")
+        id (build (ref settings)))
+    (unwrap-ok (notify (ref settings) (ref id) "manager" "stall"))
+    (unwrap-ok (notify (ref settings) (ref id) "manager" "merge-failure"))
+    (unwrap-ok (notify (ref settings) (ref id) "manager" "stall"))
+    (assert (= (notices-of (ref settings) (ref id))
+               (vec (stored (ref id) "merge-failure" 1)
+                    (stored (ref id) "stall" 2))))))
+
+(deftest a-notice-to-another-session-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "item-notify-other")
+        id (build (ref settings))
+        before (event-count (ref settings)))
+    (assert (= (refusal-code-of
+                 (notify (ref settings) (ref id) "worker" "stall"))
+               (some (str "notice-not-manager"))))
+    (assert (= (event-count (ref settings)) before))
+    (assert (empty? (notices-of (ref settings) (ref id))))))
+
+(deftest a-notice-about-an-unknown-item-is-refused
+  (let (settings (scratch-ledger "item-notify-unknown"))
+    (assert (= (refusal-code-of (notify (ref settings)
+                                        (ref (->item-id :value (str "rm-none")))
+                                        "manager" "stall"))
+               (some (str "item-not-found"))))))
+
+(deftest a-notice-about-a-dropped-item-is-refused
+  (let (settings (scratch-ledger "item-notify-dropped")
+        id (build (ref settings)))
+    (unwrap-ok (drop-item (ref settings)
+                          (clone id)
+                          (str "not needed")))
+    (assert (= (refusal-code-of
+                 (notify (ref settings) (ref id) "manager" "stall"))
+               (some (str "item-closed"))))))
+
+(deftest a-notice-of-an-invalid-kind-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "item-notify-kind")
+        id (build (ref settings))
+        before (event-count (ref settings)))
+    (assert (= (refusal-code-of
+                 (notify (ref settings) (ref id) "manager" "Stall"))
+               (some (str "notice-kind-invalid"))))
+    (assert (= (event-count (ref settings)) before))))

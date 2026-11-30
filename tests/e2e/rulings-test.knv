@@ -27,6 +27,39 @@
     (unwrap-ok (write-file (as-str path) proposal))
     path))
 
+(type superseded-pair (fn (string string) string))
+
+(defn superseded-pair (database item)
+  (let (target (ruled (clone database) (clone item))
+        successor (rule (clone database)
+                        (clone item)
+                        "Which store?" "SQLite" "Simpler"
+                        (vec "--supersedes" (as-str target))))
+    (assert (= (:exit-code successor) 0))
+    (text-at (ref successor) "ruling" "id")))
+
+(defn ruling-deliveries (database)
+  (let (reply (run-rmap (clone database) (vec "next"))
+        found (vec))
+    (for-each (unwrap (json->items (unwrap (field (:json reply) "next"))))
+      (fn (entry)
+        (match (field entry "ruling")
+          ((some id) (push! found (delivery-cells entry id)))
+          (none (do)))))
+    found))
+
+(defn delivery-cells (entry id)
+  (let (planned (at (unwrap (json->items (unwrap (field entry "actions"))))
+                    0))
+    (vec (unwrap (json->text (ref (unwrap (field planned "action")))))
+         (unwrap (json->text (ref (unwrap (field planned "actor")))))
+         (unwrap (json->text (ref (unwrap (field planned "session")))))
+         (unwrap (json->text id)))))
+
+(defn read-ruling-by (database id session)
+  (run-rmap (clone database)
+            (vec "ruling" "read" (as-str id) "--session" session)))
+
 (type ruled (fn (string string) string))
 
 (defn ruled (database item)
@@ -75,6 +108,10 @@
                                                                key))))))
                 (fn (record)
                   (unwrap (json->text (ref (unwrap (field record "id")))))))))
+
+(defn notice-ruling-by (database id session)
+  (run-rmap (clone database)
+            (vec "ruling" "notify" (as-str id) "--session" session)))
 
 (deftest a-ruling-records-its-item-question-choice-and-reason
   (let (database (database-with-roadmap "e2e-ruling-add")
@@ -214,9 +251,96 @@
     (assert (= columns
                (vec (str "choice")
                     (str "created_at")
+                    (str "deliver_to")
                     (str "id")
                     (str "item_id")
+                    (str "notified_at")
                     (str "question")
+                    (str "read_at")
                     (str "reason")
                     (str "ruled_by")
                     (str "supersedes_id"))))))
+
+(deftest a-superseding-ruling-is-listed-for-delivery-until-the-manager-reads-it
+  (let (database (database-with-roadmap "e2e-ruling-delivery")
+        item (design-id (ref database))
+        successor (superseded-pair (clone database) item))
+    (assert (= (ruling-deliveries (ref database))
+               (vec (vec (str "deliver-ruling")
+                         (str "controller")
+                         (str "m1")
+                         (clone successor)))))
+    (let (read (read-ruling-by (ref database) (ref successor) "m1"))
+      (assert (= (:exit-code read) 0))
+      (assert (= (json->text (ref (ruling-field read "choice")))
+                 (some (str "SQLite")))))
+    (assert (empty? (ruling-deliveries (ref database))))))
+
+(deftest a-ruling-that-supersedes-nothing-is-not-listed-for-delivery
+  (let (database (database-with-roadmap "e2e-ruling-no-delivery")
+        item (design-id (ref database)))
+    (ruled (clone database) item)
+    (assert (empty? (ruling-deliveries (ref database))))))
+
+(deftest a-ruling-read-by-another-session-records-nothing
+  (let (database (database-with-roadmap "e2e-ruling-read-other")
+        item (design-id (ref database))
+        successor (superseded-pair (clone database) item)
+        read (read-ruling-by (ref database) (ref successor) "worker"))
+    (assert (= (:exit-code read) 0))
+    (assert (null? (ref (ruling-field read "read_at"))))
+    (assert (= (len (ruling-deliveries (ref database)))
+               1))))
+
+(deftest the-export-carries-the-rulings-read-record
+  (let (database (database-with-roadmap "e2e-ruling-export-read")
+        item (design-id (ref database))
+        successor (superseded-pair (clone database) item))
+    (read-ruling-by (ref database) (ref successor) "m1")
+    (let (exported (run-rmap (clone database) (vec "export"))
+          record (unwrap (find
+                           (unwrap (json->items (unwrap (field (:json exported)
+                                                               "rulings"))))
+                           (fn (record)
+                             (= (json->text (ref (unwrap (field record "id"))))
+                                (some (clone successor)))))))
+      (assert (= (json->text (ref (unwrap (field record "deliver_to"))))
+                 (some (str "m1"))))
+      (assert (some? (json->text (ref (unwrap (field record "read_at")))))))))
+
+(deftest a-ruling-notice-keeps-the-ruling-listed-with-the-notice-time
+  (let (database (database-with-roadmap "e2e-ruling-notice")
+        item (design-id (ref database))
+        successor (superseded-pair (clone database) item)
+        notice (notice-ruling-by (ref database) (ref successor) "m1"))
+    (assert (= (:exit-code notice) 0))
+    (assert (some? (json->text (ref (ruling-field notice "notified_at")))))
+    (assert (= (len (ruling-deliveries (ref database)))
+               1))
+    (assert (contains? (:stdout (run-rmap-text
+                                  (vec "--db" (as-str database) "next")))
+                       "deliver-ruling (notified 20"))
+    (assert (contains? (:stdout (run-rmap-text (vec "--db"
+                                                    (as-str database)
+                                                    "ruling"
+                                                    "show"
+                                                    (as-str successor))))
+                       "last notice    20"))))
+
+(deftest a-ruling-notice-to-another-session-is-refused
+  (let (database (database-with-roadmap "e2e-ruling-notice-other")
+        item (design-id (ref database))
+        successor (superseded-pair (clone database) item)
+        notice (notice-ruling-by (ref database) (ref successor) "worker"))
+    (assert (= (:exit-code notice) 1))
+    (assert (= (error-code (ref notice))
+               (str "notice-not-manager")))))
+
+(deftest a-notice-of-a-ruling-that-supersedes-nothing-is-refused
+  (let (database (database-with-roadmap "e2e-ruling-notice-not-due")
+        item (design-id (ref database))
+        target (ruled (clone database) item)
+        notice (notice-ruling-by (ref database) (ref target) "m1"))
+    (assert (= (:exit-code notice) 1))
+    (assert (= (error-code (ref notice))
+               (str "delivery-not-listed")))))

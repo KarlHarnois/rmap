@@ -1,22 +1,39 @@
 (module
-  "Describes a build's pull request in plain text: a sentence about a review or a head recorded, and the pull request with its reviews and approval.")
+  "Describes a build's pull request in plain text: a sentence about a review, a dismissal or a head recorded, and the pull request with its reviews, their findings, its dismissed reviews and its approval.")
 
-(use ledger/api approval-of approved? case-name pull-request
-                review review-kind-names status-names
-                verdict-names)
+(use ledger/api approval-of case-name decision-id item
+                pr-reply pull-request recorded-head
+                recorded-review status-names verdict-names
+                work-session)
 
-(use cli/pr-replies pr-reply)
-(use cli/tables headed indented table)
+(use cli/approval-text approval-text)
+(use cli/finding-text findings-section)
+(use cli/review-session-text review-sessions-text)
+(use cli/carry-text carried-text)
+(use cli/review-table-text reviews-text)
+(use cli/dismissal-text dismissals-section dismissed-text)
 
 (export pr-reply->text pull-request-text)
 
 (defn pr-reply->text (reply)
   (match reply
-    ((started item session)
-     (started-text (ref item) (ref session)))
+    ((started item session earlier-reviews dismissals)
+     (str (started-text (ref item) (ref session))
+          (findings-section "Findings of earlier reviews"
+                            (ref earlier-reviews))
+          (dismissals-section "Dismissals on the current head"
+                              (ref dismissals))))
     ((reviewed recorded) (reviewed-text (ref recorded)))
+    ((dismissed recorded)
+     (dismissed-text (ref recorded)
+                     (approval-text (ref (approval-of (ref (:pull-request
+                                                             recorded)))))))
     ((head-recorded recorded)
      (head-recorded-text (ref recorded)))
+    ((carried carried)
+     (str (carried-text (ref carried))
+          " "
+          (approval-text (ref (approval-of (ref (:pull-request carried)))))))
     ((shown pull-request)
      (pull-request-text (ref pull-request)))))
 
@@ -34,7 +51,15 @@
        (:value (:opened-at pull-request))
        "\n"
        (approval-text (ref (approval-of pull-request)))
-       (reviews-text (ref (:reviews pull-request)))))
+       (reviews-text (ref (:reviews pull-request)))
+       (findings-section "Findings" (ref (:reviews pull-request)))
+       (dismissals-section "Dismissed reviews"
+                           (ref (:reviews pull-request)))
+       (review-sessions-text (ref (:review-sessions pull-request)))))
+
+(type started-text
+  (fn ((ref item) (ref work-session))
+    string))
 
 (defn started-text (item session)
   (str "Started review session "
@@ -42,6 +67,9 @@
        " on "
        (:value (:id item))
        "."))
+
+(type reviewed-text
+  (fn ((ref recorded-review)) string))
 
 (defn reviewed-text (recorded)
   (let (review (ref (:review recorded)))
@@ -54,7 +82,22 @@
          " on "
          (:value (:item review))
          ". "
-         (approval-text (ref (approval-of (ref (:pull-request recorded))))))))
+         (approval-text (ref (approval-of (ref (:pull-request recorded)))))
+         (raised-stop-text (ref (:raised-stop recorded))))))
+
+(type raised-stop-text
+  (fn ((ref (option decision-id))) string))
+
+(defn raised-stop-text (raised)
+  (match raised
+    ((some id)
+     (str " The design reviews stopped: raised decision "
+          (:value id)
+          " for the owner, and the build waits on it."))
+    (none (str ""))))
+
+(type head-recorded-text
+  (fn ((ref recorded-head)) string))
 
 (defn head-recorded-text (recorded)
   (let (pull-request (ref (:pull-request recorded)))
@@ -68,45 +111,3 @@
          (case-name status-names (:status (:item recorded)))
          ". "
          (approval-text (ref (approval-of pull-request))))))
-
-(defn approval-text (approval)
-  (cond
-    ((approved? approval)
-     (str "Approved by "
-          (names (ref (:approved-by approval)))
-          "."))
-    ((not (empty? (:changes-requested approval)))
-     (str "Changes asked by "
-          (names (ref (:changes-requested approval)))
-          "."))
-    ((not (empty? (:stale-heads approval)))
-     (str "Not approved at its head: the reviews are on other heads."))
-    (else (str "Not approved at its head."))))
-
-(defn reviews-text (reviews)
-  (if (empty? reviews)
-    (str "")
-    (str "\n\nReviews:\n" (indented (review-table reviews)))))
-
-(type review-table
-  (fn ((ref (vec review))) string))
-
-(defn review-table (reviews)
-  (let (rows (headed (vec "ID" "REVIEWER" "KIND" "VERDICT" "HEAD" "CREATED")))
-    (for-each reviews
-      (fn (review)
-        (push! rows (review-cells review))))
-    (table rows)))
-
-(defn review-cells (review)
-  (vec (str (:value (:id review)))
-       (clone (:name (:reviewer review)))
-       (str (case-name review-kind-names (:kind review)))
-       (str (case-name verdict-names (:verdict review)))
-       (clone (:sha (:head review)))
-       (clone (:value (:created-at review)))))
-
-(defn names (sessions)
-  (join (collect (map (iter sessions)
-                   (fn (session) (clone (:name session)))))
-        ", "))

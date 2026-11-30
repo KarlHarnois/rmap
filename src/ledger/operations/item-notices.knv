@@ -1,0 +1,76 @@
+(module
+  "Records that the roadmap's manager was sent a notice of some kind about an item, in one transaction with its event, and shows the item.")
+
+(use ledger/model item item-id session)
+(use ledger/model/item-notices item-notice)
+(use ledger/model/notice-kinds notice-kind)
+
+(use ledger/core/item-notices check-notice-to-manager
+                              next-item-notice)
+
+(use ledger/core/notice-kinds notice-kind-of)
+(use ledger/core/index index-of with-shown-status)
+(use ledger/core/snapshot existing)
+(use ledger/item-notice-events item-notified)
+
+(use ledger/sqlite/item-notices item-notice-of
+                                save-item-notice)
+
+(use ledger/sqlite/snapshot load-snapshot)
+(use ledger/operations/items detail-within item-detail)
+(use ledger/operations/managers manager-of)
+
+(use ledger/operations/transaction in-transaction now record
+                                   settings transaction)
+
+(use ledger/failure failure)
+
+(export notify-item)
+
+(type notify-item
+  (fn ((ref settings) item-id session string)
+    (result item-detail failure)))
+
+(defn notify-item (settings id notified kind)
+  (in-transaction settings
+    (fn (transaction)
+      (let-try (owner (notifiable-item transaction (ref id) (ref notified))
+                kind (notice-kind-of (as-str kind)))
+        (let-try (_ (store-notice transaction (ref owner) (ref kind)))
+          (detail-within (ref (:connection transaction))
+                         (ref id)))))))
+
+(type notifiable-item
+  (fn ((ref transaction)
+       (ref item-id)
+       (ref session))
+    (result item failure)))
+
+(defn notifiable-item (transaction id notified)
+  (let-try (snapshot (load-snapshot (ref (:connection transaction)))
+            found (existing (ref snapshot) id)
+            manager (manager-of (ref snapshot) (ref found)))
+    (let (shown (with-shown-status (ref (index-of (ref snapshot)))
+                                   (ref found)))
+      (let-try (_ (check-notice-to-manager (ref shown) (ref manager) notified))
+        (ok shown)))))
+
+(type store-notice
+  (fn ((ref transaction)
+       (ref item)
+       (ref notice-kind))
+    (result item-notice failure)))
+
+(defn store-notice (transaction owner kind)
+  (let-try (earlier (item-notice-of (ref (:connection transaction))
+                                    (ref (:id owner))
+                                    kind))
+    (let (notice (next-item-notice (ref earlier)
+                                   (ref (:id owner))
+                                   kind
+                                   (ref (now transaction))))
+      (let-try (_ (save-item-notice (ref (:connection transaction))
+                                    (ref notice))
+                _ (record transaction
+                          (item-notified owner (ref earlier) (ref notice))))
+        (ok notice)))))

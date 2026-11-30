@@ -1,0 +1,88 @@
+(module
+  "Records that the roadmap's manager was sent a notice of a decision or a ruling waiting for its read, in one transaction with its event.")
+
+(use ledger/model decision-id session)
+(use ledger/model/decisions decision)
+(use ledger/model/rulings ->ruling-id ruling)
+(use ledger/core/manager-notices noticed)
+(use ledger/decision-events decision-notified)
+(use ledger/ruling-events ruling-notified)
+
+(use ledger/operations/lookups existing-decision
+                               existing-ruling)
+
+(use ledger/operations/transaction in-transaction now record
+                                   settings transaction)
+
+(use ledger/sqlite/decision-state mark-decision-delivery)
+(use ledger/sqlite/rulings mark-ruling-delivery)
+(use ledger/failure failure)
+
+(export notify-decision notify-ruling)
+
+(type notify-decision
+  (fn ((ref settings) (ref decision-id) session)
+    (result decision failure)))
+
+(defn notify-decision (settings id notified)
+  (in-transaction settings
+    (fn (transaction)
+      (let-try (before (existing-decision (ref (:connection transaction)) id))
+        (decision-after-notice transaction before (ref notified))))))
+
+(type notify-ruling
+  (fn ((ref settings) (ref str) session)
+    (result ruling failure)))
+
+(defn notify-ruling (settings id notified)
+  (in-transaction settings
+    (fn (transaction)
+      (let-try (before (existing-ruling (ref (:connection transaction))
+                                        (ref (->ruling-id :value (str id)))))
+        (ruling-after-notice transaction before (ref notified))))))
+
+(type decision-after-notice
+  (fn ((ref transaction) decision (ref session))
+    (result decision failure)))
+
+(defn decision-after-notice (transaction before notified)
+  (let-try (delivery (noticed (ref (:delivery before))
+                              (as-str (:value (:id before)))
+                              notified
+                              (ref (now transaction))))
+    (store-decision-notice transaction
+                           (ref before)
+                           (assoc (clone before) :delivery delivery))))
+
+(type store-decision-notice
+  (fn ((ref transaction) (ref decision) decision)
+    (result decision failure)))
+
+(defn store-decision-notice (transaction before after)
+  (let-try (_ (mark-decision-delivery (ref (:connection transaction))
+                                      (ref after))
+            _ (record transaction (decision-notified before (ref after))))
+    (ok after)))
+
+(type ruling-after-notice
+  (fn ((ref transaction) ruling (ref session))
+    (result ruling failure)))
+
+(defn ruling-after-notice (transaction before notified)
+  (let-try (delivery (noticed (ref (:delivery before))
+                              (as-str (:id before))
+                              notified
+                              (ref (now transaction))))
+    (store-ruling-notice transaction
+                         (ref before)
+                         (assoc (clone before) :delivery delivery))))
+
+(type store-ruling-notice
+  (fn ((ref transaction) (ref ruling) ruling)
+    (result ruling failure)))
+
+(defn store-ruling-notice (transaction before after)
+  (let-try (_ (mark-ruling-delivery (ref (:connection transaction))
+                                    (ref after))
+            _ (record transaction (ruling-notified before (ref after))))
+    (ok after)))

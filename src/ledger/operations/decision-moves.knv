@@ -1,35 +1,42 @@
 (module
   "Asks, accepts, rejects and deprecates decisions, each in one transaction that also records its event.")
 
-(use ledger/model decision-id)
+(use ledger/model decision-id roadmap)
 (use ledger/model/decisions decision)
 
 (use ledger/core/decision-moves ->acceptance acceptance
                                 accepted-decision
-                                asked-decision check-askable
-                                check-option
+                                asked-decision
+                                awaiting-manager
+                                check-askable
                                 deprecated-decision
                                 rejected-decision takeover)
+
+(use ledger/core/option-choices chosen-option)
 
 (use ledger/core/decision-transitions approved-decision-move
                                       decision-move-type)
 
-(use ledger/core/decisions check-supersede-target)
-(use ledger/sqlite/decision-blocks move-blocks)
+(use ledger/operations/effect-applications applied-effect)
 
-(use ledger/sqlite/decision-state mark-asked mark-superseded
+(use ledger/operations/decision-supersession supersede
+                                             superseded-target)
+
+(use ledger/sqlite/decision-state mark-asked
                                   settle-decision)
 
 (use ledger/operations/transaction in-transaction now record
                                    transaction)
 
-(use ledger/operations/lookups existing-decision)
+(use ledger/operations/lookups existing-decision
+                               roadmap-required)
 
 (use ledger/decision-events decision-accepted decision-asked
                             decision-deprecated
                             decision-rejected)
 
 (use ledger/failure failure)
+(use ledger/sqlite/connection connection)
 
 (export accept-decision ask-decision deprecate-decision
         reject-decision)
@@ -69,29 +76,38 @@
     (let-try (before (existing-decision connection id)
               _ (approved-decision-move (ref before)
                                         decision-move-type/accept)
-              _ (check-option (ref before) (:option acceptance))
-              target (superseded-target connection (ref before)))
-      (let (after (accepted-decision (ref before)
-                                     acceptance
-                                     (clone (:actor (:stamp transaction)))
-                                     (now transaction))
+              chosen (chosen-option (ref before)
+                                    (ref (:option acceptance)))
+              target (superseded-target connection (ref before))
+              roadmap (decision-roadmap connection (ref before)))
+      (let (after (-> (accepted-decision (ref before)
+                                         (ref acceptance)
+                                         (ref chosen)
+                                         (clone (:actor (:stamp transaction)))
+                                         (now transaction))
+                      (awaiting-manager (ref (:manager roadmap))))
             taken (takeover (ref after) target))
         (let-try (_ (settle-decision connection (ref taken))
                   _ (supersede transaction (ref taken) target)
-                  _ (record
-                      transaction
-                      (decision-accepted (ref before) (ref taken) target)))
+                  effect (applied-effect transaction (ref taken))
+                  _ (record transaction
+                            (decision-accepted (ref before)
+                                               (ref taken)
+                                               target
+                                               effect)))
           (ok taken))))))
 
 (defn apply-reject (transaction id reason)
   (let (connection (ref (:connection transaction)))
     (let-try (before (existing-decision connection id)
               _ (approved-decision-move (ref before)
-                                        decision-move-type/reject))
-      (let (after (rejected-decision (ref before)
-                                     reason
-                                     (clone (:actor (:stamp transaction)))
-                                     (now transaction)))
+                                        decision-move-type/reject)
+              roadmap (decision-roadmap connection (ref before)))
+      (let (after (-> (rejected-decision (ref before)
+                                         reason
+                                         (clone (:actor (:stamp transaction)))
+                                         (now transaction))
+                      (awaiting-manager (ref (:manager roadmap)))))
         (let-try (_ (settle-decision connection (ref after))
                   _ (record transaction
                             (decision-rejected (ref before) (ref after))))
@@ -108,27 +124,10 @@
                             (decision-deprecated (ref before) (ref after))))
           (ok after))))))
 
-(defn superseded-target (connection decision)
-  (match (:supersedes decision)
-    ((some id)
-     (let-try (target (existing-decision connection id)
-               _ (check-supersede-target (ref target)
-                                         (ref (:roadmap-id decision))))
-       (ok (some target))))
-    (none (ok none))))
+(type decision-roadmap
+  (fn ((ref connection) (ref decision))
+    (result roadmap failure)))
 
-(type supersede
-  (fn ((ref transaction)
-       (ref decision)
-       (ref (option decision)))
-    (result unit failure)))
-
-(defn supersede (transaction accepting target)
-  (match target
-    ((some present)
-     (let-try (_ (mark-superseded (ref (:connection transaction)) present)
-               _ (move-blocks (ref (:connection transaction))
-                              (ref (:id present))
-                              (ref (:id accepting))))
-       (ok (do))))
-    (none (ok (do)))))
+(defn decision-roadmap (connection decision)
+  (roadmap-required connection
+                    (as-str (:roadmap-name decision))))

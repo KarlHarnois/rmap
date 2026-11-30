@@ -1,0 +1,56 @@
+(module
+  "Reads the recommendation of a decision document, which names its option by id, by number or both, and describes its shape.")
+
+(use json/value field int->json json json->int json->text
+                object text->json)
+
+(use cli/document-fields check-object present-field
+                         text-field)
+
+(use ledger/api ->option-id ->recommendation option-id
+                recommendation)
+
+(export recommendation-field recommendation-shape)
+
+(def unresolved-number 0)
+
+(defn recommendation-shape ()
+  (object (vec (pair (str "option") (int->json 1))
+               (pair (str "option_id")
+                     (text->json
+                       "<option id, may be left out, wins over option>"))
+               (pair (str "reason") (text->json "<text>")))))
+
+(type recommendation-field
+  (fn ((ref json))
+    (result (pair recommendation (option option-id)) string)))
+
+(defn recommendation-field (document)
+  (let-try (found (ok-or (field document "recommendation")
+                         (str "the proposal needs \"recommendation\" as an object"))
+            _ (check-object (ref found) "the recommendation")
+            id (option-id-field (ref found))
+            option (option-number-field (ref found) (ref id))
+            reason (text-field (ref found) "reason" "the recommendation"))
+    (ok (pair (->recommendation :option option :reason reason) id))))
+
+(defn option-id-field (found)
+  (match (present-field found "option_id")
+    ((some value)
+     (map-ok (ok-or (json->text (ref value))
+                    (str "the recommendation gives \"option_id\" that is not text"))
+             (fn (text)
+               (some (->option-id :value text)))))
+    (none (ok none))))
+
+(defn option-number-field (found id)
+  (match (field found "option")
+    ((some number)
+     (ok-or (json->int (ref number))
+            (str "the recommendation gives \"option\" that is not a whole number")))
+    (none (number-without-option id))))
+
+(defn number-without-option (id)
+  (if (some? id)
+    (ok unresolved-number)
+    (err (str "the recommendation needs \"option\" as a whole number or \"option_id\" as text"))))
