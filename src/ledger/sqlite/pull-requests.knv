@@ -1,18 +1,19 @@
 (module
-  "Reads and writes the `pull_requests` table, each pull request with its reviews.")
+  "Reads and writes the `pull_requests` table, each pull request with its reviews and review sessions.")
 
 (use ledger/sqlite/values int->sql text->sql)
 (use ledger/model ->item-id ->timestamp)
 
 (use ledger/model/pull-requests ->head ->pr-number
                                 ->pull-request pull-request
-                                review)
+                                review review-session)
 
 (use ledger/sqlite/connection connection database-error
                               execute query)
 
 (use ledger/sqlite/rows int-cell rows->values text-cell)
 (use ledger/sqlite/reviews all-reviews)
+(use ledger/sqlite/review-sessions all-review-sessions)
 
 (export all-pull-requests insert-pull-request
         update-pull-request-head)
@@ -22,10 +23,12 @@
                         "SELECT item_id, number, head_sha, opened_at FROM pull_requests ORDER BY number"
                         (ref (vec)))
             pull-requests (rows->values (ref rows) row->pull-request)
-            reviews (all-reviews connection))
-    (ok (collect (map (iter pull-requests)
-                   (fn (pull-request)
-                     (with-reviews pull-request (ref reviews))))))))
+            reviews (all-reviews connection)
+            sessions (all-review-sessions connection))
+    (ok (collect
+          (map (iter pull-requests)
+            (fn (pull-request)
+              (with-reviews pull-request (ref reviews) (ref sessions))))))))
 
 (type insert-pull-request
   (fn ((ref connection) (ref pull-request))
@@ -50,16 +53,23 @@
                      (text->sql (as-str (:sha (:head pull-request))))))))
 
 (type with-reviews
-  (fn ((ref pull-request) (ref (vec review)))
+  (fn ((ref pull-request)
+       (ref (vec review))
+       (ref (vec review-session)))
     pull-request))
 
-(defn with-reviews (pull-request reviews)
+(defn with-reviews (pull-request reviews sessions)
   (assoc (clone pull-request)
          :reviews (collect (map (filter (iter reviews)
                                   (fn (review)
                                     (= (ref (:item review))
                                        (ref (:item pull-request)))))
-                                clone))))
+                                clone))
+         :review-sessions (collect (map (filter (iter sessions)
+                                          (fn (session)
+                                            (= (ref (:item session))
+                                               (ref (:item pull-request)))))
+                                        clone))))
 
 (defn row->pull-request (row)
   (let-try (item (text-cell row 0)
@@ -70,4 +80,5 @@
                         :pr-number (->pr-number :value number)
                         :head (->head :sha head)
                         :opened-at (->timestamp :value opened-at)
-                        :reviews (vec)))))
+                        :reviews (vec)
+                        :review-sessions (vec)))))

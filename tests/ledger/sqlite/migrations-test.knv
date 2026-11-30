@@ -105,6 +105,13 @@ INSERT INTO rulings (id, item_id, question, choice, reason, supersedes_id, ruled
   ('rm-0021', 'rm-0002', 'q', 'b', 'r', 'rm-0020', 'o', 'c2');
 COMMIT;")
 
+(def version-seventeen-rows
+  "INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
+INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-0002', 'rm-0001', 'old', 'build', 'in_review', 't');
+INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('w1', 'rm-0002', 'work', 't');
+INSERT INTO sessions (name, item_id, kind, started_at, ended_at, end_reason) VALUES ('r1', 'rm-0002', 'review', 't', 't', 'finished');
+INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('r2', 'rm-0002', 'review', 't');")
+
 (def proposal-row
   "INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, priority, description) VALUES ('rm-0002', 'p1', 0, 'title', 'build', 2, 'desc');")
 
@@ -252,6 +259,13 @@ COMMIT;")
   (let (connection (opened name))
     (unwrap-ok (migrate (ref connection) (migrations-through 16)))
     (unwrap-ok (run-batch (ref connection) version-sixteen-rows))
+    (unwrap-ok (migrate (ref connection) (migration-sources)))
+    connection))
+
+(defn upgraded-from-version-seventeen (name)
+  (let (connection (opened name))
+    (unwrap-ok (migrate (ref connection) (migrations-through 17)))
+    (unwrap-ok (run-batch (ref connection) version-seventeen-rows))
     (unwrap-ok (migrate (ref connection) (migration-sources)))
     connection))
 
@@ -691,3 +705,24 @@ INSERT INTO item_criteria (item_id, position, text) VALUES ('rm-0002', 1, 'x');"
   (let (connection (upgraded-from-version-sixteen "manager-reads-check"))
     (assert (err? (run-batch (ref connection)
                              "UPDATE decisions SET read_at = 'x' WHERE id = 'rm-0012';")))))
+
+(deftest the-review-kind-migration-keeps-every-session-without-a-kind
+  (let (connection (upgraded-from-version-seventeen "review-kind-none"))
+    (assert (= (row-count (ref connection)
+                          "sessions WHERE review_kind IS NULL")
+               3))))
+
+(deftest a-review-kind-on-a-work-session-is-refused
+  (let (connection (upgraded-from-version-seventeen "review-kind-work"))
+    (assert (err? (run-batch (ref connection)
+                             "UPDATE sessions SET review_kind = 'design' WHERE name = 'w1';")))))
+
+(deftest an-unknown-review-kind-is-refused
+  (let (connection (upgraded-from-version-seventeen "review-kind-unknown"))
+    (assert (err? (run-batch (ref connection)
+                             "UPDATE sessions SET review_kind = 'style' WHERE name = 'r2';")))))
+
+(deftest a-review-session-takes-a-review-kind
+  (let (connection (upgraded-from-version-seventeen "review-kind-review"))
+    (assert (ok? (run-batch (ref connection)
+                            "UPDATE sessions SET review_kind = 'design' WHERE name = 'r2';")))))
