@@ -52,6 +52,9 @@
                                                                            "actions")))))))))
                                   "action")))))))
 
+(defn listed-at (reply key)
+  (unwrap (json->items (ref (unwrap (field (ref (:json reply)) key))))))
+
 (deftest a-done-report-opens-the-pull-request-and-moves-the-build-to-review
   (let (database (database-with-roadmap "e2e-pr-done")
         id (build-id (ref database))
@@ -328,3 +331,38 @@
       (assert (= (:exit-code reply) 1))
       (assert (= (error-code (ref reply))
                  (str "head-not-current"))))))
+
+(deftest findings-reach-pr-show-export-and-the-next-review-start
+  (let (database (database-with-roadmap "e2e-pr-findings")
+        id (build-id (ref database)))
+    (assert (= (:exit-code (report-build (ref database)
+                                         (ref id)
+                                         "done"
+                                         (vec "--pr" "1" "--head" first-sha)))
+               0))
+    (assert (= (:exit-code (review-build (ref database)
+                                         (ref id)
+                                         "r1" "changes"
+                                         first-sha))
+               0))
+    (let (shown (run-rmap (clone database)
+                          (vec "pr" "show" (as-str id)))
+          review (unwrap (first (unwrap (json->items (ref (pull-request-field
+                                                            (ref shown)
+                                                            "reviews")))))))
+      (assert (= (len (unwrap (json->items (ref (unwrap (field review
+                                                               "findings"))))))
+                 1)))
+    (assert (= (len (listed-at (ref (run-rmap (clone database) (vec "export")))
+                               "review_findings"))
+               1))
+    (assert (= (:exit-code (advance (ref database) (ref id) "fixing"))
+               0))
+    (assert (= (:exit-code (report-build (ref database)
+                                         (ref id)
+                                         "fixed"
+                                         (vec "--head" second-sha)))
+               0))
+    (let (started (review-start (ref database) (ref id) "r2"))
+      (assert (= (len (listed-at (ref started) "earlier_reviews"))
+                 1)))))
