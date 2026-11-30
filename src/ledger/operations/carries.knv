@@ -2,14 +2,14 @@
   "Carries a build's verdicts on its last reviewed head to its pull request's current head, in one transaction with its event. It never moves the item.")
 
 (use ledger/model/carries ->carried-verdicts ->carry-stamp
-                          carried-verdicts carry
-                          carry-request carry-stamp)
+                          carried-verdicts carry-request
+                          carry-stamp)
 
-(use ledger/model/criteria carried-verdict
-                           criterion-verdict)
-
-(use ledger/model/pull-requests carry-id)
 (use ledger/core/carries carry-plan-of)
+
+(use ledger/core/carried-rows reviews-carried-by
+                              verdicts-carried-by)
+
 (use ledger/core/snapshot existing)
 (use ledger/carry-events verdicts-carried)
 (use ledger/operations/pull-requests pull-request-for)
@@ -63,17 +63,18 @@
               pull-request (ok-or after
                                   (failure/database (database-failure (str "the carried pull request is gone"))))
               all-verdicts (criterion-verdicts-for connection (ref (:id item))))
-      (let (carried (carried-by (ref (:carry plan))
-                                (ref all-verdicts)))
-        (let-try (_ (record transaction
-                            (verdicts-carried (ref item)
-                                              (ref (:carry plan))
-                                              (ref pull-request)
-                                              (ref carried))))
-          (ok (->carried-verdicts :carry (clone (:carry plan))
-                                  :item item
-                                  :pull-request pull-request
-                                  :criterion-verdicts carried)))))))
+      (let (carry-id (ref (:id (:carry plan)))
+            carried (->carried-verdicts
+                      :carry (clone (:carry plan))
+                      :item item
+                      :copied-reviews (reviews-carried-by carry-id
+                                                          (ref (:reviews
+                                                                 pull-request)))
+                      :pull-request pull-request
+                      :criterion-verdicts (verdicts-carried-by carry-id
+                                                               (ref all-verdicts))))
+        (let-try (_ (record transaction (verdicts-carried (ref carried))))
+          (ok carried))))))
 
 (type carry-stamp-of
   (fn ((ref transaction))
@@ -84,24 +85,3 @@
     (ok (->carry-stamp :id id
                        :actor (clone (:actor (:stamp transaction)))
                        :created-at (now transaction)))))
-
-(type carried-by
-  (fn ((ref carry)
-       (ref (vec criterion-verdict)))
-    (vec criterion-verdict)))
-
-(defn carried-by (carry verdicts)
-  (collect (map (filter (iter verdicts)
-                  (fn (verdict)
-                    (= (verdict-carry (ref (:carried verdict)))
-                       (some (clone (:id carry))))))
-                clone)))
-
-(type verdict-carry
-  (fn ((ref (option carried-verdict)))
-    (option carry-id)))
-
-(defn verdict-carry (carried)
-  (match carried
-    ((some present) (some (clone (:carry present))))
-    (none none)))
