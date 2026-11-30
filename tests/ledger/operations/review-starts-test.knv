@@ -1,0 +1,59 @@
+(use json/value copy-of)
+(use ledger/model kind)
+(use ledger/model/items review-kind)
+(use ledger/operations/pull-requests show-pull-request)
+(use support/payloads columns side-text)
+
+(use support/ledger added-id all-events claimed item-draft
+                    scratch-ledger)
+
+(use support/pull-requests in-review-build review-start-as
+                           start-review-of-kind)
+
+(defn build-in-review (settings)
+  (in-review-build settings
+                   (ref (claimed settings
+                                 (added-id settings (item-draft kind/build))))
+                   12))
+
+(defn last-payload (settings)
+  (let (events (unwrap-ok (all-events settings)))
+    (copy-of (ref (:payload (unwrap (last events)))))))
+
+(defn review-sessions-of (settings id)
+  (clone (:review-sessions (unwrap-ok (show-pull-request settings
+                                                         (clone id))))))
+
+(deftest a-review-start-with-a-kind-records-it-on-the-session
+  (let (settings (scratch-ledger "review-start-kind-session")
+        id (build-in-review (ref settings))
+        started (unwrap-ok (start-review-of-kind (ref settings)
+                                                 (ref id)
+                                                 "r1"
+                                                 review-kind/design))
+        sessions (review-sessions-of (ref settings) (ref id)))
+    (assert (= (:kind started) (some review-kind/design)))
+    (assert (= (len sessions) 1))
+    (assert (= (:kind (unwrap (first sessions)))
+               (some review-kind/design)))))
+
+(deftest a-review-start-with-a-kind-records-it-in-the-event
+  (let (settings (scratch-ledger "review-start-kind-event")
+        id (build-in-review (ref settings)))
+    (assert (ok? (start-review-of-kind (ref settings)
+                                       (ref id)
+                                       "r1"
+                                       review-kind/behavior)))
+    (assert (= (side-text (last-payload (ref settings))
+                          "review_kind" "new")
+               (some (str "behavior"))))))
+
+(deftest a-review-start-without-a-kind-leaves-the-session-without-one
+  (let (settings (scratch-ledger "review-start-no-kind")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (:kind (unwrap (first (review-sessions-of (ref settings)
+                                                         (ref id)))))
+               none))
+    (assert (not (contains? (columns (last-payload (ref settings)))
+                            (str "review_kind"))))))

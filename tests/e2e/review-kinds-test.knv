@@ -1,0 +1,123 @@
+(use json/value copy-of field json->items json->text null?)
+
+(use support/rmap database-with-roadmap error-code run-rmap
+                  run-rmap-text text-at)
+
+(use support/pr-commands build-id first-sha report-build
+                         review-start)
+
+(defn build-in-review (name)
+  (let (database (database-with-roadmap name)
+        id (build-id (ref database)))
+    (report-build (ref database)
+                  (ref id)
+                  "done"
+                  (vec "--pr" "7" "--head" first-sha))
+    (pair database id)))
+
+(defn kinded-start (database id reviewer kind)
+  (run-rmap (clone database)
+            (vec "review" "start"
+                 (as-str id)
+                 "--session" reviewer "--kind" kind)))
+
+(defn verdict-of-kind (database id reviewer kind)
+  (run-rmap (clone database)
+            (vec "pr" "review"
+                 (as-str id)
+                 "--verdict" "approve" "--kind" kind
+                 "--head" first-sha "--reviewer" reviewer)))
+
+(defn shown-review-sessions (database command id)
+  (let (reply (run-rmap (clone database)
+                        (vec command "show" (as-str id)))
+        sessions (copy-of (unwrap (field (ref (unwrap (field (ref (:json reply))
+                                                             "pull_request")))
+                                         "review_sessions"))))
+    (unwrap (json->items (ref sessions)))))
+
+(defn kind-of (session)
+  (json->text (ref (unwrap (field session "kind")))))
+
+(defn last-event-payload (database)
+  (let (reply (run-rmap (clone database) (vec "log")))
+    (-> (:json reply)
+        (field "events")
+        unwrap json->items unwrap last unwrap
+        (field "payload")
+        unwrap copy-of)))
+
+(defn new-side (payload column)
+  (-> (ref payload)
+      (field "changes")
+      unwrap
+      (field column)
+      (map-some (fn (change)
+                  (json->text (ref (unwrap (field change "new"))))))))
+
+(deftest review-start-records-the-kind-on-the-session-and-the-event
+  (let-match ((pair database id) (build-in-review "e2e-review-kind-start"))
+    (let (reply (kinded-start (ref database) (ref id) "r1" "design"))
+      (assert (= (:exit-code reply) 0))
+      (assert (= (new-side (last-event-payload (ref database)) "review_kind")
+                 (some (some (str "design"))))))
+    (for-each (vec "pr" "item")
+      (fn (command)
+        (let (sessions (shown-review-sessions (ref database)
+                                              (deref command)
+                                              (ref id)))
+          (assert (= (kind-of (unwrap (first sessions)))
+                     (some (str "design")))))))))
+
+(deftest review-start-without-a-kind-records-no-kind
+  (let-match ((pair database id) (build-in-review "e2e-review-kind-none"))
+    (assert (= (:exit-code (review-start (ref database) (ref id) "r1"))
+               0))
+    (assert (= (new-side (last-event-payload (ref database)) "review_kind")
+               none))
+    (let (sessions (shown-review-sessions (ref database) "pr" (ref id)))
+      (assert (null? (ref (unwrap (field (unwrap (first sessions))
+                                         "kind"))))))))
+
+(deftest a-verdict-of-another-kind-is-refused-and-writes-nothing
+  (let-match ((pair database id) (build-in-review "e2e-review-kind-mismatch"))
+    (kinded-start (ref database) (ref id) "r1" "design")
+    (let (reply (verdict-of-kind (ref database) (ref id) "r1" "behavior"))
+      (assert (= (:exit-code reply) 1))
+      (assert (= (error-code (ref reply))
+                 (str "review-kind-mismatch")))
+      (assert (= (text-at (ref reply) "error" "started_kind")
+                 (str "design")))
+      (assert (= (text-at (ref reply) "error" "recorded_kind")
+                 (str "behavior"))))
+    (let (sessions (shown-review-sessions (ref database) "pr" (ref id))
+          session (unwrap (first sessions)))
+      (assert (null? (ref (unwrap (field session "ended_at"))))))))
+
+(deftest a-verdict-of-the-started-kind-is-recorded
+  (let-match ((pair database id) (build-in-review "e2e-review-kind-match"))
+    (kinded-start (ref database) (ref id) "r1" "behavior")
+    (assert (= (:exit-code
+                 (verdict-of-kind (ref database) (ref id) "r1" "behavior"))
+               0))))
+
+(deftest pr-show-text-lists-each-review-session-with-its-kind
+  (let-match ((pair database id) (build-in-review "e2e-review-kind-text"))
+    (kinded-start (ref database) (ref id) "r1" "design")
+    (let (output (run-rmap-text
+                   (vec "--db" (as-str database) "pr" "show" (as-str id))))
+      (assert (= (:code output) 0))
+      (assert (contains? (as-str (:stdout output)) "Review sessions:"))
+      (assert (contains? (as-str (:stdout output)) "design")))))
+
+(deftest the-export-carries-the-review-kind-of-each-session
+  (let-match ((pair database id) (build-in-review "e2e-review-kind-export"))
+    (kinded-start (ref database) (ref id) "r1" "behavior")
+    (let (reply (run-rmap (clone database) (vec "export"))
+          sessions (-> (:json reply)
+                       (field "sessions")
+                       unwrap json->items unwrap))
+      (assert (any? (iter sessions)
+                (fn (session)
+                  (= (json->text (ref (unwrap (field session "review_kind"))))
+                     (some (str "behavior")))))))))

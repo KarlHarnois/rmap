@@ -1,7 +1,8 @@
 (module
   "Starts a reviewer session's live review session on a build's pull request, in one transaction with its event. It never moves the item.")
 
-(use ledger/model session)
+(use ledger/model item-id session)
+(use ledger/model/items review-kind)
 
 (use ledger/model/pull-requests ->started-review head
                                 pull-request
@@ -25,8 +26,9 @@
                             live-session-named?
                             start-session)
 
+(use ledger/sqlite/review-sessions store-review-kind)
 (use ledger/sqlite/snapshot load-snapshot)
-(use ledger/sqlite/connection connection)
+(use ledger/sqlite/connection connection database-error)
 (use ledger/failure failure)
 
 (export start-review)
@@ -64,9 +66,29 @@
         (let-try (_ (start-session connection
                                    (ref (:id item))
                                    (ref session))
+                  _ (store-declared-kind connection
+                                         (ref (:id item))
+                                         (:kind request))
                   _ (record transaction
-                            (review-started (ref item) (ref session))))
-          (ok (->started-review :item item :session session)))))))
+                            (review-started (ref item)
+                                            (ref session)
+                                            (:kind request))))
+          (ok (->started-review :item item
+                                :session session
+                                :kind (:kind request))))))))
+
+(type store-declared-kind
+  (fn ((ref connection)
+       (ref item-id)
+       (option review-kind))
+    (result unit database-error)))
+
+(defn store-declared-kind (connection item kind)
+  (match kind
+    ((some declared)
+     (let-try (_ (store-review-kind connection item declared))
+       (ok (do))))
+    (none (ok (do)))))
 
 (type pull-request-head
   (fn ((ref (option pull-request)))
