@@ -1,0 +1,85 @@
+(module
+  "Records the roadmap manager's dismissal of a review on a build's pull request, in one transaction with its event. It never moves the item.")
+
+(use ledger/model/dismissals dismissal-request)
+
+(use ledger/model/pull-requests ->dismissed-review
+                                dismissed-review)
+
+(use ledger/core/dismissals approved-dismissal
+                            check-dismissal-in-review
+                            dismissal-authority dismissal-of
+                            dismissed)
+
+(use ledger/core/pull-requests present-pull-request)
+(use ledger/core/snapshot existing)
+(use ledger/action-names actor-names)
+(use ledger/core/actions actor)
+(use ledger/names case-name)
+(use ledger/dismissal-events review-dismissed)
+(use ledger/operations/pull-requests pull-request-for)
+(use ledger/operations/managers manager-of)
+
+(use ledger/operations/transaction in-transaction now record
+                                   settings transaction)
+
+(use ledger/sqlite/reviews all-reviews dismiss-review)
+(use ledger/sqlite/sessions item-worker-sessions)
+(use ledger/sqlite/snapshot load-snapshot)
+(use ledger/sqlite/connection database-failure)
+(use ledger/failure failure)
+
+(export dismiss)
+
+(type dismiss
+  (fn ((ref settings) dismissal-request)
+    (result dismissed-review failure)))
+
+(defn dismiss (settings request)
+  (in-transaction settings
+    (fn (transaction)
+      (store-dismissal transaction (ref request)))))
+
+(type store-dismissal
+  (fn ((ref transaction) (ref dismissal-request))
+    (result dismissed-review failure)))
+
+(defn store-dismissal (transaction request)
+  (let (connection (ref (:connection transaction)))
+    (let-try (snapshot (load-snapshot connection)
+              item (existing (ref snapshot)
+                             (ref (:item request)))
+              before (pull-request-for connection (ref (:id item)))
+              _ (present-pull-request (ref item) (ref before))
+              reviews (all-reviews connection)
+              workers (item-worker-sessions connection (ref (:id item)))
+              manager (manager-of (ref snapshot) (ref item))
+              review (approved-dismissal request
+                                         (ref reviews)
+                                         (ref workers)
+                                         (ref manager)
+                                         (authority-of transaction))
+              _ (check-dismissal-in-review (ref item)))
+      (let (dismissal (dismissal-of request (now transaction))
+            after (dismissed review (ref dismissal)))
+        (let-try (_ (dismiss-review connection
+                                    (ref (:id after))
+                                    (ref dismissal))
+                  updated (pull-request-for connection (ref (:id item)))
+                  pull-request (ok-or updated
+                                      (failure/database (database-failure (str "the pull request is gone"))))
+                  _ (record transaction
+                            (review-dismissed (ref item)
+                                              (ref after)
+                                              (ref dismissal)
+                                              (ref pull-request))))
+          (ok (->dismissed-review :review after
+                                  :pull-request pull-request)))))))
+
+(type authority-of
+  (fn ((ref transaction)) dismissal-authority))
+
+(defn authority-of (transaction)
+  (if (= (as-str (:actor (:stamp transaction)))
+         (case-name actor-names actor/user))
+    dismissal-authority/user dismissal-authority/manager))

@@ -1,0 +1,119 @@
+(use ledger/model ->item-id ->session ->timestamp)
+(use ledger/model/sessions ->session-id)
+
+(use ledger/model/findings ->finding ->finding-id ->rebuttal
+                           ->review-id finding-kind
+                           finding-place)
+
+(use ledger/model/pull-requests ->head ->review
+                                ->review-request review-kind
+                                verdict)
+
+(use ledger/model/dismissals ->dismissal)
+(use ledger/refusal refusal)
+(use ledger/dismissal-refusals dismissal-refusal)
+(use ledger/core/rebuttals check-rebuttals)
+
+(def sha "1111111111111111111111111111111111111111")
+
+(defn plain-finding ()
+  (assoc (rebuttal-of 1) :rebuttal none))
+
+(defn rebuttal-of (id)
+  (->finding :id (->finding-id :value 10)
+             :kind finding-kind/blocking
+             :place finding-place/unplaced
+             :text (str "the loop never ends")
+             :rebuttal (some (->rebuttal :rebuts (->review-id :value id)
+                                         :text (str "it still loops")))))
+
+(defn dismissed-review (id)
+  (->review :id (->review-id :value id)
+            :item (->item-id :value (str "rm-0001"))
+            :session-id (->session-id :value id)
+            :reviewer (->session :name (str "r1"))
+            :kind review-kind/behavior
+            :head (->head :sha (str sha))
+            :verdict verdict/changes
+            :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))
+            :findings (vec)
+            :accepted-dismissals (vec)
+            :dismissal (some (->dismissal :by (->session :name (str "m1"))
+                                          :at (->timestamp :value (str "2026-01-04T00:00:00Z"))
+                                          :reason (str "wrong")))))
+
+(defn checked (given accepted findings dismissals)
+  (check-rebuttals (ref (request given accepted))
+                   (ref findings)
+                   (ref dismissals)))
+
+(defn request (given accepted)
+  (->review-request :item (->item-id :value (str "rm-0001"))
+                    :reviewer (->session :name (str "r2"))
+                    :kind review-kind/behavior
+                    :head (str sha)
+                    :verdict given
+                    :findings (vec)
+                    :accepted-dismissals (review-ids accepted)))
+
+(defn review-ids (ids)
+  (collect (map (iter ids)
+             (fn (id)
+               (->review-id :value (deref id))))))
+
+(defn refused (refused) (refusal/dismissal refused))
+
+(deftest a-head-without-dismissals-needs-no-answer
+  (assert (ok? (checked verdict/changes
+                        (vec)
+                        (vec (plain-finding))
+                        (vec)))))
+
+(deftest a-changes-that-rebuts-the-dismissal-is-recorded
+  (assert (ok? (checked verdict/changes
+                        (vec)
+                        (vec (rebuttal-of 1))
+                        (vec (dismissed-review 1))))))
+
+(deftest a-changes-that-accepts-the-dismissal-is-recorded
+  (assert (ok? (checked verdict/changes
+                        (vec 1)
+                        (vec (plain-finding))
+                        (vec (dismissed-review 1))))))
+
+(deftest a-changes-that-leaves-a-dismissal-unanswered-is-refused
+  (assert (= (unwrap-err (checked verdict/changes
+                                  (vec 1)
+                                  (vec (plain-finding))
+                                  (vec (dismissed-review 1)
+                                       (dismissed-review 2))))
+             (refused (dismissal-refusal/dismissal-unaddressed (->review-id
+                                                                 :value 2))))))
+
+(deftest an-approve-needs-no-answer
+  (assert (ok? (checked verdict/approve
+                        (vec)
+                        (vec)
+                        (vec (dismissed-review 1))))))
+
+(deftest a-dismissal-answered-twice-is-refused
+  (assert (= (unwrap-err (checked verdict/changes
+                                  (vec 1)
+                                  (vec (rebuttal-of 1))
+                                  (vec (dismissed-review 1))))
+             (refused (dismissal-refusal/dismissal-addressed-twice
+                        (->review-id :value 1))))))
+
+(deftest an-answer-to-a-review-that-is-not-dismissed-on-the-head-is-refused
+  (assert (= (unwrap-err (checked verdict/changes
+                                  (vec)
+                                  (vec (rebuttal-of 3))
+                                  (vec (dismissed-review 1))))
+             (refused (dismissal-refusal/not-a-dismissal (->review-id
+                                                           :value 3)))))
+  (assert (= (unwrap-err (checked verdict/approve
+                                  (vec 3)
+                                  (vec)
+                                  (vec)))
+             (refused (dismissal-refusal/not-a-dismissal (->review-id
+                                                           :value 3))))))
