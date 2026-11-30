@@ -213,7 +213,7 @@ Commands:
         ]
       }
   pr dismiss <item> --review <review id> --reason <text> --by <session>
-    Dismisses a review of the build's pull request, by its id, with a reason. Only the roadmap's manager session, named by --by, may dismiss, and never a work or fix session of the item. The review stays in the history, but its verdict stops counting toward approval on its head, as if the head had moved. A dismissal never approves: the build still needs an approve from a reviewer on that head, so a fresh reviewer reviews the same head. The manager may dismiss at most one review per head; a second dismissal on that head needs --actor user.
+    Dismisses a changes review of the build's pull request, by its id, with a reason, while the build is in_review. Only the roadmap's manager session, named by --by, may dismiss, and never a work or fix session of the item. The review stays in the history, but its verdict stops counting toward approval on its head, as if the head had moved. A dismissal never approves: the build still needs an approve from a reviewer on that head, so a fresh reviewer reviews the same head. The reviewer whose review was dismissed may not review that head again. The manager may dismiss at most one review per head; a second dismissal on that head needs --actor user.
   pr head <item> <commit sha>
     Records a new head for the build's pull request when its branch moved without a fixed report, and moves an in_review or merging build back to in_review. Any live review session ends as superseded, and reviews on older heads stop counting toward its approval.
   pr show <item>
@@ -302,6 +302,9 @@ Refusal codes:
   review-not-found                  No review has that id.
   review-of-other-item              The review belongs to another item's pull request. The error names the review and its item.
   review-already-dismissed          The review is already dismissed.
+  dismissal-of-approve              The review approves. Only a changes review may be dismissed. The error names the review.
+  dismissal-not-in-review           A review can be dismissed only while the build is in_review. The error names the item and its status.
+  reviewer-dismissed                The manager dismissed this reviewer's review on the head, so the reviewer may not review that head again. A fresh reviewer must. The error names the reviewer and the head.
   second-dismissal-on-head          The manager may dismiss at most one review per head. A second dismissal on that head needs --actor user. The error names the head and the review already dismissed on it.
   dismissal-unaddressed             A changes verdict on a head with a dismissal leaves that dismissal unanswered. Answer it with a blocking finding that carries rebuts and a rebuttal, or with --accepts-dismissal. The error names the dismissed review.
   dismissal-addressed-twice         A review answers one dismissed review more than once, by two rebuttals, two --accepts-dismissal, or one of each. The error names the dismissed review.
