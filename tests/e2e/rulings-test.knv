@@ -109,6 +109,10 @@
                 (fn (record)
                   (unwrap (json->text (ref (unwrap (field record "id")))))))))
 
+(defn notice-ruling-by (database id session)
+  (run-rmap (clone database)
+            (vec "ruling" "notify" (as-str id) "--session" session)))
+
 (deftest a-ruling-records-its-item-question-choice-and-reason
   (let (database (database-with-roadmap "e2e-ruling-add")
         item (design-id (ref database))
@@ -250,6 +254,7 @@
                     (str "deliver_to")
                     (str "id")
                     (str "item_id")
+                    (str "notified_at")
                     (str "question")
                     (str "read_at")
                     (str "reason")
@@ -302,3 +307,40 @@
       (assert (= (json->text (ref (unwrap (field record "deliver_to"))))
                  (some (str "m1"))))
       (assert (some? (json->text (ref (unwrap (field record "read_at")))))))))
+
+(deftest a-ruling-notice-keeps-the-ruling-listed-with-the-notice-time
+  (let (database (database-with-roadmap "e2e-ruling-notice")
+        item (design-id (ref database))
+        successor (superseded-pair (clone database) item)
+        notice (notice-ruling-by (ref database) (ref successor) "m1"))
+    (assert (= (:exit-code notice) 0))
+    (assert (some? (json->text (ref (ruling-field notice "notified_at")))))
+    (assert (= (len (ruling-deliveries (ref database)))
+               1))
+    (assert (contains? (:stdout (run-rmap-text
+                                  (vec "--db" (as-str database) "next")))
+                       "deliver-ruling (notified 20"))
+    (assert (contains? (:stdout (run-rmap-text (vec "--db"
+                                                    (as-str database)
+                                                    "ruling"
+                                                    "show"
+                                                    (as-str successor))))
+                       "last notice    20"))))
+
+(deftest a-ruling-notice-to-another-session-is-refused
+  (let (database (database-with-roadmap "e2e-ruling-notice-other")
+        item (design-id (ref database))
+        successor (superseded-pair (clone database) item)
+        notice (notice-ruling-by (ref database) (ref successor) "worker"))
+    (assert (= (:exit-code notice) 1))
+    (assert (= (error-code (ref notice))
+               (str "notice-not-manager")))))
+
+(deftest a-notice-of-a-ruling-that-supersedes-nothing-is-refused
+  (let (database (database-with-roadmap "e2e-ruling-notice-not-due")
+        item (design-id (ref database))
+        target (ruled (clone database) item)
+        notice (notice-ruling-by (ref database) (ref target) "m1"))
+    (assert (= (:exit-code notice) 1))
+    (assert (= (error-code (ref notice))
+               (str "delivery-not-listed")))))
