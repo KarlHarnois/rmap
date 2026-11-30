@@ -1,0 +1,63 @@
+(module
+  "Applies a change of max active cap and manager session to a roadmap, or refuses it.")
+
+(use ledger/model ->session roadmap session)
+(use ledger/model/roadmap-changes cap-change roadmap-change)
+(use ledger/core/max-active check-max-active)
+(use ledger/refusal refusal)
+
+(export changed-roadmap)
+
+(type changed-roadmap
+  (fn ((ref roadmap) (ref roadmap-change))
+    (result roadmap refusal)))
+
+(defn changed-roadmap (roadmap change)
+  (let-try (capped (with-cap (clone roadmap)
+                             (ref (:max-active change))))
+    (with-manager capped (clone (:manager change)))))
+
+(type with-cap
+  (fn (roadmap (ref cap-change))
+    (result roadmap refusal)))
+
+(defn with-cap (roadmap change)
+  (match change
+    (keep (ok roadmap))
+    ((set-to max-active) (capped roadmap (clone max-active)))))
+
+(type capped
+  (fn (roadmap (option int))
+    (result roadmap refusal)))
+
+(defn capped (roadmap max-active)
+  (let-try (_ (check-max-active (clone max-active)))
+    (ok (assoc roadmap :max-active max-active))))
+
+(type with-manager
+  (fn (roadmap (option session))
+    (result roadmap refusal)))
+
+(defn with-manager (roadmap manager)
+  (match manager
+    ((some session) (managed-by roadmap (trimmed session)))
+    (none (ok roadmap))))
+
+(type managed-by
+  (fn (roadmap session) (result roadmap refusal)))
+
+(defn managed-by (roadmap session)
+  (cond
+    ((blank? (ref (:name session))) (err refusal/blank-manager))
+    ((= (:manager roadmap) session)
+     (err (refusal/manager-unchanged session)))
+    (else (ok (assoc roadmap :manager session)))))
+
+(type trimmed
+  (fn ((ref session)) session))
+
+(defn trimmed (session)
+  (->session :name (str (trim (as-str (:name session))))))
+
+(defn blank? (text)
+  (empty? (as-str text)))

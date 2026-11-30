@@ -1,0 +1,57 @@
+(use ledger/model ->session)
+
+(use ledger/model/roadmap-changes ->roadmap-change
+                                  cap-change)
+
+(use ledger/core/roadmap-changes changed-roadmap)
+(use ledger/refusal refusal)
+(use support/items roadmap-of)
+
+(defn manager-change (name)
+  (->roadmap-change :max-active cap-change/keep
+                    :manager (some (->session :name (str name)))))
+
+(defn change-of (change)
+  (changed-roadmap (ref (roadmap-of "rm-road" "manager"))
+                   (ref change)))
+
+(deftest a-new-manager-replaces-the-old-one
+  (assert (= (map-ok (change-of (manager-change "new-manager"))
+               (fn (roadmap)
+                 (clone (:name (:manager roadmap)))))
+             (ok (str "new-manager")))))
+
+(deftest the-current-manager-is-refused
+  (assert (= (change-of (manager-change "manager"))
+             (err (refusal/manager-unchanged (->session :name (str
+                                                                "manager")))))))
+
+(deftest an-empty-manager-is-refused
+  (assert (= (change-of (manager-change ""))
+             (err refusal/blank-manager))))
+
+(deftest a-cap-and-a-manager-apply-together
+  (assert (= (map-ok (change-of (->roadmap-change
+                                  :max-active (cap-change/set-to (some 2))
+                                  :manager (some (->session :name (str "m2")))))
+                     (fn (roadmap)
+                       (pair (clone (:max-active roadmap))
+                             (clone (:name (:manager roadmap))))))
+             (ok (pair (some 2) (str "m2"))))))
+
+(deftest a-cap-below-one-is-refused
+  (assert (= (change-of (->roadmap-change :max-active (cap-change/set-to (some
+                                                                           0))
+                                          :manager none))
+             (err (refusal/max-active-out-of-range 0)))))
+
+(deftest a-padded-manager-is-stored-trimmed
+  (assert (= (map-ok (change-of (manager-change "  new-manager  "))
+               (fn (roadmap)
+                 (clone (:name (:manager roadmap)))))
+             (ok (str "new-manager")))))
+
+(deftest a-padded-current-manager-is-refused
+  (assert (= (change-of (manager-change " manager "))
+             (err (refusal/manager-unchanged (->session :name (str
+                                                                "manager")))))))

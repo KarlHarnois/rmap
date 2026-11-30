@@ -1,12 +1,15 @@
 (use json/value copy-of field json->entries json->int
-                json->text)
+                json->items json->text)
 
-(use ledger/model ->roadmap ->roadmap-id ->session
-                  ->timestamp roadmap-status)
+(use ledger/model ->decision-id ->roadmap ->roadmap-id
+                  ->session ->timestamp roadmap-status)
 
 (use ledger/model/events event-type)
+(use ledger/model/roadmap-changes ->redelivery)
+(use ledger/model/rulings ->ruling-id)
 
 (use ledger/roadmap-events roadmap-max-active-changed
+                           roadmap-settings-events
                            roadmap-status-changed)
 
 (defn side-text (payload column which)
@@ -36,6 +39,16 @@
              :max-active none
              :status status
              :created-at (->timestamp :value (str "t0"))))
+
+(defn nothing-redelivered ()
+  (->redelivery :decisions (vec) :rulings (vec)))
+
+(defn redelivered-ids (payload key)
+  (collect (map (iter (unwrap (json->items (unwrap (-> (ref payload)
+                                                       (field "redelivered")
+                                                       unwrap
+                                                       (field key))))))
+                (fn (id) (unwrap (json->text id))))))
 
 (defn status-change-payload (before after type)
   (copy-of (ref (:payload
@@ -82,3 +95,49 @@
                                                                     (ref after))))))
     (assert (= (side-int payload "max_active" "old") (some 2)))
     (assert (= (side-int payload "max_active" "new") none))))
+
+(deftest a-manager-change-records-one-event-with-old-and-new-session
+  (let (before (roadmap-in roadmap-status/active)
+        after (assoc (clone before)
+                     :manager (->session :name (str "m2")))
+        drafts (roadmap-settings-events (ref before)
+                                        (ref after)
+                                        (ref (nothing-redelivered)))
+        draft (unwrap (first drafts))
+        payload (copy-of (ref (:payload draft))))
+    (assert (= (len drafts) 1))
+    (assert (= (:type draft) event-type/roadmap-manager-changed))
+    (assert (= (columns payload)
+               (vec (str "manager_session"))))
+    (assert (= (side-text payload "manager_session" "old")
+               (some (str "m1"))))
+    (assert (= (side-text payload "manager_session" "new")
+               (some (str "m2"))))))
+
+(deftest a-cap-and-manager-change-records-an-event-for-each
+  (let (before (roadmap-in roadmap-status/active)
+        after (assoc (clone before)
+                     :manager (->session :name (str "m2"))
+                     :max-active (some 2))
+        types (collect (map (iter (roadmap-settings-events (ref before)
+                                                           (ref after)
+                                                           (ref (nothing-redelivered))))
+                            (fn (draft) (clone (:type draft))))))
+    (assert (= types
+               (vec event-type/roadmap-max-active-changed
+                    event-type/roadmap-manager-changed)))))
+
+(deftest a-manager-change-lists-the-deliveries-it-moved
+  (let (before (roadmap-in roadmap-status/active)
+        after (assoc (clone before)
+                     :manager (->session :name (str "m2")))
+        drafts (roadmap-settings-events
+                 (ref before)
+                 (ref after)
+                 (ref (->redelivery :decisions (vec (->decision-id :value (str "dc-0001")))
+                                    :rulings (vec (->ruling-id :value (str "ru-0001"))))))
+        payload (copy-of (ref (:payload (unwrap (first drafts))))))
+    (assert (= (redelivered-ids payload "decisions")
+               (vec (str "dc-0001"))))
+    (assert (= (redelivered-ids payload "rulings")
+               (vec (str "ru-0001"))))))

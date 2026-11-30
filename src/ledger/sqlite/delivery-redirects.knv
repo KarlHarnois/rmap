@@ -1,0 +1,72 @@
+(module
+  "Points a roadmap's unread decision and ruling deliveries at the roadmap's manager session and names the ones it moved.")
+
+(use ledger/model ->decision-id roadmap)
+(use ledger/model/rulings ->ruling-id)
+(use ledger/model/roadmap-changes ->redelivery redelivery)
+(use ledger/sqlite/values sql-value text->sql)
+
+(use ledger/sqlite/connection connection database-error
+                              execute query)
+
+(use ledger/sqlite/rows rows->values text-cell)
+
+(export redirect-unread-deliveries)
+
+(def unread-decisions
+  "FROM decisions WHERE roadmap_id = ?1 AND deliver_to IS NOT NULL AND read_at IS NULL")
+
+(def unread-rulings
+  "FROM rulings WHERE deliver_to IS NOT NULL AND read_at IS NULL AND item_id IN (SELECT id FROM items WHERE roadmap_id = ?1)")
+
+(type redirect-unread-deliveries
+  (fn ((ref connection) (ref roadmap))
+    (result redelivery database-error)))
+
+(defn redirect-unread-deliveries (connection roadmap)
+  (let-try (decisions (unread-ids connection unread-decisions roadmap)
+            rulings (unread-ids connection unread-rulings roadmap)
+            _ (redirect connection "decisions" unread-decisions roadmap)
+            _ (redirect connection "rulings" unread-rulings roadmap))
+    (ok (->redelivery
+          :decisions (collect (map (iter decisions)
+                                (fn (id)
+                                  (->decision-id :value (clone id)))))
+          :rulings (collect (map (iter rulings)
+                              (fn (id)
+                                (->ruling-id :value (clone id)))))))))
+
+(type unread-ids
+  (fn ((ref connection)
+       (ref str)
+       (ref roadmap))
+    (result (vec string) database-error)))
+
+(defn unread-ids (connection unread roadmap)
+  (let-try (rows (query connection
+                        (as-str (str "SELECT id " unread " ORDER BY id"))
+                        (ref (vec (roadmap-id->sql roadmap)))))
+    (rows->values (ref rows) id-cell)))
+
+(defn id-cell (row) (text-cell row 0))
+
+(type redirect
+  (fn ((ref connection)
+       (ref str)
+       (ref str)
+       (ref roadmap))
+    (result int database-error)))
+
+(defn redirect (connection table unread roadmap)
+  (execute connection
+           (as-str (str "UPDATE " table
+                        " SET deliver_to = ?2 WHERE id IN (SELECT id "
+                        unread ")"))
+           (ref (vec (roadmap-id->sql roadmap)
+                     (text->sql (as-str (:name (:manager roadmap))))))))
+
+(type roadmap-id->sql
+  (fn ((ref roadmap)) sql-value))
+
+(defn roadmap-id->sql (roadmap)
+  (text->sql (as-str (:value (:id roadmap)))))

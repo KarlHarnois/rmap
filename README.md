@@ -77,8 +77,8 @@ Commands:
     Pauses a roadmap: its open items wait, while work already started continues.
   resume <name>
     Resumes a paused roadmap.
-  roadmap set <name> [--max-active <whole number, at least 1>] [--no-max-active]
-    Caps how many of a roadmap's items may be active at once, or clears the cap with --no-max-active. Active means dispatched, reported, in review, fixing or merging, and epics never count. While a roadmap has that many active items, rmap ready lists its other startable items as blocked at capacity and rmap item claim refuses them.
+  roadmap set <name> [--max-active <whole number, at least 1>] [--no-max-active] [--manager <session>]
+    Caps how many of a roadmap's items may be active at once, or clears the cap with --no-max-active. Active means dispatched, reported, in review, fixing or merging, and epics never count. While a roadmap has that many active items, rmap ready lists its other startable items as blocked at capacity and rmap item claim refuses them. --manager names the session that now manages the roadmap, for a manager that was renamed or replaced; every rule and command that reads the roadmap's manager, such as rmap next --manager, uses the new name. Give at least one of the flags; given together, they change the roadmap in one transaction.
   decision propose --roadmap <name> --file <path|-> [--item <id>] [--blocks <ids, comma-separated>] [--supersedes <decision id>]
     Proposes a decision for the owner to settle, read from the JSON document in --file (- reads stdin). It needs at least 2 options. description, pros and cons may be left out, and keys the document shape does not list are ignored. --item names the item that raised it, --blocks the open items or unfinished epics of its roadmap that wait on it, --supersedes the decision it would replace: accepted, or rejected in the same roadmap.
     Document:
@@ -223,6 +223,8 @@ Refusal codes:
   roadmap-already-paused          A pause changes nothing: the roadmap is already paused.
   roadmap-not-paused              A resume changes nothing: the roadmap is not paused.
   max-active-out-of-range         A max active must be at least 1.
+  manager-unchanged               A manager change changes nothing: the session already manages the roadmap.
+  blank-manager                   A roadmap's manager needs a session name.
   item-not-found                  No item has that id.
   item-closed                     A merged, accepted or dropped item is closed.
   exclusive-not-open              Only an open item can become exclusive. The error names the item's status.
