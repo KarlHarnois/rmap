@@ -1,10 +1,14 @@
 (use json/value field json json->int json->text)
 
-(use ledger/api ->roadmap-change ->session cap-change
-                change-roadmap claim-item close-item failure
-                item-id list-roadmaps readiness ready-items
-                refusal)
+(use ledger/api ->acceptance ->roadmap-change ->session
+                accept-decision cap-change change-roadmap
+                claim-item close-item failure item-id
+                list-roadmaps read-decision read-ruling
+                readiness ready-items refusal)
 
+(use ledger/model/deliveries delivery)
+(use support/decisions proposed-id)
+(use support/rulings added-ruling superseding-ruling)
 (use ledger/model/capacity capacity)
 (use ledger/model/events event event-type)
 
@@ -24,6 +28,20 @@
 
 (defn stored-manager (settings)
   (clone (:name (:manager (roadmap-in settings)))))
+
+(defn accepted-id (settings)
+  (let (id (proposed-id settings))
+    (unwrap-ok (accept-decision settings
+                                (clone id)
+                                (->acceptance :option 1
+                                              :justification (str "Because.")
+                                              :consequences (str "Move the sessions."))))
+    id))
+
+(defn read-by? (delivery name)
+  (match delivery
+    ((read reading) (= (:name (:session reading)) (str name)))
+    (_ false)))
 
 (defn stored-cap (settings)
   (:max-active (roadmap-in settings)))
@@ -236,3 +254,45 @@
                (some (str "blank-manager"))))
     (assert (= (stored-manager (ref settings))
                (str "manager")))))
+
+(deftest an-unread-decision-is-delivered-to-the-new-manager
+  (let (settings (scratch-ledger "manager-decision-delivery")
+        id (accepted-id (ref settings)))
+    (unwrap-ok (set-manager (ref settings)
+                            (str roadmap-name)
+                            "new-manager"))
+    (let (read (unwrap-ok (read-decision (ref settings)
+                                         (ref id)
+                                         (->session :name (str
+                                                            "new-manager")))))
+      (assert (read-by? (ref (:delivery read)) "new-manager")))))
+
+(deftest an-unread-ruling-is-delivered-to-the-new-manager
+  (let (settings (scratch-ledger "manager-ruling-delivery")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (as-str (:id first))))
+    (unwrap-ok (set-manager (ref settings)
+                            (str roadmap-name)
+                            "new-manager"))
+    (let (read (unwrap-ok (read-ruling (ref settings)
+                                       (as-str (:id second))
+                                       (->session :name (str "new-manager")))))
+      (assert (read-by? (ref (:delivery read)) "new-manager")))))
+
+(deftest a-read-decision-keeps-the-manager-who-read-it
+  (let (settings (scratch-ledger "manager-read-history")
+        id (accepted-id (ref settings)))
+    (unwrap-ok (read-decision (ref settings)
+                              (ref id)
+                              (->session :name (str "manager"))))
+    (unwrap-ok (set-manager (ref settings)
+                            (str roadmap-name)
+                            "new-manager"))
+    (let (shown (unwrap-ok (read-decision (ref settings)
+                                          (ref id)
+                                          (->session :name (str
+                                                             "new-manager")))))
+      (assert (read-by? (ref (:delivery shown)) "manager")))))
