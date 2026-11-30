@@ -3,17 +3,19 @@
 (use ledger/api ->acceptance ->roadmap-change ->session
                 accept-decision cap-change change-roadmap
                 claim-item close-item failure item-id
-                list-roadmaps read-decision read-ruling
-                readiness ready-items refusal)
+                list-roadmaps propose-decision read-decision
+                read-ruling readiness ready-items refusal)
 
 (use ledger/model/deliveries delivery)
-(use support/decisions proposed-id)
+(use support/decisions proposal-in)
 (use support/rulings added-ruling superseding-ruling)
 (use ledger/model/capacity capacity)
 (use ledger/model/events event event-type)
 
 (use support/ledger all-events claim-by claimed
-                    refusal-code-of reported research
+                    ledger-with-two-roadmaps
+                    other-roadmap-name refusal-code-of
+                    reported research research-in
                     roadmap-name scratch-ledger)
 
 (defn set-max-active (settings name cap)
@@ -30,7 +32,11 @@
   (clone (:name (:manager (roadmap-in settings)))))
 
 (defn accepted-id (settings)
-  (let (id (proposed-id settings))
+  (accepted-in settings roadmap-name))
+
+(defn accepted-in (settings roadmap)
+  (let (id (clone (:id (unwrap-ok (propose-decision settings
+                                                    (proposal-in roadmap))))))
     (unwrap-ok (accept-decision settings
                                 (clone id)
                                 (->acceptance :option 1
@@ -296,3 +302,23 @@
                                           (->session :name (str
                                                              "new-manager")))))
       (assert (read-by? (ref (:delivery shown)) "manager")))))
+
+(deftest another-roadmaps-unread-deliveries-stay-with-its-manager
+  (let (settings (ledger-with-two-roadmaps "manager-other-deliveries")
+        decision (accepted-in (ref settings) other-roadmap-name)
+        item (research-in (ref settings) other-roadmap-name)
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (as-str (:id first))))
+    (unwrap-ok (set-manager (ref settings)
+                            (str roadmap-name)
+                            "new-manager"))
+    (let (decision-read (unwrap-ok (read-decision (ref settings)
+                                                  (ref decision)
+                                                  (->session :name (str "other-manager"))))
+          ruling-read (unwrap-ok (read-ruling (ref settings)
+                                              (as-str (:id second))
+                                              (->session :name (str "other-manager")))))
+      (assert (read-by? (ref (:delivery decision-read)) "other-manager"))
+      (assert (read-by? (ref (:delivery ruling-read)) "other-manager")))))
