@@ -1,0 +1,133 @@
+(use json/value copy-of field json->items json->text)
+(use support/rmap database-with-roadmap error-code run-rmap)
+
+(use support/pr-commands approved-on-first-head build-id
+                         first-sha review-build review-start
+                         second-sha)
+
+(defn merged-main-build (name)
+  (let (database (database-with-roadmap name)
+        id (build-id (ref database)))
+    (approved-on-first-head (ref database) (ref id))
+    (record-second-head (ref database) (ref id))
+    (pair database id)))
+
+(defn record-second-head (database id)
+  (assert (= (:exit-code (run-rmap (clone database)
+                                   (vec "pr" "head" (as-str id) second-sha)))
+             0)))
+
+(defn carry (database id from to)
+  (run-rmap (clone database)
+            (vec "pr" "carry"
+                 (as-str id)
+                 "--from" from "--to" to "--reason"
+                 "clean merge of main")))
+
+(defn first-action (database)
+  (let (reply (run-rmap (clone database) (vec "next"))
+        entry (copy-of (unwrap (first (unwrap (json->items (ref (unwrap
+                                                                  (field (ref (:json
+                                                                                reply))
+                                                                         "next"))))))))
+        actions (unwrap (json->items (ref (unwrap (field (ref entry)
+                                                         "actions"))))))
+    (unwrap (json->text (ref (unwrap (field (ref (copy-of (unwrap (first
+                                                                    actions))))
+                                            "action")))))))
+
+(defn last-of (database id command list key)
+  (let (reply (run-rmap (clone database)
+                        (vec command "show" (as-str id)))
+        holder (copy-of (unwrap (field (ref (:json reply)) list)))
+        rows (unwrap (json->items (ref holder)))
+        row (copy-of (unwrap (last rows))))
+    (unwrap (json->text (ref (unwrap (field (ref row) key)))))))
+
+(defn last-review-field (database id key)
+  (let (reply (run-rmap (clone database)
+                        (vec "pr" "show" (as-str id)))
+        pull-request (copy-of (unwrap (field (ref (:json reply))
+                                             "pull_request")))
+        reviews (unwrap (json->items (ref (unwrap (field (ref pull-request)
+                                                         "reviews")))))
+        review (copy-of (unwrap (last reviews))))
+    (unwrap (json->text (ref (unwrap (field (ref review) key)))))))
+
+(deftest a-carry-approves-the-merged-head-and-the-build-can-merge
+  (let-match ((pair database id) (merged-main-build "e2e-carry-merge"))
+    (assert (= (:exit-code (carry (ref database) (ref id) first-sha second-sha))
+               0))
+    (assert (= (first-action (ref database))
+               (str "merge")))
+    (assert (= (:exit-code (run-rmap
+                             (clone database)
+                             (vec "item" "advance" (as-str id) "merging")))
+               0))))
+
+(deftest a-carried-review-shows-its-source-head-and-reason
+  (let-match ((pair database id) (merged-main-build "e2e-carry-show"))
+    (carry (ref database) (ref id) first-sha second-sha)
+    (assert (= (last-review-field (ref database)
+                                  (ref id)
+                                  "carried_from_head")
+               (str first-sha)))
+    (assert (= (last-review-field (ref database) (ref id) "carry_reason")
+               (str "clean merge of main")))))
+
+(deftest a-carried-criterion-verdict-shows-its-source-head-in-item-show
+  (let-match ((pair database id) (merged-main-build "e2e-carry-item"))
+    (carry (ref database) (ref id) first-sha second-sha)
+    (assert (= (last-of (ref database)
+                        (ref id)
+                        "item" "criterion_verdicts"
+                        "carried_from_head")
+               (str first-sha)))))
+
+(deftest the-export-lists-each-carry
+  (let-match ((pair database id) (merged-main-build "e2e-carry-export"))
+    (carry (ref database) (ref id) first-sha second-sha)
+    (let (reply (run-rmap (clone database) (vec "export"))
+          carries (unwrap (json->items (ref (unwrap (field
+                                                      (ref (:json reply))
+                                                      "verdict_carries")))))
+          row (copy-of (unwrap (first carries))))
+      (assert (= (len carries) 1))
+      (assert (= (json->text (ref (unwrap (field (ref row) "to_head"))))
+                 (some (str second-sha)))))))
+
+(deftest a-carry-before-the-new-head-is-recorded-is-refused
+  (let (database (database-with-roadmap "e2e-carry-early")
+        id (build-id (ref database)))
+    (approved-on-first-head (ref database) (ref id))
+    (assert (= (error-code (carry (ref database) (ref id) first-sha second-sha))
+               (str "carry-target-not-current")))))
+
+(deftest a-carry-from-a-head-other-than-the-last-reviewed-is-refused
+  (let-match ((pair database id) (merged-main-build "e2e-carry-source"))
+    (assert (= (error-code
+                 (carry (ref database) (ref id) second-sha second-sha))
+               (str "carry-source-not-latest")))))
+
+(deftest a-standing-changes-verdict-is-not-carried
+  (let (database (database-with-roadmap "e2e-carry-changes")
+        id (build-id (ref database)))
+    (approved-on-first-head (ref database) (ref id))
+    (review-build (ref database)
+                  (ref id)
+                  "r2" "changes" first-sha)
+    (record-second-head (ref database) (ref id))
+    (assert (= (error-code (carry (ref database) (ref id) first-sha second-sha))
+               (str "carry-source-not-approved")))))
+
+(deftest a-live-review-session-stops-a-carry
+  (let-match ((pair database id) (merged-main-build "e2e-carry-live"))
+    (review-start (clone database) (ref id) "r3")
+    (assert (= (error-code (carry (ref database) (ref id) first-sha second-sha))
+               (str "carry-during-review")))))
+
+(deftest a-second-carry-to-the-same-head-is-refused
+  (let-match ((pair database id) (merged-main-build "e2e-carry-twice"))
+    (carry (ref database) (ref id) first-sha second-sha)
+    (assert (= (error-code (carry (ref database) (ref id) first-sha second-sha))
+               (str "carry-target-reviewed")))))

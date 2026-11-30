@@ -1,0 +1,94 @@
+(module
+  "Describes the event of a carry: the `verdict_carries` row it inserts, with the pull request and the review and criterion verdict rows it copied as context.")
+
+(use json/value array int->json json text->json)
+(use ledger/model item)
+(use ledger/model/criteria criterion-verdict)
+
+(use ledger/model/events ->event-draft event-draft
+                         event-type)
+
+(use ledger/model/carries carry)
+
+(use ledger/model/pull-requests carried-review carry-id
+                                pull-request review)
+
+(use ledger/changes column-change inserted
+                    payload-with-changes)
+
+(use ledger/json-values head->json id->json pr-number->json)
+
+(export verdicts-carried)
+
+(type verdicts-carried
+  (fn ((ref item)
+       (ref carry)
+       (ref pull-request)
+       (ref (vec criterion-verdict)))
+    event-draft))
+
+(defn verdicts-carried (item carry pull-request verdicts)
+  (->event-draft :roadmap-id (some (clone (:roadmap-id item)))
+                 :item-id (some (clone (:id item)))
+                 :decision-id none
+                 :type event-type/verdicts-carried
+                 :payload (payload-with-changes
+                            (ref (carry-columns carry))
+                            (carry-context carry pull-request verdicts))))
+
+(type carry-columns
+  (fn ((ref carry)) (vec column-change)))
+
+(defn carry-columns (carry)
+  (vec (inserted "item_id"
+                 (id->json (ref (:item carry))))
+       (inserted "from_head"
+                 (head->json (ref (:from carry))))
+       (inserted "to_head"
+                 (head->json (ref (:to carry))))
+       (inserted "reason"
+                 (text->json (as-str (:reason carry))))
+       (inserted "actor"
+                 (text->json (as-str (:actor carry))))
+       (inserted "created_at"
+                 (text->json (as-str (:value (:created-at carry)))))))
+
+(type carry-context
+  (fn ((ref carry)
+       (ref pull-request)
+       (ref (vec criterion-verdict)))
+    (vec (pair string json))))
+
+(defn carry-context (carry pull-request verdicts)
+  (vec (pair (str "carry_id")
+             (int->json (:value (:id carry))))
+       (pair (str "pr_number")
+             (pr-number->json (:pr-number pull-request)))
+       (pair (str "review_ids")
+             (array (collect (map (iter (carried-reviews carry pull-request))
+                               (fn (review)
+                                 (int->json (:value (:id review))))))))
+       (pair (str "criterion_verdict_ids")
+             (array (collect (map (iter verdicts)
+                               (fn (verdict)
+                                 (int->json (:value (:id verdict))))))))))
+
+(type carried-reviews
+  (fn ((ref carry) (ref pull-request))
+    (vec review)))
+
+(defn carried-reviews (carry pull-request)
+  (collect (map (filter (iter (:reviews pull-request))
+                  (fn (review)
+                    (= (review-carry (ref (:carried review)))
+                       (some (clone (:id carry))))))
+                clone)))
+
+(type review-carry
+  (fn ((ref (option carried-review)))
+    (option carry-id)))
+
+(defn review-carry (carried)
+  (match carried
+    ((some present) (some (clone (:carry present))))
+    (none none)))

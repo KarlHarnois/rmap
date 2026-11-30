@@ -5,7 +5,8 @@
 (use ledger/model ->item-id ->session ->timestamp)
 (use ledger/model/sessions ->session-id)
 
-(use ledger/model/pull-requests ->head ->review ->review-id
+(use ledger/model/pull-requests ->carried-review ->carry-id
+                                ->head ->review ->review-id
                                 review)
 
 (use ledger/names case-name review-kind-names verdict-names)
@@ -13,7 +14,8 @@
 (use ledger/sqlite/connection connection database-error
                               execute query)
 
-(use ledger/sqlite/rows int-cell named-cell rows->values
+(use ledger/sqlite/rows int-cell named-cell
+                        optional-int-cell rows->values
                         single-row text-cell)
 
 (export all-reviews insert-review next-review-id)
@@ -43,7 +45,7 @@
 
 (defn all-reviews (connection)
   (let-try (rows (query connection
-                        "SELECT r.id, r.item_id, r.session_id, s.name, r.kind, r.head_sha, r.verdict, r.created_at FROM reviews r JOIN sessions s ON s.id = r.session_id ORDER BY r.id"
+                        "SELECT r.id, r.item_id, r.session_id, s.name, r.kind, r.head_sha, r.verdict, r.created_at, r.carry_id, r.carried_from_review_id, c.from_head, c.reason FROM reviews r JOIN sessions s ON s.id = r.session_id LEFT JOIN verdict_carries c ON c.id = r.carry_id ORDER BY r.id"
                         (ref (vec))))
     (rows->values (ref rows) row->review)))
 
@@ -55,7 +57,8 @@
             kind (named-cell row 4 review-kind-names)
             head (text-cell row 5)
             verdict (named-cell row 6 verdict-names)
-            created-at (text-cell row 7))
+            created-at (text-cell row 7)
+            carried (row->carried-review row))
     (ok (->review :id (->review-id :value id)
                   :item (->item-id :value item)
                   :session-id (->session-id :value session-id)
@@ -63,4 +66,20 @@
                   :kind kind
                   :head (->head :sha head)
                   :verdict verdict
-                  :created-at (->timestamp :value created-at)))))
+                  :created-at (->timestamp :value created-at)
+                  :carried carried))))
+
+(defn row->carried-review (row)
+  (let-try (carry (optional-int-cell row 8))
+    (match carry
+      ((some id) (map-ok (present-carried-review row id) some))
+      (none (ok none)))))
+
+(defn present-carried-review (row carry)
+  (let-try (source (int-cell row 9)
+            from (text-cell row 10)
+            reason (text-cell row 11))
+    (ok (->carried-review :carry (->carry-id :value carry)
+                          :source (->review-id :value source)
+                          :from (->head :sha from)
+                          :reason reason))))

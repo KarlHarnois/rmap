@@ -3,11 +3,12 @@
 
 (use ledger/model ->item-id ->session ->timestamp item-id)
 
-(use ledger/model/criteria ->criterion-verdict
+(use ledger/model/criteria ->carried-verdict
+                           ->criterion-verdict
                            ->criterion-verdict-id
                            criterion-verdict)
 
-(use ledger/model/pull-requests ->head)
+(use ledger/model/pull-requests ->carry-id ->head)
 (use ledger/model/sessions ->session-id session-id)
 (use ledger/names case-name criterion-result-names)
 
@@ -18,12 +19,19 @@
                               execute query)
 
 (use ledger/sqlite/rows int-cell named-cell
-                        optional-text-cell rows->values
-                        single-row text-cell)
+                        optional-int-cell optional-text-cell
+                        rows->values single-row text-cell)
 
 (export all-criterion-verdicts criterion-verdicts-for
         delete-criterion-verdicts insert-criterion-verdict
         next-criterion-verdict-id)
+
+(def verdict-columns
+  (str
+    "SELECT v.id, v.item_id, v.position, v.verdict, v.note, s.name, v.head, v.created_at,"
+    " v.carry_id, v.carried_from_verdict_id, c.from_head, c.reason"
+    " FROM criterion_verdicts v JOIN sessions s ON s.id = v.reviewer_session_id"
+    " LEFT JOIN verdict_carries c ON c.id = v.carry_id"))
 
 (defn next-criterion-verdict-id (connection)
   (let-try (rows (query connection
@@ -54,9 +62,7 @@
 
 (defn all-criterion-verdicts (connection)
   (let-try (rows (query connection
-                        (as-str (str "SELECT v.id, v.item_id, v.position, v.verdict, v.note, s.name, v.head, v.created_at"
-                                     " FROM criterion_verdicts v JOIN sessions s ON s.id = v.reviewer_session_id"
-                                     " ORDER BY v.id"))
+                        (as-str (str verdict-columns " ORDER BY v.id"))
                         (ref (vec))))
     (rows->values (ref rows) row->criterion-verdict)))
 
@@ -66,8 +72,7 @@
 
 (defn criterion-verdicts-for (connection id)
   (let-try (rows (query connection
-                        (as-str (str "SELECT v.id, v.item_id, v.position, v.verdict, v.note, s.name, v.head, v.created_at"
-                                     " FROM criterion_verdicts v JOIN sessions s ON s.id = v.reviewer_session_id"
+                        (as-str (str verdict-columns
                                      " WHERE v.item_id = ?1 ORDER BY v.id"))
                         (ref (vec (text->sql (as-str (:value id)))))))
     (rows->values (ref rows) row->criterion-verdict)))
@@ -94,7 +99,8 @@
             note (optional-text-cell row 4)
             reviewer (text-cell row 5)
             head (optional-text-cell row 6)
-            created-at (text-cell row 7))
+            created-at (text-cell row 7)
+            carried (row->carried-verdict row))
     (ok (->criterion-verdict :id (->criterion-verdict-id :value id)
                              :item (->item-id :value item)
                              :position position
@@ -103,4 +109,20 @@
                              :reviewer (->session :name reviewer)
                              :head (map-some head
                                      (fn (sha) (->head :sha sha)))
-                             :created-at (->timestamp :value created-at)))))
+                             :created-at (->timestamp :value created-at)
+                             :carried carried))))
+
+(defn row->carried-verdict (row)
+  (let-try (carry (optional-int-cell row 8))
+    (match carry
+      ((some id) (map-ok (present-carried-verdict row id) some))
+      (none (ok none)))))
+
+(defn present-carried-verdict (row carry)
+  (let-try (source (int-cell row 9)
+            from (text-cell row 10)
+            reason (text-cell row 11))
+    (ok (->carried-verdict :carry (->carry-id :value carry)
+                           :source (->criterion-verdict-id :value source)
+                           :from (->head :sha from)
+                           :reason reason))))
