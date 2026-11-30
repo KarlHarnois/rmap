@@ -641,3 +641,53 @@ INSERT INTO item_criteria (item_id, position, text) VALUES ('rm-0002', 1, 'x');"
                              "INSERT INTO item_proposal_criteria (source_item_id, proposal_id, position, text) VALUES ('rm-0002', 'p2', 0, 'criterion');")))
     (assert (err? (run-batch (ref connection)
                              "INSERT INTO item_proposal_deps (source_item_id, proposal_id, position, on_id) VALUES ('rm-0002', 'p2', 0, 'rm-0002');")))))
+
+(def version-sixteen-rows
+  "BEGIN;
+INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
+INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-0002', 'rm-0001', 'old', 'research', 'open', 't');
+INSERT INTO decisions (id, roadmap_id, title, context, status, recommended_option, recommendation_reason, decided_at, created_at) VALUES
+  ('rm-0010', 'rm-0001', 'q', 'c', 'accepted', 1, 'r', 'd1', 't'),
+  ('rm-0011', 'rm-0001', 'q', 'c', 'rejected', 1, 'r', 'd2', 't'),
+  ('rm-0012', 'rm-0001', 'q', 'c', 'proposed', 1, 'r', NULL, 't');
+INSERT INTO decision_options (decision_id, number, title) VALUES ('rm-0010', 1, 'a'), ('rm-0011', 1, 'a'), ('rm-0012', 1, 'a');
+INSERT INTO rulings (id, item_id, question, choice, reason, supersedes_id, ruled_by, created_at) VALUES
+  ('rm-0020', 'rm-0002', 'q', 'a', 'r', NULL, 'o', 'c1'),
+  ('rm-0021', 'rm-0002', 'q', 'b', 'r', 'rm-0020', 'o', 'c2');
+COMMIT;")
+
+(defn upgraded-from-version-sixteen (name)
+  (let (connection (opened name))
+    (unwrap-ok (migrate (ref connection) (migrations-through 16)))
+    (unwrap-ok (run-batch (ref connection) version-sixteen-rows))
+    (unwrap-ok (migrate (ref connection) (migration-sources)))
+    connection))
+
+(deftest the-manager-reads-migration-counts-settled-decisions-as-read-when-decided
+  (let (connection (upgraded-from-version-sixteen "manager-reads-decisions"))
+    (assert (= (row-count (ref connection)
+                          "decisions WHERE id = 'rm-0010' AND deliver_to = 'm1' AND read_at = 'd1'")
+               1))
+    (assert (= (row-count (ref connection)
+                          "decisions WHERE id = 'rm-0011' AND deliver_to = 'm1' AND read_at = 'd2'")
+               1))))
+
+(deftest the-manager-reads-migration-leaves-a-proposed-decision-undelivered
+  (let (connection (upgraded-from-version-sixteen "manager-reads-proposed"))
+    (assert (= (row-count (ref connection)
+                          "decisions WHERE id = 'rm-0012' AND deliver_to IS NULL AND read_at IS NULL")
+               1))))
+
+(deftest the-manager-reads-migration-counts-superseding-rulings-as-read-when-recorded
+  (let (connection (upgraded-from-version-sixteen "manager-reads-rulings"))
+    (assert (= (row-count (ref connection)
+                          "rulings WHERE id = 'rm-0021' AND deliver_to = 'm1' AND read_at = 'c2'")
+               1))
+    (assert (= (row-count (ref connection)
+                          "rulings WHERE id = 'rm-0020' AND deliver_to IS NULL AND read_at IS NULL")
+               1))))
+
+(deftest a-read-without-a-manager-to-deliver-to-is-refused
+  (let (connection (upgraded-from-version-sixteen "manager-reads-check"))
+    (assert (err? (run-batch (ref connection)
+                             "UPDATE decisions SET read_at = 'x' WHERE id = 'rm-0012';")))))
