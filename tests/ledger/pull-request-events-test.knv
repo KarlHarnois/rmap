@@ -1,4 +1,4 @@
-(use json/value copy-of field json->int)
+(use json/value copy-of field json->int json->items)
 
 (use ledger/model ->item-id ->session ->timestamp
                   ->work-session kind runtime session-kind
@@ -11,6 +11,9 @@
                                 ->pull-request ->review
                                 ->review-id review-kind
                                 verdict)
+
+(use ledger/model/findings ->finding ->finding-id
+                           finding-kind finding-place)
 
 (use ledger/core/pull-requests pr-change)
 
@@ -60,7 +63,8 @@
             :kind review-kind/design
             :head (->head :sha (str first-sha))
             :verdict verdict/approve
-            :created-at (at)))
+            :created-at (at)
+            :findings (vec)))
 
 (defn finished ()
   (->session-end :reason end-reason/finished :at (at)))
@@ -88,6 +92,12 @@
                               (ref (at))))
       (ref none)
       (ref (opened)))))
+
+(defn finding-numbered (id)
+  (->finding :id (->finding-id :value id)
+             :kind finding-kind/non-blocking
+             :place finding-place/unplaced
+             :text (str "a nit")))
 
 (deftest an-opened-pull-request-inserts-its-number-head-and-time
   (let (payload (payload-of none
@@ -158,6 +168,28 @@
                (some 4)))
     (assert (= (json->int (ref (unwrap (field (ref payload) "pr_number"))))
                (some 12)))))
+
+(deftest a-review-event-lists-its-finding-ids
+  (let (draft (item-reviewed (ref (claimed (work-item "rm-0001"
+                                                      kind/build
+                                                      status/in-review)))
+                             (ref (assoc (review)
+                                         :findings (vec (finding-numbered 7)
+                                                        (finding-numbered 8))))
+                             (ref (finished))
+                             (ref (opened)))
+        payload (copy-of (ref (:payload draft)))
+        ids (unwrap (json->items (ref (unwrap (field (ref payload)
+                                                     "findings"))))))
+    (assert (= (collect (map (iter ids)
+                          (fn (id) (unwrap (json->int id)))))
+               (vec 7 8)))))
+
+(deftest a-review-event-without-findings-lists-none
+  (let (payload (copy-of (ref (:payload (reviewed-draft))))
+        ids (unwrap (json->items (ref (unwrap (field (ref payload)
+                                                     "findings"))))))
+    (assert (empty? ids))))
 
 (deftest a-recorded-head-event-moves-the-status-and-the-head
   (let (draft (head-recorded-draft))

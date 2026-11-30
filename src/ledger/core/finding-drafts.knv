@@ -1,0 +1,84 @@
+(module
+  "Turns the findings a reviewer wrote into the findings a review stores: each with its id and its place in the code, or the refusal that names the finding that is wrong.")
+
+(use ledger/model/findings ->finding ->finding-id file-place
+                           finding finding-draft finding-id
+                           finding-place)
+
+(use ledger/refusal pull-request-refusal refusal)
+
+(export placed-findings)
+
+(def first-line 1)
+
+(type placed-findings
+  (fn ((ref (vec finding-draft)) finding-id)
+    (result (vec finding) refusal)))
+
+(defn placed-findings (drafts first-id)
+  (loop (index 0
+         findings (vec))
+    (if (< index (len drafts))
+      (let-try (finding (placed-finding (at drafts index)
+                                        (->finding-id
+                                          :value (+ (:value first-id) index))
+                                        (inc index)))
+        (recur (inc index) (appended findings finding)))
+      (ok findings))))
+
+(defn placed-finding (draft id number)
+  (let-try (_ (check-text draft number)
+            place (draft-place draft number))
+    (ok (->finding :id id
+                   :kind (:kind draft)
+                   :place place
+                   :text (clone (:text draft))))))
+
+(type check-text
+  (fn ((ref finding-draft) int)
+    (result unit refusal)))
+
+(defn check-text (draft number)
+  (if (empty? (trim (as-str (:text draft))))
+    (err (refusal/pull-request (pull-request-refusal/blank-finding number)))
+    (ok (do))))
+
+(type draft-place
+  (fn ((ref finding-draft) int)
+    (result finding-place refusal)))
+
+(defn draft-place (draft number)
+  (match (named-file (ref (:file draft)))
+    ((some file) (filed-place file (:line draft) number))
+    (none (unfiled-place (:line draft) number))))
+
+(defn filed-place (file line number)
+  (match line
+    ((some present) (line-place file present number))
+    (none (ok (file-place file none)))))
+
+(defn line-place (file line number)
+  (if (< line first-line)
+    (err (refusal/pull-request (pull-request-refusal/invalid-finding-line
+                                 number line)))
+    (ok (file-place file (some line)))))
+
+(defn named-file (file)
+  (match file
+    ((some path) (non-blank path))
+    (none none)))
+
+(defn non-blank (path)
+  (if (empty? (trim (as-str path)))
+    none
+    (some (clone path))))
+
+(defn unfiled-place (line number)
+  (match line
+    ((some _)
+     (err (refusal/pull-request (pull-request-refusal/finding-line-without-file
+                                  number))))
+    (none (ok finding-place/unplaced))))
+
+(defn appended (items extra)
+  (let (all items) (push! all extra) all))

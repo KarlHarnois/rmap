@@ -1,5 +1,5 @@
 (module
-  "Reads and writes the `reviews` table, with the name of the reviewer session that gave each review.")
+  "Reads and writes the `reviews` table, with the name of the reviewer session that gave each review and the findings it holds.")
 
 (use ledger/sqlite/values int->sql text->sql)
 (use ledger/model ->item-id ->session ->timestamp)
@@ -8,7 +8,9 @@
 (use ledger/model/pull-requests ->head ->review ->review-id
                                 review)
 
+(use ledger/model/findings filed-finding)
 (use ledger/names case-name review-kind-names verdict-names)
+(use ledger/sqlite/findings all-findings)
 
 (use ledger/sqlite/connection connection database-error
                               execute query)
@@ -44,8 +46,24 @@
 (defn all-reviews (connection)
   (let-try (rows (query connection
                         "SELECT r.id, r.item_id, r.session_id, s.name, r.kind, r.head_sha, r.verdict, r.created_at FROM reviews r JOIN sessions s ON s.id = r.session_id ORDER BY r.id"
-                        (ref (vec))))
-    (rows->values (ref rows) row->review)))
+                        (ref (vec)))
+            reviews (rows->values (ref rows) row->review)
+            findings (all-findings connection))
+    (ok (collect (map (iter reviews)
+                   (fn (review)
+                     (with-findings review (ref findings))))))))
+
+(type with-findings
+  (fn ((ref review) (ref (vec filed-finding)))
+    review))
+
+(defn with-findings (review findings)
+  (assoc (clone review)
+         :findings (collect (map (filter (iter findings)
+                                   (fn (filed)
+                                     (= (ref (:review filed))
+                                        (ref (:id review)))))
+                                 (fn (filed) (clone (:finding filed)))))))
 
 (defn row->review (row)
   (let-try (id (int-cell row 0)
@@ -63,4 +81,5 @@
                   :kind kind
                   :head (->head :sha head)
                   :verdict verdict
-                  :created-at (->timestamp :value created-at)))))
+                  :created-at (->timestamp :value created-at)
+                  :findings (vec)))))
