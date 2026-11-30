@@ -1,0 +1,88 @@
+(module
+  "Reads the carry mark of a `reviews` or `criterion_verdicts` row: the carry that copied it, the row it came from, and the source head and reason of that carry, or none for a row given at its own head.")
+
+(use ledger/model/criteria ->carried-verdict
+                           ->criterion-verdict-id
+                           carried-verdict)
+
+(use ledger/model/pull-requests ->carried-review ->carry-id
+                                ->head ->review-id
+                                carried-review)
+
+(use ledger/sqlite/connection database-error)
+(use ledger/sqlite/values sql-value)
+
+(use ledger/sqlite/rows int-cell optional-int-cell
+                        text-cell)
+
+(export carried-review-cells carried-verdict-cells)
+
+(defstruct carry-cells
+  :carry int
+  :source int
+  :from string
+  :reason string)
+
+(type carried-review-cells
+  (fn ((ref (vec sql-value)) int)
+    (result (option carried-review) database-error)))
+
+(defn carried-review-cells (row first-column)
+  (map-ok (carry-cells-at row first-column)
+    (fn (cells)
+      (map-some cells
+        (fn (present)
+          (cells->carried-review (ref present)))))))
+
+(type carried-verdict-cells
+  (fn ((ref (vec sql-value)) int)
+    (result (option carried-verdict) database-error)))
+
+(defn carried-verdict-cells (row first-column)
+  (map-ok (carry-cells-at row first-column)
+    (fn (cells)
+      (map-some cells
+        (fn (present)
+          (cells->carried-verdict (ref present)))))))
+
+(type carry-cells-at
+  (fn ((ref (vec sql-value)) int)
+    (result (option carry-cells) database-error)))
+
+(defn carry-cells-at (row first-column)
+  (let-try (carry (optional-int-cell row first-column))
+    (match carry
+      ((some id)
+       (map-ok (present-cells row first-column id) some))
+      (none (ok none)))))
+
+(type present-cells
+  (fn ((ref (vec sql-value)) int int)
+    (result carry-cells database-error)))
+
+(defn present-cells (row first-column carry)
+  (let-try (source (int-cell row (+ first-column 1))
+            from (text-cell row (+ first-column 2))
+            reason (text-cell row (+ first-column 3)))
+    (ok (->carry-cells :carry carry
+                       :source source
+                       :from from
+                       :reason reason))))
+
+(type cells->carried-review
+  (fn ((ref carry-cells)) carried-review))
+
+(defn cells->carried-review (cells)
+  (->carried-review :carry (->carry-id :value (:carry cells))
+                    :source (->review-id :value (:source cells))
+                    :from (->head :sha (clone (:from cells)))
+                    :reason (clone (:reason cells))))
+
+(type cells->carried-verdict
+  (fn ((ref carry-cells)) carried-verdict))
+
+(defn cells->carried-verdict (cells)
+  (->carried-verdict :carry (->carry-id :value (:carry cells))
+                     :source (->criterion-verdict-id :value (:source cells))
+                     :from (->head :sha (clone (:from cells)))
+                     :reason (clone (:reason cells))))
