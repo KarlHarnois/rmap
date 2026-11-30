@@ -6,7 +6,7 @@
 (use ledger/delivery-api record-head record-review)
 (use ledger/state claim-item show-item)
 (use ledger/model ->timestamp claim kind status)
-(use ledger/model/pull-requests verdict)
+(use ledger/model/pull-requests review-kind verdict)
 (use ledger/sqlite/connection open query)
 
 (use ledger/sqlite/rows optional-text-cell rows->values
@@ -21,6 +21,7 @@
 (use support/pull-requests blocking-finding first-head
                            in-review-build review-as
                            review-start-as second-head
+                           start-review-of-kind
                            start-review-result)
 
 (defn build-in-review (settings)
@@ -323,3 +324,35 @@
       (assert (= (len (:earlier-reviews started)) 1))
       (assert (= (len (:findings (at (:earlier-reviews started) 0)))
                  1)))))
+
+(deftest a-verdict-of-another-kind-than-the-session-started-with-is-refused
+  (let (settings (scratch-ledger "review-kind-mismatch")
+        id (build-in-review (ref settings)))
+    (assert (ok? (start-review-of-kind (ref settings)
+                                       (ref id)
+                                       "r1"
+                                       review-kind/design)))
+    (let (events-before (len (unwrap-ok (all-events (ref settings)))))
+      (assert (= (refusal-code-of
+                   (record-review
+                     (ref settings)
+                     (review-as (ref id) "r1" verdict/approve first-head)))
+                 (some (str "review-kind-mismatch"))))
+      (assert (= (len (unwrap-ok (all-events (ref settings))))
+                 events-before))
+      (assert (= (review-sessions (ref settings))
+                 (vec (vec (some (str "r1"))
+                           (some (str "review"))
+                           (some (str "2026-03-03T00:00:00Z"))
+                           none none)))))))
+
+(deftest a-verdict-of-the-kind-the-session-started-with-is-recorded
+  (let (settings (scratch-ledger "review-kind-match")
+        id (build-in-review (ref settings)))
+    (assert (ok? (start-review-of-kind (ref settings)
+                                       (ref id)
+                                       "r1"
+                                       review-kind/behavior)))
+    (assert (ok? (record-review
+                   (ref settings)
+                   (review-as (ref id) "r1" verdict/approve first-head))))))

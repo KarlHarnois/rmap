@@ -195,10 +195,10 @@ Commands:
     Marks a report read. Reading the done report of a research or design item ends the session that sent it, if it is still live.
   report <item> --session <name> --kind done|fixed|question [--text <text>] [--file <path|->] [--pr <number>] [--head <commit sha>]
     Records a report from the item's live session, with its body in --text, or in --file (- reads stdin). done moves a dispatched research or design item to reported, and a dispatched build to in_review with its pull request in --pr and its head in --head. fixed moves a fixing build to in_review with the head it pushed in --head, and a build with no pull request yet attaches one there with --pr. question leaves the status as it is.
-  review start <item> --session <name>
-    Starts a live review session on a build that is in_review, so the reviewer can record its verdict with pr review, and lists the findings of the pull request's earlier reviews so the reviewer can check them. A live work or fix session and one live review session may run together.
+  review start <item> --session <name> [--kind behavior|design]
+    Starts a live review session on a build that is in_review, so the reviewer can record its verdict with pr review, and lists the findings of the pull request's earlier reviews so the reviewer can check them. A live work or fix session and one live review session may run together. --kind records whether the session runs a behavior or a design review, and its pr review must then give the same --kind.
   pr review <item> --verdict changes|approve --kind behavior|design --head <commit sha> --reviewer <session> [--findings <path|->]
-    Records a review of the build's pull request at --head, which must be the pull request's current head in the ledger, by the reviewer session's live review session, and ends that session. It never moves the item. --findings reads the review's findings from a JSON document (- reads stdin): each has a kind, blocking or non-blocking, and a text, and may name a file and, with a file, a line. An approve holds no blocking finding. A changes verdict holds at least one, unless it is a behavior review whose session's latest verdict on some criterion is failed on the head. A refused review writes nothing and leaves the review session live. The build moves to merging, and closes as merged, only when, among each reviewer's latest verdict on the pull request's head, one approves and none asks for changes.
+    Records a review of the build's pull request at --head, which must be the pull request's current head in the ledger, by the reviewer session's live review session, and ends that session. A session started with --kind must record that same kind. It never moves the item. --findings reads the review's findings from a JSON document (- reads stdin): each has a kind, blocking or non-blocking, and a text, and may name a file and, with a file, a line. An approve holds no blocking finding. A changes verdict holds at least one, unless it is a behavior review whose session's latest verdict on some criterion is failed on the head. A refused review writes nothing and leaves the review session live. The build moves to merging, and closes as merged, only when, among each reviewer's latest verdict on the pull request's head, one approves and none asks for changes.
     Document:
       {
         "findings": [
@@ -213,7 +213,7 @@ Commands:
   pr head <item> <commit sha>
     Records a new head for the build's pull request when its branch moved without a fixed report, and moves an in_review or merging build back to in_review. Any live review session ends as superseded, and reviews on older heads stop counting toward its approval.
   pr show <item>
-    Shows the build's pull request with its reviews, their findings and whether they approve its head.
+    Shows the build's pull request with its reviews and their findings, whether they approve its head, and each live or ended review session with the kind it started with.
   session end <name> --reason abandoned
     Ends a live session by name. The only reason it records today is abandoned.
 
@@ -285,6 +285,7 @@ Refusal codes:
   review-not-in-review              A review can start only while the item is in_review.
   review-already-live               The item already has a live review session.
   review-session-required           The reviewer has no live review session for this item. Start one with review start.
+  review-kind-mismatch              The reviewer started its review session with one --kind and records its verdict with the other. The error names the reviewer, the started_kind and the recorded_kind.
   blank-finding                     A finding in the findings document of pr review has blank text. The error names the finding by its place in the document.
   finding-line-without-file         A finding in the findings document of pr review gives a line and no file. The error names the finding by its place in the document.
   invalid-finding-line              A finding in the findings document of pr review gives a line below 1. The error names the finding by its place in the document.
