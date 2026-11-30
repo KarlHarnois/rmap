@@ -19,6 +19,8 @@
 (use support/rulings added-ruling superseding-ruling)
 (use ledger/model/capacity capacity)
 (use ledger/model/events event event-type)
+(use ledger/operations/item-notices notify-item)
+(use ledger/state show-item)
 
 (use support/ledger all-events claim-by claimed
                     ledger-with-two-roadmaps
@@ -122,6 +124,17 @@
   (delivery/unread (->awaited-read :manager (->session :name (str
                                                                "new-manager"))
                                    :notice notice/unsent)))
+
+(defn notified-research (settings)
+  (let (id (research settings))
+    (unwrap-ok (notify-item settings
+                            (clone id)
+                            (->session :name (str "manager"))
+                            (str "stall")))
+    id))
+
+(defn item-notices-of (settings id)
+  (clone (:notices (unwrap-ok (show-item settings id)))))
 
 (deftest setting-and-clearing-the-cap-persists
   (let (settings (scratch-ledger "max-active-setting"))
@@ -382,3 +395,29 @@
       (assert (= (len moved) 1))
       (assert (= (json->text (unwrap (first moved)))
                  (some (clone (:value id))))))))
+
+(deftest a-manager-change-clears-the-item-notices-sent-to-the-former-manager
+  (let (settings (scratch-ledger "manager-clears-item-notices")
+        id (notified-research (ref settings)))
+    (unwrap-ok (set-manager (ref settings) (str roadmap-name) "manager-2"))
+    (assert (empty? (item-notices-of (ref settings) id)))))
+
+(deftest a-cap-change-keeps-the-item-notices
+  (let (settings (scratch-ledger "cap-keeps-item-notices")
+        id (notified-research (ref settings)))
+    (unwrap-ok (set-max-active (ref settings)
+                               (str roadmap-name)
+                               (some 3)))
+    (assert (= (len (item-notices-of (ref settings) id))
+               1))))
+
+(deftest another-roadmaps-item-notices-stay-with-its-manager
+  (let (settings (ledger-with-two-roadmaps "manager-keeps-other-item-notices")
+        id (research-in (ref settings) other-roadmap-name))
+    (unwrap-ok (notify-item (ref settings)
+                            (clone id)
+                            (->session :name (str "other-manager"))
+                            (str "stall")))
+    (unwrap-ok (set-manager (ref settings) (str roadmap-name) "manager-2"))
+    (assert (= (len (item-notices-of (ref settings) id))
+               1))))
