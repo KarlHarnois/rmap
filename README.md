@@ -42,7 +42,7 @@ Commands:
   ready [--roadmap <name>] [--limit <whole number, at least 1>]
     Lists the items that can start, and what holds back the others. With --limit, picks up to that many ready items.
   next [--roadmap <name>] [--manager <session>] [--taken-by controller|manager|worker|user]
-    Lists the next action for each open item, each proposed decision, and each settled decision or superseding ruling the roadmap's manager has not read, and who takes it. Each actor names a role. The controller takes the mechanical steps, which a person, the manager session or a program may take. The manager takes the judgment steps. The worker does the work, the fixes and the live review. The user is the owner. Until a controller runs, the manager takes controller actions. The manager asks an unanswered decision, the user answers an asked one, and a rejected decision that holds an item sends it back for a replan. A build's review step follows its pull request's current head: review when a reviewer must start, review with the live review session's name when one is live, send-fixes for the manager when a reviewer asked for changes on that head and the manager did not dismiss that review, and verify when the head is approved but acceptance criteria still need verdicts. When the owner accepts or rejects a decision, or a ruling supersedes another, deliver-decision or deliver-ruling names the manager session for the controller, who tells that session to run `rmap decision read` or `rmap ruling read`. The manager's first read ends the delivery. With --taken-by, it keeps only the lines that actor takes. A manager with no roadmaps gives an empty list, not an error.
+    Lists the next action for each open item, each proposed decision, and each settled decision or superseding ruling the roadmap's manager has not read, and who takes it. Each actor names a role. The controller takes the mechanical steps, which a person, the manager session or a program may take. The manager takes the judgment steps. The worker does the work, the fixes and the live review. The user is the owner. Until a controller runs, the manager takes controller actions. The manager asks an unanswered decision, the user answers an asked one, and a rejected decision that holds an item sends it back for a replan. A build's review step follows its pull request's current head: review when a reviewer must start, review with the live review session's name when one is live, send-fixes for the manager when a reviewer asked for changes on that head and the manager did not dismiss that review, and verify when the head is approved but acceptance criteria still need verdicts. When the owner accepts or rejects a decision, or a ruling supersedes another, deliver-decision or deliver-ruling names the manager session for the controller, who tells that session to run `rmap decision read` or `rmap ruling read` and records each notice with `rmap decision notify` or `rmap ruling notify`. Each deliver line shows the last notice time, or none. The manager's first read ends the delivery. With --taken-by, it keeps only the lines that actor takes. A manager with no roadmaps gives an empty list, not an error.
   log [--item <id>] [--decision <id>] [--since <event id>]
     Prints the events, for one item, for one decision or after one event id when given.
   item add --roadmap <name> --title <text> [--description <text>] [--description-file <path|->] [--criterion <text>] [--criteria-file <path|->] --kind epic|research|design|build [--parent <epic id>] [--after <ids, comma-separated>] [--from <id>] [--origin planned|user-bug|follow-up] [--priority <0 (highest) to 4 (lowest), default 2>] [--exclusive]
@@ -78,7 +78,7 @@ Commands:
   resume <name>
     Resumes a paused roadmap.
   roadmap set <name> [--max-active <whole number, at least 1>] [--no-max-active] [--manager <session>]
-    Caps how many of a roadmap's items may be active at once, or clears the cap with --no-max-active. Active means dispatched, reported, in review, fixing or merging, and epics never count. While a roadmap has that many active items, rmap ready lists its other startable items as blocked at capacity and rmap item claim refuses them. --manager names the session that now manages the roadmap, for a manager that was renamed or replaced; every rule and command that reads the roadmap's manager, such as rmap next --manager, uses the new name. Give at least one of the flags; given together, they change the roadmap in one transaction.
+    Caps how many of a roadmap's items may be active at once, or clears the cap with --no-max-active. Active means dispatched, reported, in review, fixing or merging, and epics never count. While a roadmap has that many active items, rmap ready lists its other startable items as blocked at capacity and rmap item claim refuses them. --manager names the session that now manages the roadmap, for a manager that was renamed or replaced; every rule and command that reads the roadmap's manager, such as rmap next --manager, uses the new name. Unread deliveries move to the new manager with no notice recorded, since the notices went to the former one. Give at least one of the flags; given together, they change the roadmap in one transaction.
   decision propose --roadmap <name> --file <path|-> [--item <id>] [--blocks <ids, comma-separated>] [--supersedes <decision id>]
     Proposes a decision for the owner to settle, read from the JSON document in --file (- reads stdin). It needs at least 2 options. description, pros and cons may be left out, and keys the document shape does not list are ignored. --item names the item that raised it, --blocks the open items or unfinished epics of its roadmap that wait on it, --supersedes the decision it would replace: accepted, or rejected in the same roadmap.
     Document:
@@ -135,6 +135,8 @@ Commands:
     Shows one decision with its options, recommendation and outcome.
   decision read <id> --session <name>
     Shows one decision with its outcome and consequences to the session that reads it. When the roadmap's manager session reads a settled decision for the first time, it records the read, and rmap next stops listing deliver-decision for it. A read by another session shows the decision and records nothing.
+  decision notify <id> --session <name>
+    Records that the roadmap's manager session was sent a notice of a settled decision waiting for its read, at the current time, and shows the decision. A later notice replaces the time, and the log keeps each one. A notice is not a read: rmap next keeps listing deliver-decision, with the last notice time, until the manager reads the decision. It refuses a session that is not the roadmap's manager, and a decision rmap next does not list for delivery.
   decision list [--roadmap <name>] [--status proposed|accepted|rejected|deprecated|superseded] [--item <id>]
     Lists the decisions in every status, oldest first. --item keeps those the item raised or that block it.
   decision ask <id>
@@ -157,6 +159,8 @@ Commands:
     Shows one ruling.
   ruling read <id> --session <name>
     Shows one ruling to the session that reads it. When the roadmap's manager session reads a superseding ruling for the first time, it records the read, and rmap next stops listing deliver-ruling for it. A read by another session shows the ruling and records nothing.
+  ruling notify <id> --session <name>
+    Records that the roadmap's manager session was sent a notice of a superseding ruling waiting for its read, at the current time, and shows the ruling. A later notice replaces the time, and the log keeps each one. A notice is not a read: rmap next keeps listing deliver-ruling, with the last notice time, until the manager reads the ruling. It refuses a session that is not the roadmap's manager, and a ruling rmap next does not list for delivery.
   settled [--roadmap <name>]
     Lists the accepted decisions and the rulings nothing supersedes, for every roadmap by default. Read it before proposing anything.
   export
@@ -340,4 +344,6 @@ Refusal codes:
   external-blocker-not-found        No external blocker has that id.
   external-blocker-cleared          The external blocker was already cleared.
   external-blocker-in-other-item    The external blocker belongs to another item.
+  delivery-not-listed               The decision or ruling does not wait for the roadmap's manager to read it, so rmap next lists no delivery to notify.
+  notice-not-manager                Only the roadmap's manager session can be sent a notice of a delivery.
 ```
