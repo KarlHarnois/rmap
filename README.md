@@ -42,7 +42,7 @@ Commands:
   ready [--roadmap <name>] [--limit <whole number, at least 1>]
     Lists the items that can start, and what holds back the others. With --limit, picks up to that many ready items.
   next [--roadmap <name>] [--manager <session>] [--taken-by controller|manager|worker|user]
-    Lists the next action for each open item and proposed decision, and who takes it. Each actor names a role. The controller takes the mechanical steps, which a person, the manager session or a program may take. The manager takes the judgment steps. The worker does the work, the fixes and the live review. The user is the owner. Until a controller runs, the manager takes controller actions. The manager asks an unanswered decision, the user answers an asked one, and a rejected decision that holds an item sends it back for a replan. A build's review step follows its pull request's current head: review when a reviewer must start, review with the live review session's name when one is live, send-fixes for the manager when a reviewer asked for changes on that head, and verify when the head is approved but acceptance criteria still need verdicts. With --taken-by, it keeps only the lines that actor takes. A manager with no roadmaps gives an empty list, not an error.
+    Lists the next action for each open item, each proposed decision, and each settled decision or superseding ruling the roadmap's manager has not read, and who takes it. Each actor names a role. The controller takes the mechanical steps, which a person, the manager session or a program may take. The manager takes the judgment steps. The worker does the work, the fixes and the live review. The user is the owner. Until a controller runs, the manager takes controller actions. The manager asks an unanswered decision, the user answers an asked one, and a rejected decision that holds an item sends it back for a replan. A build's review step follows its pull request's current head: review when a reviewer must start, review with the live review session's name when one is live, send-fixes for the manager when a reviewer asked for changes on that head, and verify when the head is approved but acceptance criteria still need verdicts. When the owner accepts or rejects a decision, or a ruling supersedes another, deliver-decision or deliver-ruling names the manager session for the controller, who tells that session to run `rmap decision read` or `rmap ruling read`. The manager's first read ends the delivery. With --taken-by, it keeps only the lines that actor takes. A manager with no roadmaps gives an empty list, not an error.
   log [--item <id>] [--decision <id>] [--since <event id>]
     Prints the events, for one item, for one decision or after one event id when given.
   item add --roadmap <name> --title <text> [--description <text>] [--description-file <path|->] [--criterion <text>] [--criteria-file <path|->] --kind epic|research|design|build [--parent <epic id>] [--after <ids, comma-separated>] [--from <id>] [--origin planned|user-bug|follow-up] [--priority <0 (highest) to 4 (lowest), default 2>] [--exclusive]
@@ -133,14 +133,16 @@ Commands:
       }
   decision show <id>
     Shows one decision with its options, recommendation and outcome.
+  decision read <id> --session <name>
+    Shows one decision with its outcome and consequences to the session that reads it. When the roadmap's manager session reads a settled decision for the first time, it records the read, and rmap next stops listing deliver-decision for it. A read by another session shows the decision and records nothing.
   decision list [--roadmap <name>] [--status proposed|accepted|rejected|deprecated|superseded] [--item <id>]
     Lists the decisions in every status, oldest first. --item keeps those the item raised or that block it.
   decision ask <id>
     Puts a proposed decision to the owner. It needs at least 2 options and can be asked once, until a revision clears the ask.
   decision accept <id> --option <number> --justification <text> --consequences <text>
-    Accepts a proposed decision with one of its options and records who decided and why. When the decision supersedes another, that one becomes superseded in the same call.
+    Accepts a proposed decision with one of its options and records who decided and why. When the decision supersedes another, that one becomes superseded in the same call. The accepted decision waits for the roadmap's manager to read it.
   decision reject <id> --reason <text>
-    Rejects a proposed decision and records the reason.
+    Rejects a proposed decision and records the reason. The rejected decision waits for the roadmap's manager to read it.
   decision deprecate <id> --reason <text>
     Deprecates an accepted decision and records the reason.
   decision block <id> <item>
@@ -148,11 +150,13 @@ Commands:
   decision unblock <id> <item>
     Removes an item from what a decision blocks, in any decision status.
   ruling add --item <id> --question <text> --choice <text> --reason <text> [--supersedes <ruling id>]
-    Records a ruling: the question, the choice made without asking the owner, and why. Rulings never change; --supersedes names the ruling this one corrects, and a ruling takes at most one successor.
+    Records a ruling: the question, the choice made without asking the owner, and why. Rulings never change; --supersedes names the ruling this one corrects, and a ruling takes at most one successor. A superseding ruling waits for the roadmap's manager to read it.
   ruling list [--roadmap <name>] [--item <id>] [--all]
     Lists the rulings, oldest first. Superseded rulings show only with --all.
   ruling show <id>
     Shows one ruling.
+  ruling read <id> --session <name>
+    Shows one ruling to the session that reads it. When the roadmap's manager session reads a superseding ruling for the first time, it records the read, and rmap next stops listing deliver-ruling for it. A read by another session shows the ruling and records nothing.
   settled [--roadmap <name>]
     Lists the accepted decisions and the rulings nothing supersedes, for every roadmap by default. Read it before proposing anything.
   export

@@ -1,0 +1,113 @@
+(use ledger/model ->timestamp)
+(use ledger/model/deliveries ->manager-read delivery)
+(use ledger/model/events event-type)
+
+(use ledger/api ->acceptance accept-decision read-decision
+                read-ruling show-decision show-ruling)
+
+(use support/ledger all-events refusal-code-of research
+                    scratch-ledger session-named)
+
+(use support/decisions decision-id-of proposed-id)
+(use support/rulings added-ruling superseding-ruling)
+
+(defn accepted-id (settings)
+  (let (id (proposed-id settings))
+    (unwrap-ok (accept-decision settings
+                                (clone id)
+                                (->acceptance :option 1
+                                              :justification (str "Because.")
+                                              :consequences (str "Move the sessions."))))
+    id))
+
+(defn event-count (settings)
+  (len (unwrap-ok (all-events settings))))
+
+(defn last-event-type (settings)
+  (:type (unwrap (last (unwrap-ok (all-events settings))))))
+
+(defn read-at-fixed-clock ()
+  (delivery/read (->manager-read :session (session-named "manager")
+                                 :at (->timestamp :value (str "2026-03-03T00:00:00Z")))))
+
+(deftest the-managers-read-of-a-settled-decision-marks-it-read
+  (let (settings (scratch-ledger "read-decision-manager")
+        id (accepted-id (ref settings))
+        read (unwrap-ok (read-decision (ref settings)
+                                       (ref id)
+                                       (session-named "manager"))))
+    (assert (= (:delivery read) (read-at-fixed-clock)))
+    (assert (= (:delivery (unwrap-ok (show-decision (ref settings) (clone id))))
+               (read-at-fixed-clock)))
+    (assert (= (last-event-type (ref settings))
+               event-type/decision-read))))
+
+(deftest a-second-read-of-a-decision-records-nothing
+  (let (settings (scratch-ledger "read-decision-twice")
+        id (accepted-id (ref settings)))
+    (unwrap-ok (read-decision (ref settings)
+                              (ref id)
+                              (session-named "manager")))
+    (let (before (event-count (ref settings)))
+      (unwrap-ok (read-decision (ref settings)
+                                (ref id)
+                                (session-named "manager")))
+      (assert (= (event-count (ref settings)) before)))))
+
+(deftest a-read-of-a-decision-by-another-session-records-nothing
+  (let (settings (scratch-ledger "read-decision-other")
+        id (accepted-id (ref settings))
+        before (event-count (ref settings))
+        read (unwrap-ok (read-decision (ref settings)
+                                       (ref id)
+                                       (session-named "worker"))))
+    (assert (= (:delivery read)
+               (delivery/unread (session-named "manager"))))
+    (assert (= (event-count (ref settings)) before))))
+
+(deftest reading-an-unknown-decision-is-refused
+  (let (settings (scratch-ledger "read-decision-unknown"))
+    (assert (= (refusal-code-of (read-decision (ref settings)
+                                               (ref (decision-id-of "rm-ffff"))
+                                               (session-named "manager")))
+               (some (str "decision-not-found"))))))
+
+(deftest the-managers-read-of-a-superseding-ruling-marks-it-read
+  (let (settings (scratch-ledger "read-ruling-manager")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (as-str (:id first)))
+        read (unwrap-ok (read-ruling (ref settings)
+                                     (as-str (:id second))
+                                     (session-named "manager"))))
+    (assert (= (:delivery read) (read-at-fixed-clock)))
+    (assert (= (:delivery (unwrap-ok (show-ruling (ref settings)
+                                                  (as-str (:id second)))))
+               (read-at-fixed-clock)))
+    (assert (= (last-event-type (ref settings)) event-type/ruling-read))))
+
+(deftest a-read-of-a-ruling-by-another-session-records-nothing
+  (let (settings (scratch-ledger "read-ruling-other")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (as-str (:id first)))
+        before (event-count (ref settings)))
+    (unwrap-ok (read-ruling (ref settings)
+                            (as-str (:id second))
+                            (session-named "worker")))
+    (assert (= (event-count (ref settings)) before))))
+
+(deftest a-read-of-a-ruling-that-supersedes-nothing-records-nothing
+  (let (settings (scratch-ledger "read-ruling-not-due")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        before (event-count (ref settings))
+        read (unwrap-ok (read-ruling (ref settings)
+                                     (as-str (:id first))
+                                     (session-named "manager"))))
+    (assert (= (:delivery read) delivery/not-due))
+    (assert (= (event-count (ref settings)) before))))

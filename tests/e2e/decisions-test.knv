@@ -14,6 +14,51 @@
 (def proposal
   "{\"title\": \"Where do sessions live?\", \"context\": \"Sessions must survive a restart.\", \"options\": [{\"title\": \"Postgres\", \"description\": \"Keep them in the main database.\", \"pros\": [\"One store to run\"], \"cons\": [\"More load\"]}, {\"title\": \"Redis\", \"pros\": [\"Fast\"]}], \"recommendation\": {\"option\": 1, \"reason\": \"Postgres already runs.\"}}")
 
+(defn accepted-id (database name)
+  (let (id (proposed-id database name))
+    (assert (= (:exit-code
+                 (run-rmap
+                   (clone database)
+                   (vec "decision" "accept"
+                        (as-str id)
+                        "--option" "1" "--justification"
+                        "Fewer stores." "--consequences"
+                        "Move the sessions.")))
+               0))
+    id))
+
+(defn read-by (database id session)
+  (run-rmap (clone database)
+            (vec "decision" "read" (as-str id) "--session" session)))
+
+(defn deliveries (database)
+  (let (reply (run-rmap (clone database) (vec "next"))
+        found (vec))
+    (for-each (unwrap (json->items (unwrap (field (:json reply) "next"))))
+      (fn (entry)
+        (match (field entry "decision")
+          ((some id) (push! found (delivery-cells entry id)))
+          (none (do)))))
+    found))
+
+(defn delivery-cells (entry id)
+  (let (planned (at (unwrap (json->items (unwrap (field entry "actions"))))
+                    0))
+    (vec (unwrap (json->text (ref (unwrap (field planned "action")))))
+         (unwrap (json->text (ref (unwrap (field planned "actor")))))
+         (unwrap (json->text (ref (unwrap (field planned "session")))))
+         (unwrap (json->text id)))))
+
+(defn read-event-count (database id)
+  (let (reply (run-rmap (clone database)
+                        (vec "log" "--decision" (as-str id))))
+    (-> (unwrap (json->items (unwrap (field (:json reply) "events"))))
+        iter
+        (filter (fn (event)
+                  (= (json->text (ref (unwrap (field event "type"))))
+                     (some (str "decision-read")))))
+        count)))
+
 (defn proposed-id (database name)
   (let (reply (propose database name
                        (the (vec string) (vec))))
@@ -220,3 +265,83 @@
       (assert (= (json->text (ref (decision-field (ref reply)
                                                   "deprecation_reason")))
                  (some (str "Replaced.")))))))
+
+(deftest an-accepted-decision-is-listed-for-delivery-until-the-manager-reads-it
+  (let (database (database-with-roadmap "e2e-decision-delivery")
+        id (accepted-id (ref database) "e2e-decision-delivery-doc"))
+    (assert (= (deliveries (ref database))
+               (vec (vec (str "deliver-decision")
+                         (str "controller")
+                         (str "m1")
+                         (clone id)))))
+    (let (read (read-by (ref database) (ref id) "m1"))
+      (assert (= (:exit-code read) 0))
+      (assert (= (json->text (ref (decision-outcome-field (ref read)
+                                                          "consequences")))
+                 (some (str "Move the sessions."))))
+      (assert (some? (json->text (ref (decision-field (ref read) "read_at"))))))
+    (assert (empty? (deliveries (ref database))))
+    (assert (= (read-event-count (ref database) (ref id))
+               1))))
+
+(deftest a-rejected-decision-is-listed-for-delivery
+  (let (database (database-with-roadmap "e2e-decision-reject-delivery")
+        id (proposed-id (ref database)
+                        "e2e-decision-reject-delivery-doc"))
+    (assert (= (:exit-code
+                 (run-rmap
+                   (clone database)
+                   (vec "decision" "reject" (as-str id) "--reason" "Not now.")))
+               0))
+    (assert (= (deliveries (ref database))
+               (vec (vec (str "deliver-decision")
+                         (str "controller")
+                         (str "m1")
+                         (clone id)))))))
+
+(deftest a-read-by-another-session-prints-the-decision-and-records-nothing
+  (let (database (database-with-roadmap "e2e-decision-read-other")
+        id (accepted-id (ref database) "e2e-decision-read-other-doc")
+        read (read-by (ref database) (ref id) "worker"))
+    (assert (= (:exit-code read) 0))
+    (assert (null? (ref (decision-field (ref read) "read_at"))))
+    (assert (= (len (deliveries (ref database))) 1))
+    (assert (= (read-event-count (ref database) (ref id))
+               0))))
+
+(deftest a-second-read-by-the-manager-records-nothing
+  (let (database (database-with-roadmap "e2e-decision-read-twice")
+        id (accepted-id (ref database) "e2e-decision-read-twice-doc"))
+    (read-by (ref database) (ref id) "m1")
+    (read-by (ref database) (ref id) "m1")
+    (assert (= (read-event-count (ref database) (ref id))
+               1))))
+
+(deftest the-decision-show-text-states-whether-the-manager-has-read-it
+  (let (database (database-with-roadmap "e2e-decision-show-read")
+        id (accepted-id (ref database) "e2e-decision-show-read-doc")
+        before (run-rmap-text
+                 (vec "--db" (as-str database) "decision" "show" (as-str id))))
+    (assert (contains? (:stdout before)
+                       "manager read   not yet, deliver to m1"))
+    (read-by (ref database) (ref id) "m1")
+    (assert (contains?
+              (:stdout
+                (run-rmap-text
+                  (vec "--db" (as-str database) "decision" "show" (as-str id))))
+              "manager read   read by m1 at "))))
+
+(deftest the-export-carries-the-decisions-read-record
+  (let (database (database-with-roadmap "e2e-decision-export-read")
+        id (accepted-id (ref database) "e2e-decision-export-read-doc"))
+    (read-by (ref database) (ref id) "m1")
+    (let (exported (run-rmap (clone database) (vec "export"))
+          record (unwrap (find
+                           (unwrap (json->items (unwrap (field (:json exported)
+                                                               "decisions"))))
+                           (fn (record)
+                             (= (json->text (ref (unwrap (field record "id"))))
+                                (some (clone id)))))))
+      (assert (= (json->text (ref (unwrap (field record "deliver_to"))))
+                 (some (str "m1"))))
+      (assert (some? (json->text (ref (unwrap (field record "read_at")))))))))
