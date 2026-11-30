@@ -1,39 +1,43 @@
 (module
-  "Turns a build's pull request, its reviews with their findings and their approval into the JSON objects the CLI prints.")
+  "Turns a build's pull request, its reviews, the dismissals on its head and its approval into the JSON objects the CLI prints.")
 
 (use json/value array bool->json int->json json object
                 text->json)
 
-(use ledger/api approval-of approved? case-name pr-reply
-                review review-kind-names verdict-names)
+(use ledger/api approval-of approved? dismissed-on-head
+                pr-reply)
 
 (use cli/approval-json approval-fields sha->json)
 (use cli/ledger-json item->json)
 (use cli/session-json session->json)
-(use cli/finding-json findings->json)
+(use cli/review-json review->json reviews->json)
 (use cli/review-session-json review-sessions->json)
 (use cli/criterion-verdict-json criterion-verdict->json)
-
-(use cli/carry-json carried-review-fields carry->json
-                    extended-fields)
+(use cli/carry-json carry->json)
 
 (export optional-pull-request->json pr-reply-fields
-        pull-request-record->json review->json
-        review-record->json)
+        pull-request-record->json)
 
 (type pr-reply-fields
   (fn (pr-reply) (vec (pair string json))))
 
 (defn pr-reply-fields (reply)
   (match reply
-    ((started item session earlier-reviews)
+    ((started item session earlier-reviews dismissals)
      (vec (pair (str "item")
                 (item->json (ref item)))
           (pair (str "session")
                 (session->json (ref session)))
           (pair (str "earlier_reviews")
-                (array (collect (map (iter earlier-reviews) review->json))))))
+                (reviews->json (ref earlier-reviews)))
+          (pair (str "dismissals")
+                (reviews->json (ref dismissals)))))
     ((reviewed recorded)
+     (vec (pair (str "review")
+                (review->json (ref (:review recorded))))
+          (pair (str "pull_request")
+                (pull-request->json (ref (:pull-request recorded))))))
+    ((dismissed recorded)
      (vec (pair (str "review")
                 (review->json (ref (:review recorded))))
           (pair (str "pull_request")
@@ -81,39 +85,6 @@
                  (object (approval-fields (ref (:request-approval record))))))
     (object fields)))
 
-(defn review->json (review)
-  (let (fields (review-fields review))
-    (push! fields
-           (pair (str "findings") (findings->json review)))
-    (object fields)))
-
-(defn review-record->json (review)
-  (object (review-fields review)))
-
-(type review-fields
-  (fn ((ref review))
-    (vec (pair string json))))
-
-(defn review-fields (review)
-  (extended-fields
-    (vec (pair (str "id")
-               (int->json (:value (:id review))))
-         (pair (str "item")
-               (text->json (as-str (:value (:item review)))))
-         (pair (str "reviewer")
-               (text->json (as-str (:name (:reviewer review)))))
-         (pair (str "session_id")
-               (int->json (:value (:session-id review))))
-         (pair (str "kind")
-               (text->json (case-name review-kind-names (:kind review))))
-         (pair (str "head")
-               (sha->json (ref (:sha (:head review)))))
-         (pair (str "verdict")
-               (text->json (case-name verdict-names (:verdict review))))
-         (pair (str "created_at")
-               (text->json (as-str (:value (:created-at review))))))
-    (carried-review-fields (ref (:carried review)))))
-
 (defn pull-request->json (pull-request)
   (let (approval (approval-of pull-request))
     (object (vec (pair (str "item")
@@ -125,8 +96,9 @@
                  (pair (str "opened_at")
                        (text->json (as-str (:value (:opened-at pull-request)))))
                  (pair (str "reviews")
-                       (array (collect (map (iter (:reviews pull-request))
-                                            review->json))))
+                       (reviews->json (ref (:reviews pull-request))))
+                 (pair (str "dismissals")
+                       (reviews->json (ref (dismissed-on-head pull-request))))
                  (pair (str "review_sessions")
                        (review-sessions->json (ref (:review-sessions
                                                      pull-request))))
