@@ -1,0 +1,57 @@
+(use ledger/model ->session ->timestamp)
+
+(use ledger/model/deliveries ->awaited-read ->manager-read
+                             delivery notice)
+
+(use ledger/core/manager-reads due-to)
+(use ledger/core/manager-notices noticed)
+(use ledger/refusal refusal)
+
+(defn notified-delivery (value)
+  (delivery/unread (->awaited-read :manager (manager)
+                                   :notice (notice/sent (at value)))))
+
+(defn manager ()
+  (->session :name (str "manager")))
+
+(defn at (value)
+  (->timestamp :value (str value)))
+
+(deftest a-notice-to-the-manager-records-its-time
+  (assert (= (noticed (ref (due-to (ref (manager))))
+                      "rm-d1"
+                      (ref (manager))
+                      (ref (at "2026-03-03T00:00:00Z")))
+             (ok (notified-delivery "2026-03-03T00:00:00Z")))))
+
+(deftest a-later-notice-replaces-the-time
+  (assert (= (noticed (ref (notified-delivery "2026-03-03T00:00:00Z"))
+                      "rm-d1"
+                      (ref (manager))
+                      (ref (at "2026-03-03T00:05:00Z")))
+             (ok (notified-delivery "2026-03-03T00:05:00Z")))))
+
+(deftest a-notice-to-another-session-is-refused
+  (assert (= (noticed (ref (due-to (ref (manager))))
+                      "rm-d1"
+                      (ref (->session :name (str "worker")))
+                      (ref (at "2026-03-03T00:00:00Z")))
+             (err (refusal/notice-not-manager (->session :name (str
+                                                                 "worker")))))))
+
+(deftest a-notice-of-a-record-that-is-not-due-is-refused
+  (assert (= (noticed (ref delivery/not-due)
+                      "rm-d1"
+                      (ref (manager))
+                      (ref (at "2026-03-03T00:00:00Z")))
+             (err (refusal/delivery-not-listed (str "rm-d1"))))))
+
+(deftest a-notice-of-a-read-record-is-refused
+  (let (read (delivery/read (->manager-read :session (manager)
+                                            :at (at "2026-03-02T00:00:00Z")
+                                            :notice notice/unsent)))
+    (assert (= (noticed (ref read)
+                        "rm-d1"
+                        (ref (manager))
+                        (ref (at "2026-03-03T00:00:00Z")))
+               (err (refusal/delivery-not-listed (str "rm-d1")))))))

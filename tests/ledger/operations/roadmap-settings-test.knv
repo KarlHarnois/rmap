@@ -4,15 +4,17 @@
                 cap-change failure item-id readiness
                 refusal)
 
-(use ledger/decision-api accept-decision propose-decision
-                         read-decision)
+(use ledger/decision-api accept-decision notify-decision
+                         propose-decision read-decision
+                         show-decision)
 
-(use ledger/ruling-api read-ruling)
+(use ledger/ruling-api notify-ruling read-ruling
+                       show-ruling)
 
 (use ledger/state change-roadmap claim-item close-item
                   list-roadmaps ready-items)
 
-(use ledger/model/deliveries delivery)
+(use ledger/model/deliveries ->awaited-read delivery notice)
 (use support/decisions proposal-in)
 (use support/rulings added-ruling superseding-ruling)
 (use ledger/model/capacity capacity)
@@ -115,6 +117,11 @@
 
 (defn worker-of (id)
   (str "worker-" (:value id)))
+
+(defn unnotified-for-new-manager ()
+  (delivery/unread (->awaited-read :manager (->session :name (str
+                                                               "new-manager"))
+                                   :notice notice/unsent)))
 
 (deftest setting-and-clearing-the-cap-persists
   (let (settings (scratch-ledger "max-active-setting"))
@@ -293,6 +300,48 @@
                                        (as-str (:id second))
                                        (->session :name (str "new-manager")))))
       (assert (read-by? (ref (:delivery read)) "new-manager")))))
+
+(deftest a-manager-change-clears-the-notice-sent-to-the-former-manager
+  (let (settings (scratch-ledger "manager-decision-notice")
+        id (accepted-id (ref settings)))
+    (unwrap-ok (notify-decision (ref settings)
+                                (ref id)
+                                (->session :name (str "manager"))))
+    (unwrap-ok (set-manager (ref settings)
+                            (str roadmap-name)
+                            "new-manager"))
+    (assert (= (:delivery (unwrap-ok (show-decision (ref settings) (clone id))))
+               (unnotified-for-new-manager)))))
+
+(deftest a-cap-change-keeps-the-notice-sent-to-the-manager
+  (let (settings (scratch-ledger "cap-keeps-notice")
+        id (accepted-id (ref settings))
+        notified (unwrap-ok (notify-decision (ref settings)
+                                             (ref id)
+                                             (->session :name (str
+                                                                "manager")))))
+    (unwrap-ok (set-max-active (ref settings)
+                               (str roadmap-name)
+                               (some 3)))
+    (assert (= (:delivery (unwrap-ok (show-decision (ref settings) (clone id))))
+               (:delivery notified)))))
+
+(deftest a-manager-change-clears-the-notice-of-a-ruling
+  (let (settings (scratch-ledger "manager-ruling-notice")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (as-str (:id first))))
+    (unwrap-ok (notify-ruling (ref settings)
+                              (as-str (:id second))
+                              (->session :name (str "manager"))))
+    (unwrap-ok (set-manager (ref settings)
+                            (str roadmap-name)
+                            "new-manager"))
+    (assert (= (:delivery (unwrap-ok (show-ruling (ref settings)
+                                                  (as-str (:id second)))))
+               (unnotified-for-new-manager)))))
 
 (deftest a-read-decision-keeps-the-manager-who-read-it
   (let (settings (scratch-ledger "manager-read-history")

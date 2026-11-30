@@ -1,11 +1,28 @@
-(use json/value copy-of field json->items json->text)
-(use ledger/model ->decision-id decision-status kind status)
-(use ledger/api ->session)
-(use ledger/core/actions action planned)
+(use json/value copy-of field json->items json->text null?)
+
+(use ledger/model ->decision-id ->session ->timestamp
+                  decision-status kind status)
+
+(use ledger/model/deliveries ->awaited-read notice)
+(use ledger/core/actions action planned planned-delivery)
 (use ledger/core/decision-next ->decision-next)
 (use ledger/core/next ->next-item next-entry)
 (use cli/next-json next-entry->json)
 (use support/items roadmap-of work-item)
+
+(defn delivery-action (notice)
+  (let (entry (next-entry/listed-decision
+                (->decision-next :decision (->decision-id :value (str "rm-d1"))
+                                 :roadmap (roadmap-of "rm-road" "manager")
+                                 :status decision-status/accepted
+                                 :title (str "Where do sessions live?")
+                                 :actions (vec (planned-delivery
+                                                 action/deliver-decision
+                                                 (ref (->awaited-read
+                                                        :manager (->session
+                                                                   :name (str "manager"))
+                                                        :notice notice)))))))
+    (first-action (ref (next-entry->json entry)))))
 
 (defn text-at (value key)
   (json->text (ref (unwrap (field value key)))))
@@ -74,3 +91,22 @@
                (some (str "await-decision"))))
     (assert (= (text-at (ref action) "actor")
                (some (str "user"))))))
+
+(deftest a-delivery-never-notified-shows-a-null-notice-time
+  (let (action (delivery-action notice/unsent))
+    (assert (= (text-at (ref action) "action")
+               (some (str "deliver-decision"))))
+    (assert (= (text-at (ref action) "session")
+               (some (str "manager"))))
+    (assert (null? (ref (unwrap (field (ref action) "notified_at")))))))
+
+(deftest a-notified-delivery-shows-the-last-notice-time
+  (assert (= (text-at (ref (delivery-action (notice/sent (->timestamp :value (str
+                                                                               "2026-01-01T00:00:00Z")))))
+                      "notified_at")
+             (some (str "2026-01-01T00:00:00Z")))))
+
+(deftest an-action-that-is-not-a-delivery-has-no-notice-time
+  (assert (none? (field (ref (first-action (ref (next-entry->json (decision-entry
+                                                                    action/ask)))))
+                        "notified_at"))))
