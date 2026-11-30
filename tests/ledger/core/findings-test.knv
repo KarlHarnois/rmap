@@ -1,0 +1,112 @@
+(use ledger/model ->item-id ->session ->timestamp)
+
+(use ledger/model/findings ->finding-draft ->finding-id
+                           finding-kind)
+
+(use ledger/model/criteria ->criterion-verdict
+                           ->criterion-verdict-id
+                           criterion-result)
+
+(use ledger/model/pull-requests ->head ->review-request
+                                review-kind verdict)
+
+(use ledger/refusal refusal)
+(use ledger/pull-request-refusals pull-request-refusal)
+(use ledger/core/findings approved-findings)
+
+(def sha "1111111111111111111111111111111111111111")
+
+(def other-sha "2222222222222222222222222222222222222222")
+
+(defn blocking ()
+  (draft finding-kind/blocking
+         (some (str "src/x.knv"))
+         (some 12)
+         "it breaks"))
+
+(defn non-blocking ()
+  (draft finding-kind/non-blocking none none "a better name"))
+
+(defn draft (kind file line text)
+  (->finding-draft :kind kind
+                   :file file
+                   :line line
+                   :text (str text)))
+
+(defn request (kind verdict findings)
+  (->review-request :item (->item-id :value (str "rm-0001"))
+                    :reviewer (->session :name (str "r1"))
+                    :kind kind
+                    :head (str sha)
+                    :verdict verdict
+                    :findings findings))
+
+(defn verdict-on (result head)
+  (->criterion-verdict :id (->criterion-verdict-id :value 1)
+                       :item (->item-id :value (str "rm-0001"))
+                       :position 1
+                       :verdict result
+                       :note none
+                       :reviewer (->session :name (str "r1"))
+                       :head (some (->head :sha (str head)))
+                       :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))))
+
+(defn approved (request session-verdicts)
+  (approved-findings (ref request)
+                     (->finding-id :value 7)
+                     (ref session-verdicts)
+                     (ref (->head :sha (str sha)))))
+
+(defn refused (refused)
+  (err (refusal/pull-request refused)))
+
+(deftest an-approve-with-a-blocking-finding-is-refused
+  (assert (= (approved (request review-kind/behavior
+                                verdict/approve
+                                (vec (blocking)))
+                       (vec))
+             (refused pull-request-refusal/approve-with-blocking-finding))))
+
+(deftest an-approve-with-only-non-blocking-findings-is-recorded
+  (assert (ok? (approved (request review-kind/behavior
+                                  verdict/approve
+                                  (vec (non-blocking)))
+                         (vec)))))
+
+(deftest a-behavior-changes-with-no-blocking-finding-and-no-failed-criterion-is-refused
+  (assert (= (approved (request review-kind/behavior
+                                verdict/changes
+                                (vec (non-blocking)))
+                       (vec (verdict-on criterion-result/met sha)))
+             (refused (pull-request-refusal/changes-without-blocking-finding
+                        review-kind/behavior)))))
+
+(deftest a-behavior-changes-backed-by-a-failed-criterion-on-the-head-is-recorded
+  (assert (ok? (approved (request review-kind/behavior verdict/changes (vec))
+                         (vec (verdict-on criterion-result/failed sha))))))
+
+(deftest a-failed-criterion-on-another-head-does-not-back-a-changes
+  (assert (= (approved (request review-kind/behavior verdict/changes (vec))
+                       (vec (verdict-on criterion-result/failed other-sha)))
+             (refused (pull-request-refusal/changes-without-blocking-finding
+                        review-kind/behavior)))))
+
+(deftest a-design-changes-needs-a-blocking-finding-whatever-the-criteria
+  (assert (= (approved (request review-kind/design verdict/changes (vec))
+                       (vec (verdict-on criterion-result/failed sha)))
+             (refused (pull-request-refusal/changes-without-blocking-finding
+                        review-kind/design)))))
+
+(deftest a-design-changes-with-a-blocking-finding-is-recorded
+  (assert (ok? (approved (request review-kind/design
+                                  verdict/changes
+                                  (vec (blocking)))
+                         (vec)))))
+
+(deftest a-failed-criterion-the-session-later-marked-met-does-not-back-a-changes
+  (assert (= (approved (request review-kind/behavior verdict/changes (vec))
+                       (vec (verdict-on criterion-result/failed sha)
+                            (assoc (verdict-on criterion-result/met sha)
+                                   :id (->criterion-verdict-id :value 2))))
+             (refused (pull-request-refusal/changes-without-blocking-finding
+                        review-kind/behavior)))))
