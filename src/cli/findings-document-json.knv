@@ -1,0 +1,78 @@
+(module
+  "Reads the findings document `pr review --findings` takes, and describes that document's shape.")
+
+(use json/value array field int->json json->int json->items
+                json->text object text->json)
+
+(use ledger/api ->finding-draft case-named
+                finding-kind-names)
+
+(use cli/document-fields check-object present-field
+                         text-field)
+
+(export findings-document-shape json->finding-drafts)
+
+(defn findings-document-shape ()
+  (object (vec (pair (str "findings")
+                     (array (vec (finding-shape)))))))
+
+(defn json->finding-drafts (given)
+  (let-try (_ (check-object given "the findings document")
+            items (findings-field given))
+    (json->drafts (ref items))))
+
+(defn finding-shape ()
+  (object (vec (pair (str "kind") (text->json "blocking"))
+               (pair (str "text") (text->json "<text>"))
+               (pair (str "file") (text->json "<path>"))
+               (pair (str "line") (int->json 12)))))
+
+(defn findings-field (document)
+  (let (problem (str "the findings document needs \"findings\" as a list"))
+    (let-try (found (ok-or (field document "findings") (clone problem))
+              items (ok-or (json->items (ref found)) problem))
+      (ok items))))
+
+(defn json->drafts (items)
+  (loop (index 0
+         drafts (vec))
+    (if (< index (len items))
+      (let-try (draft (json->draft (at items index) (inc index)))
+        (recur (inc index) (appended drafts draft)))
+      (ok drafts))))
+
+(defn json->draft (value number)
+  (let (owner (str "finding " number))
+    (let-try (_ (check-object value (as-str owner))
+              kind (kind-field value (as-str owner))
+              text (text-field value "text" (as-str owner))
+              file (optional-text-field value "file" (as-str owner))
+              line (optional-int-field value "line" (as-str owner)))
+      (ok (->finding-draft :kind kind
+                           :file file
+                           :line line
+                           :text text)))))
+
+(defn kind-field (value owner)
+  (let-try (text (text-field value "kind" owner))
+    (ok-or (case-named finding-kind-names (as-str text))
+           (str owner " needs \"kind\" as blocking or non-blocking"))))
+
+(defn optional-text-field (value key owner)
+  (match (present-field value key)
+    ((some found)
+     (map-ok (ok-or (json->text (ref found))
+                    (str owner " gives \"" key "\" that is not text"))
+             (fn (text) (some text))))
+    (none (ok none))))
+
+(defn optional-int-field (value key owner)
+  (match (present-field value key)
+    ((some found)
+     (map-ok (ok-or (json->int (ref found))
+                    (str owner " gives \"" key "\" that is not a whole number"))
+             (fn (number) (some number))))
+    (none (ok none))))
+
+(defn appended (items extra)
+  (let (all items) (push! all extra) all))

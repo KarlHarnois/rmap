@@ -1,11 +1,14 @@
 (module
-  "Records a reviewer session's review of a build's pull request while ending that session, in one transaction with its event. It never moves the item.")
+  "Records a reviewer session's review of a build's pull request with its findings while ending that session, in one transaction with its event. It never moves the item.")
 
 (use ledger/model/pull-requests ->recorded-review
                                 recorded-review
                                 review-request)
 
 (use ledger/model/sessions session-id)
+(use ledger/model/findings finding)
+(use ledger/model/pull-requests head)
+(use ledger/core/findings approved-findings)
 
 (use ledger/core/reviews ->review-stamp approved-head
                          check-live-review review-end
@@ -19,6 +22,8 @@
                                    settings transaction)
 
 (use ledger/sqlite/reviews insert-review next-review-id)
+(use ledger/sqlite/findings insert-findings next-finding-id)
+(use ledger/sqlite/criterion-verdicts session-criterion-verdicts)
 (use ledger/sqlite/live-sessions live-review-session-id)
 
 (use ledger/sqlite/sessions end-session-id
@@ -59,11 +64,17 @@
                                   (ref workers))
               session-id (check-live-review (ref live)
                                             (ref (:reviewer request)))
+              findings (checked-findings transaction request
+                                         (ref session-id)
+                                         (ref head))
               stamp (review-stamp-of transaction (ref session-id)))
-      (let (review (stamped-review request head stamp)
+      (let (review (stamped-review request head stamp findings)
             end (review-end (now transaction)))
         (let-try (_ (end-session-id connection (ref session-id) (ref end))
                   _ (insert-review connection (ref review))
+                  _ (insert-findings connection
+                                     (ref (:id review))
+                                     (ref (:findings review)))
                   after (pull-request-for connection (ref (:id item)))
                   pull-request (ok-or after
                                       (failure/database (database-failure (str "the reviewed pull request is gone"))))
@@ -74,6 +85,23 @@
                                            (ref pull-request))))
           (ok (->recorded-review :review review
                                  :pull-request pull-request)))))))
+
+(type checked-findings
+  (fn ((ref transaction)
+       (ref review-request)
+       (ref session-id)
+       (ref head))
+    (result (vec finding) failure)))
+
+(defn checked-findings (transaction request session-id head)
+  (let (connection (ref (:connection transaction)))
+    (let-try (first-id (next-finding-id connection)
+              session-verdicts (session-criterion-verdicts connection
+                                                           session-id)
+              findings (approved-findings request first-id
+                                          (ref session-verdicts)
+                                          head))
+      (ok findings))))
 
 (type review-stamp-of
   (fn ((ref transaction) (ref session-id))

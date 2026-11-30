@@ -1,5 +1,5 @@
 (use json/value field json->text)
-(use support/rmap run-rmap)
+(use support/rmap run-rmap run-rmap-with-stdin)
 
 (export approved-on-first-head build-id first-sha
         report-build report-build-as review-build
@@ -55,11 +55,7 @@
 (defn review-build (database id reviewer verdict sha)
   (let (started (review-start (clone database) id reviewer))
     (if (= (:exit-code started) 0)
-      (run-rmap (clone database)
-                (vec "pr" "review"
-                     (as-str id)
-                     "--verdict" verdict "--kind" "behavior"
-                     "--head" sha "--reviewer" reviewer))
+      (pr-review database id reviewer verdict sha)
       started)))
 
 (defn review-start (database id reviewer)
@@ -75,11 +71,7 @@
                  sha)))
 
 (defn review-existing-session (database id reviewer verdict sha)
-  (run-rmap (clone database)
-            (vec "pr" "review"
-                 (as-str id)
-                 "--verdict" verdict "--kind" "behavior"
-                 "--head" sha "--reviewer" reviewer)))
+  (pr-review database id reviewer verdict sha))
 
 (defn verify-and-review-build (database id reviewer verdict sha)
   (let (started (review-start (clone database) id reviewer))
@@ -93,9 +85,34 @@
 (defn review-after-verify (database id reviewer verdict sha)
   (let (verified (verify-criterion (clone database) id reviewer 1 sha))
     (if (= (:exit-code verified) 0)
-      (run-rmap (clone database)
-                (vec "pr" "review"
-                     (as-str id)
-                     "--verdict" verdict "--kind" "behavior"
-                     "--head" sha "--reviewer" reviewer))
+      (pr-review database id reviewer verdict sha)
       verified)))
+
+(def blocking-findings-document
+  "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"the loop never ends\"}]}")
+
+(defn pr-review (database id reviewer verdict sha)
+  (let (args (vec (str "pr")
+                  (str "review")
+                  (clone id)
+                  (str "--verdict")
+                  (str verdict)
+                  (str "--kind")
+                  (str "behavior")
+                  (str "--head")
+                  (str sha)
+                  (str "--reviewer")
+                  (str reviewer)))
+    (if (= verdict "changes")
+      (with-blocking-findings database args)
+      (run-rmap (clone database)
+                (collect (map (iter args)
+                           (fn (arg) (as-str arg))))))))
+
+(defn with-blocking-findings (database args)
+  (let (all args)
+    (push! all (str "--findings"))
+    (push! all (str "-"))
+    (run-rmap-with-stdin (clone database)
+                         all
+                         (str blocking-findings-document))))
