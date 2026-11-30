@@ -1,0 +1,92 @@
+(use ledger/model ->item-id ->session ->timestamp
+                  decision-status)
+
+(use ledger/model/items review-kind)
+(use ledger/model/sessions ->session-id)
+
+(use ledger/model/findings ->finding ->finding-id
+                           finding-kind finding-place)
+
+(use ledger/model/pull-requests ->head ->review ->review-id
+                                verdict)
+
+(use ledger/model/decisions ->option-id ->outcome decision
+                            option-effect)
+
+(use support/decisions decision-id-of sample-decision)
+
+(export behavior-approval design-approval design-changes
+        stop-in)
+
+(defn design-changes (day blocking)
+  (assoc (review-on day review-kind/design verdict/changes)
+         :findings (collect (map (range 0 blocking)
+                              (fn (index)
+                                (->finding :id (->finding-id :value index)
+                                           :kind finding-kind/blocking
+                                           :place finding-place/unplaced
+                                           :text (str "finding")
+                                           :rebuttal none))))))
+
+(defn design-approval (day)
+  (review-on day review-kind/design verdict/approve))
+
+(defn behavior-approval (day)
+  (review-on day review-kind/behavior verdict/approve))
+
+(type stop-in
+  (fn (decision-status (option option-effect) int) decision))
+
+(defn stop-in (status chosen day)
+  (let (decision (assoc (sample-decision status)
+                        :id (decision-id-of "rm-stop")
+                        :item (some (->item-id :value (str "rm-0001")))
+                        :options (stop-options)))
+    (match chosen
+      ((some effect) (decided decision effect day))
+      (none decision))))
+
+(defn review-on (day kind verdict)
+  (->review :id (->review-id :value day)
+            :item (->item-id :value (str "rm-0001"))
+            :session-id (->session-id :value day)
+            :reviewer (->session :name (str "r" day))
+            :kind kind
+            :head (->head :sha (str "1111111111111111111111111111111111111111"))
+            :verdict verdict
+            :created-at (day-at day)
+            :findings (vec)
+            :accepted-dismissals (vec)
+            :dismissal none))
+
+(defn day-at (day)
+  (->timestamp :value (str "2026-01-"
+                           (if (< day 10) (str "0" day) (str day))
+                           "T00:00:00Z")))
+
+(type decided (fn (decision option-effect int) decision))
+
+(defn decided (decision effect day)
+  (assoc decision
+         :outcome (some (->outcome :option none
+                                   :option-id (some (->option-id :value (str (effect-id
+                                                                               effect))))
+                                   :justification (str "because")
+                                   :consequences none
+                                   :decided-by (str "owner")
+                                   :decided-at (day-at day)))))
+
+(defn effect-id (effect)
+  (match effect
+    (merge-without-design-review "merge")
+    (another-design-round "another-round")
+    (drop "drop")))
+
+(defn stop-options ()
+  (let (options (:options (sample-decision decision-status/proposed)))
+    (vec (assoc (clone (at options 0))
+                :id (->option-id :value (str "merge"))
+                :effect (some option-effect/merge-without-design-review))
+         (assoc (clone (at options 1))
+                :id (->option-id :value (str "another-round"))
+                :effect (some option-effect/another-design-round)))))

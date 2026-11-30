@@ -1,0 +1,92 @@
+(module
+  "Counts a build's design rounds: its design reviews that asked for changes and that the manager did not dismiss, since the later of its latest approving design review and its latest accepted stop. An accepted stop that chose another design round allows one more round; otherwise the roadmap's max design rounds applies.")
+
+(use ledger/model/items review-kind)
+(use ledger/model/decisions decision)
+
+(use ledger/core/stop-decisions granted-another-round?
+                                latest-accepted-stop
+                                stop-decided-at)
+
+(use ledger/model/pull-requests review verdict)
+
+(export ->design-rounds design-rounds design-rounds-of)
+
+(def granted-rounds 1)
+
+(defstruct design-rounds
+  :counted (vec review)
+  :budget (option int))
+
+(type design-rounds-of
+  (fn ((ref (vec review))
+       (ref (vec decision))
+       (option int))
+    design-rounds))
+
+(defn design-rounds-of (reviews raised max-rounds)
+  (let (approved-at (latest-design-approval reviews)
+        stop (latest-accepted-stop raised))
+    (->design-rounds
+      :counted (counted-since reviews
+                              (later (clone approved-at)
+                                     (stop-decided-at (ref stop))))
+      :budget (budget-after (ref stop) (ref approved-at) max-rounds))))
+
+(type latest-design-approval
+  (fn ((ref (vec review)))
+    (option string)))
+
+(defn latest-design-approval (reviews)
+  (map-some (last (collect (filter (iter reviews)
+                             (fn (review)
+                               (and (= (:kind review) review-kind/design)
+                                    (= (:verdict review) verdict/approve))))))
+            (fn (review)
+              (clone (:value (:created-at review))))))
+
+(type later
+  (fn ((option string) (option string))
+    (option string)))
+
+(defn later (first second)
+  (match (pair first second)
+    ((pair (some a) (some b)) (some (latest-of a b)))
+    ((pair (some a) none) (some a))
+    ((pair none other) other)))
+
+(defn latest-of (a b) (if (> a b) a b))
+
+(type counted-since
+  (fn ((ref (vec review)) (option string))
+    (vec review)))
+
+(defn counted-since (reviews since)
+  (collect (map (filter (iter reviews)
+                  (fn (review)
+                    (and (= (:kind review) review-kind/design)
+                         (= (:verdict review) verdict/changes)
+                         (none? (:dismissal review))
+                         (after? (ref (:value (:created-at review)))
+                                 (ref since)))))
+                clone)))
+
+(type after?
+  (fn ((ref string) (ref (option string)))
+    bool))
+
+(defn after? (at since)
+  (match since
+    ((some point) (> at point))
+    (none true)))
+
+(type budget-after
+  (fn ((ref (option decision))
+       (ref (option string))
+       (option int))
+    (option int)))
+
+(defn budget-after (stop approved-at max-rounds)
+  (if (granted-another-round? stop approved-at)
+    (some granted-rounds)
+    max-rounds))

@@ -1,0 +1,95 @@
+(module
+  "Applies the effect of the option an owner accepts, inside the transaction that accepts it, and describes what it did for the decision's event: drop drops the raising item, and the design effects need no write because the next actions and the approval read them from the accepted decision.")
+
+(use json/value copy-of json object text->json)
+(use ledger/model item-id)
+(use ledger/refusal option-refusal refusal)
+(use ledger/model/decisions decision option-effect)
+(use ledger/names case-name option-effect-names)
+(use ledger/core/move move)
+(use ledger/core/stop-decisions chosen-effect)
+(use ledger/core/transitions approved-move)
+(use ledger/core/snapshot existing)
+(use ledger/move-events item-moved-with-context)
+(use ledger/operations/move-writes applied write-move)
+
+(use ledger/operations/review-sessions end-live-review-session
+                                       superseded-review-end)
+
+(use ledger/operations/transaction now transaction)
+(use ledger/sqlite/snapshot load-snapshot)
+(use ledger/failure failure)
+
+(export applied-effect)
+
+(type applied-effect
+  (fn ((ref transaction) (ref decision))
+    (result (vec (pair string json)) failure)))
+
+(defn applied-effect (transaction decision)
+  (match (chosen-effect decision)
+    ((some effect) (effect-applied transaction decision effect))
+    (none (ok (vec)))))
+
+(type effect-applied
+  (fn ((ref transaction) (ref decision) option-effect)
+    (result (vec (pair string json)) failure)))
+
+(defn effect-applied (transaction decision effect)
+  (match effect
+    (option-effect/drop (let-try (dropped (dropped-item transaction decision))
+                          (ok (effect-context effect (some dropped)))))
+    (_ (ok (effect-context effect none)))))
+
+(type dropped-item
+  (fn ((ref transaction) (ref decision))
+    (result json failure)))
+
+(defn dropped-item (transaction decision)
+  (match (clone (:item decision))
+    ((some id) (dropped transaction decision (ref id)))
+    (none (err (failure/refused (refusal/option
+                                  option-refusal/effect-without-item))))))
+
+(type dropped
+  (fn ((ref transaction)
+       (ref decision)
+       (ref item-id))
+    (result json failure)))
+
+(defn dropped (transaction decision id)
+  (let (connection (ref (:connection transaction))
+        reason (justification-of decision))
+    (let-try (snapshot (load-snapshot connection)
+              item (existing (ref snapshot) id)
+              move (approved-move (ref snapshot)
+                                  (ref item)
+                                  (move/drop reason))
+              review-end (end-live-review-session connection
+                                                  (ref (:id item))
+                                                  (superseded-review-end (now transaction))))
+      (let (moved (applied (ref item) move (now transaction)))
+        (let-try (_ (write-move transaction (ref moved)))
+          (ok (copy-of (ref (:payload (item-moved-with-context (ref moved)
+                                                               (ref review-end)
+                                                               (ref (vec))))))))))))
+
+(type effect-context
+  (fn (option-effect (option json))
+    (vec (pair string json))))
+
+(defn effect-context (effect item)
+  (let (fields (vec (pair (str "effect")
+                          (text->json (case-name option-effect-names effect)))))
+    (match item
+      ((some moved) (push! fields (pair (str "item") moved)))
+      (none (do)))
+    (vec (pair (str "applied_effect") (object fields)))))
+
+(type justification-of
+  (fn ((ref decision)) string))
+
+(defn justification-of (decision)
+  (match (:outcome decision)
+    ((some outcome) (clone (:justification outcome)))
+    (none (str ""))))

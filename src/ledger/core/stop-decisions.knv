@@ -1,0 +1,94 @@
+(module
+  "Finds a build's stop decisions, the decisions it raised whose options carry effects: the one still open, and the latest accepted one with the effect its chosen option applies.")
+
+(use ledger/model decision-status)
+(use ledger/model/decisions decision option-effect)
+
+(export chosen-effect decided-at granted-another-round?
+        latest-accepted-stop open-stop stop-decided-at
+        stop-decision?)
+
+(type open-stop
+  (fn ((ref (vec decision)))
+    (option decision)))
+
+(defn open-stop (raised)
+  (map-some (find (iter raised)
+              (fn (decision)
+                (and (= (:status decision) decision-status/proposed)
+                     (stop-decision? decision))))
+            clone))
+
+(type stop-decision?
+  (fn ((ref decision)) bool))
+
+(defn stop-decision? (decision)
+  (any? (iter (:options decision))
+    (fn (option) (some? (:effect option)))))
+
+(type latest-accepted-stop
+  (fn ((ref (vec decision)))
+    (option decision)))
+
+(defn latest-accepted-stop (raised)
+  (let (accepted (collect (map (filter (iter raised)
+                                 (fn (decision)
+                                   (and (= (:status decision)
+                                           decision-status/accepted)
+                                        (stop-decision? decision))))
+                               clone)))
+    (sort-by! accepted
+      (fn (decision) (decided-at decision)))
+    (map-some (last accepted) clone)))
+
+(type stop-decided-at
+  (fn ((ref (option decision)))
+    (option string)))
+
+(defn stop-decided-at (stop)
+  (map-some (clone stop)
+    (fn (decision)
+      (decided-at (ref decision)))))
+
+(type decided-at
+  (fn ((ref decision)) string))
+
+(defn decided-at (decision)
+  (match (:outcome decision)
+    ((some outcome) (clone (:value (:decided-at outcome))))
+    (none (str ""))))
+
+(type granted-another-round?
+  (fn ((ref (option decision))
+       (ref (option string)))
+    bool))
+
+(defn granted-another-round? (stop approved-at)
+  (match stop
+    ((some decision)
+     (and (decided-after? (ref (decided-at decision)) approved-at)
+          (= (chosen-effect decision)
+             (some option-effect/another-design-round))))
+    (none false)))
+
+(type chosen-effect
+  (fn ((ref decision))
+    (option option-effect)))
+
+(defn chosen-effect (decision)
+  (then-some (then-some (clone (:outcome decision))
+               (fn (outcome)
+                 (clone (:option-id outcome))))
+             (fn (id)
+               (then-some (find (iter (:options decision))
+                            (fn (option) (= (:id option) id)))
+                          (fn (option) (clone (:effect option)))))))
+
+(type decided-after?
+  (fn ((ref string) (ref (option string)))
+    bool))
+
+(defn decided-after? (at since)
+  (match since
+    ((some point) (> at point))
+    (none true)))

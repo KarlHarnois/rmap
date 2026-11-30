@@ -1,0 +1,275 @@
+(use json/value field json->int json->items json->text)
+
+(use support/rmap database-with-roadmap error-code run-rmap
+                  run-rmap-with-stdin text-at)
+
+(use support/pr-commands build-id first-sha report-build)
+
+(defn stopped-ledger (name)
+  (let-match ((pair database id) (stopping-ledger name))
+    (behavior-approved (ref database) (ref id))
+    (assert (= (raised-decision (design-changes (ref database) (ref id) "d1" 3))
+               none))
+    (let (stopped (design-changes (ref database) (ref id) "d2" 2))
+      (assert (= (:exit-code stopped) 0))
+      (vec database id (unwrap (raised-decision stopped))))))
+
+(defn stopping-ledger (name)
+  (let (database (database-with-roadmap name)
+        id (build-id (ref database)))
+    (assert (= (:exit-code
+                 (run-rmap (clone database)
+                           (vec "roadmap" "set" "road"
+                                "--design-review" "required"
+                                "--max-design-rounds" "2")))
+               0))
+    (assert (= (:exit-code (report-build (ref database)
+                                         (ref id)
+                                         "done"
+                                         (vec "--pr" "7" "--head" first-sha)))
+               0))
+    (pair database id)))
+
+(defn behavior-approved (database id)
+  (start database id "b1" "behavior")
+  (assert (= (:exit-code (run-rmap
+                           (clone database)
+                           (vec "item" "verify"
+                                (as-str id)
+                                "1" "--met" "--reviewer"
+                                "b1" "--head" first-sha)))
+             0))
+  (assert (= (:exit-code
+               (run-rmap (clone database)
+                         (vec "pr" "review"
+                              (as-str id)
+                              "--verdict" "approve" "--kind"
+                              "behavior" "--head" first-sha
+                              "--reviewer" "b1")))
+             0)))
+
+(defn start (database id reviewer kind)
+  (assert (= (:exit-code (run-rmap (clone database)
+                                   (vec "review" "start"
+                                        (as-str id)
+                                        "--session" reviewer
+                                        "--kind" kind)))
+             0)))
+
+(defn design-changes (database id reviewer blocking)
+  (start database id reviewer "design")
+  (run-rmap-with-stdin (clone database)
+                       (vec (str "pr")
+                            (str "review")
+                            (clone id)
+                            (str "--verdict")
+                            (str "changes")
+                            (str "--kind")
+                            (str "design")
+                            (str "--head")
+                            (str first-sha)
+                            (str "--reviewer")
+                            (str reviewer)
+                            (str "--findings")
+                            (str "-"))
+                       (findings-document blocking)))
+
+(defn findings-document (blocking)
+  (str "{\"findings\": ["
+       (join (collect (map (range 0 blocking)
+                        (fn (_)
+                          (str
+                            "{\"kind\": \"blocking\", \"text\": \"layers\"}"))))
+             ", ")
+       "]}"))
+
+(defn raised-decision (reply)
+  (json->text (ref (unwrap (field (ref (:json reply)) "raised_decision")))))
+
+(defn item-actions (database id)
+  (let (next (run-rmap (clone database) (vec "next")))
+    (collect (map (filter (iter (entries-of (ref (:json next))))
+                    (fn (entry) (item-entry? entry id)))
+                  action-names))))
+
+(defn entries-of (document)
+  (unwrap (json->items (ref (unwrap (field document "next"))))))
+
+(defn item-entry? (entry id)
+  (= (then-some (field entry "item")
+       (fn (item) (json->text (ref item))))
+     (some (clone id))))
+
+(defn action-names (entry)
+  (collect
+    (map (iter (unwrap (json->items (ref (unwrap (field entry "actions"))))))
+      (fn (action)
+        (unwrap (json->text (ref (unwrap (field action "action")))))))))
+
+(defn first-review-kind (document)
+  (let (entry (unwrap (first (entries-of document)))
+        action (unwrap (first (unwrap (json->items (ref (unwrap (field entry
+                                                                       "actions"))))))))
+    (json->text (ref (unwrap (field action "review_kind"))))))
+
+(defn accept (database decision option)
+  (run-rmap (clone database)
+            (vec "--actor" "owner" "decision" "accept"
+                 (as-str decision)
+                 "--option" option "--justification" "why"
+                 "--consequences" "then")))
+
+(deftest next-lists-the-design-review-after-behavior-and-criteria
+  (let-match ((pair database id) (stopping-ledger "e2e-stop-order"))
+    (assert (= (item-actions (ref database) (ref id))
+               (vec (vec (str "review")))))
+    (assert (= (first-review-kind (ref (:json (run-rmap (clone database)
+                                                        (vec "next")))))
+               (some (str "behavior"))))
+    (behavior-approved (ref database) (ref id))
+    (assert (= (first-review-kind (ref (:json (run-rmap (clone database)
+                                                        (vec "next")))))
+               (some (str "design"))))
+    (assert (= (error-code (run-rmap
+                             (clone database)
+                             (vec "item" "advance" (as-str id) "merging")))
+               (str "not-approved")))))
+
+(deftest the-round-limit-raises-an-asked-stop-and-holds-the-build
+  (let (stopped (stopped-ledger "e2e-stop-raise")
+        database (at stopped 0)
+        id (at stopped 1)
+        decision (at stopped 2))
+    (assert (= (item-actions database id)
+               (vec (vec (str "await-decision")))))
+    (let (shown (run-rmap (clone database)
+                          (vec "decision" "show" (as-str decision))))
+      (assert (= (text-at (ref shown) "decision" "status")
+                 (str "proposed")))
+      (assert (= (text-at (ref shown) "decision" "item_id")
+                 (clone id)))
+      (assert (= (text-at (ref shown) "decision" "head")
+                 (str first-sha)))
+      (assert
+        (= (collect
+             (map
+               (iter
+                 (unwrap (json->items
+                           (ref (unwrap (field (ref (unwrap (field (ref (:json shown))
+                                                                   "decision")))
+                                               "options"))))))
+               (fn (option)
+                 (pair (json->text (ref (unwrap (field option "id"))))
+                       (json->text (ref (unwrap (field option "effect"))))))))
+           (vec (pair (some (str "merge"))
+                      (some (str "merge-without-design-review")))
+                (pair (some (str "another-round"))
+                      (some (str "another-design-round")))
+                (pair (some (str "drop"))
+                      (some (str "drop")))))))))
+
+(deftest accepting-merge-waives-the-design-review-on-the-head
+  (let (stopped (stopped-ledger "e2e-stop-merge")
+        database (at stopped 0)
+        id (at stopped 1))
+    (assert (= (:exit-code (accept database (at stopped 2) "merge"))
+               0))
+    (assert (= (item-actions database id)
+               (vec (vec (str "merge")))))
+    (assert (= (:exit-code (run-rmap
+                             (clone database)
+                             (vec "item" "advance" (as-str id) "merging")))
+               0))))
+
+(deftest accepting-another-round-lists-one-more-design-review
+  (let (stopped (stopped-ledger "e2e-stop-round")
+        database (at stopped 0)
+        id (at stopped 1))
+    (assert (= (:exit-code (accept database (at stopped 2) "2"))
+               0))
+    (assert (= (item-actions database id)
+               (vec (vec (str "review")))))
+    (let (again (design-changes database id "d3" 1))
+      (assert (some? (raised-decision again))))))
+
+(deftest accepting-drop-drops-the-build
+  (let (stopped (stopped-ledger "e2e-stop-drop")
+        database (at stopped 0)
+        id (at stopped 1))
+    (assert (= (:exit-code (accept database (at stopped 2) "drop"))
+               0))
+    (let (shown (run-rmap (clone database)
+                          (vec "item" "show" (as-str id))))
+      (assert (= (text-at (ref shown) "item" "status")
+                 (str "dropped"))))))
+
+(deftest rejecting-the-stop-leaves-only-replan
+  (let (stopped (stopped-ledger "e2e-stop-reject")
+        database (at stopped 0)
+        id (at stopped 1))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "decision"
+                                          "reject"
+                                          (as-str (at stopped 2))
+                                          "--reason" "no")))
+               0))
+    (assert (= (item-actions database id)
+               (vec (vec (str "replan")))))))
+
+(deftest findings-that-do-not-fall-stop-before-the-limit
+  (let-match ((pair database id) (stopping-ledger "e2e-stop-progress"))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "roadmap" "set"
+                                          "road"
+                                          "--no-max-design-rounds")))
+               0))
+    (behavior-approved (ref database) (ref id))
+    (assert (none? (raised-decision
+                     (design-changes (ref database) (ref id) "d1" 2))))
+    (assert (some? (raised-decision
+                     (design-changes (ref database) (ref id) "d2" 2))))))
+
+(deftest an-asked-decision-refuses-a-changed-effect-but-takes-a-reorder
+  (let (stopped (stopped-ledger "e2e-stop-frozen")
+        database (at stopped 0)
+        decision (at stopped 2)
+        reordered (str "{\"title\": \"t\", \"context\": \"c\", \"options\": [{\"id\": \"drop\", \"title\": \"Drop\", \"effect\": \"drop\"}, {\"id\": \"merge\", \"title\": \"Merge\", \"effect\": \"merge-without-design-review\"}, {\"id\": \"another-round\", \"title\": \"Again\", \"effect\": \"another-design-round\"}], \"recommendation\": {\"option_id\": \"merge\", \"reason\": \"r\"}}")
+        changed (str "{\"title\": \"t\", \"context\": \"c\", \"options\": [{\"id\": \"drop\", \"title\": \"Drop\"}, {\"id\": \"merge\", \"title\": \"Merge\", \"effect\": \"merge-without-design-review\"}, {\"id\": \"another-round\", \"title\": \"Again\", \"effect\": \"another-design-round\"}], \"recommendation\": {\"option\": 1, \"reason\": \"r\"}}"))
+    (assert (= (error-code (run-rmap-with-stdin (clone database)
+                                                (vec (str "decision")
+                                                     (str "revise")
+                                                     (clone decision)
+                                                     (str "--file")
+                                                     (str "-"))
+                                                changed))
+               (str "options-frozen")))
+    (let (revised (run-rmap-with-stdin (clone database)
+                                       (vec (str "decision")
+                                            (str "revise")
+                                            (clone decision)
+                                            (str "--file")
+                                            (str "-"))
+                                       reordered))
+      (assert (= (:exit-code revised) 0))
+      (assert (= (-> (ref (:json revised))
+                     (field "decision")
+                     unwrap
+                     (field "recommendation")
+                     unwrap
+                     (field "option")
+                     unwrap json->int)
+                 (some 2))))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "decision" "ask" (as-str decision))))
+               0))
+    (assert (= (:exit-code (accept database decision "merge")) 0))
+    (let (shown (run-rmap (clone database)
+                          (vec "decision" "show" (as-str decision))))
+      (assert (= (-> (ref (:json shown))
+                     (field "decision")
+                     unwrap
+                     (field "outcome")
+                     unwrap
+                     (field "option_id")
+                     unwrap json->text)
+                 (some (str "merge")))))))

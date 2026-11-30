@@ -1,0 +1,73 @@
+(use ledger/model ->session ->timestamp)
+(use ledger/model/dismissals ->dismissal)
+(use ledger/model decision-status)
+(use ledger/model/decisions option-effect)
+(use ledger/core/design-rounds design-rounds-of)
+
+(use support/design-reviews behavior-approval
+                            design-approval design-changes
+                            stop-in)
+
+(defn counted-days (rounds)
+  (collect (map (iter (:counted rounds))
+             (fn (review) (:value (:id review))))))
+
+(deftest every-design-changes-review-counts-without-an-approval
+  (let (rounds (design-rounds-of (ref (vec (behavior-approval 1)
+                                           (design-changes 2 3)
+                                           (design-changes 3 2)))
+                                 (ref (vec))
+                                 (some 3)))
+    (assert (= (counted-days rounds) (vec 2 3)))
+    (assert (= (:budget rounds) (some 3)))))
+
+(deftest a-design-approval-resets-the-count
+  (let (rounds (design-rounds-of (ref (vec (design-changes 1 3)
+                                           (design-changes 2 2)
+                                           (design-approval 3)
+                                           (design-changes 4 1)))
+                                 (ref (vec))
+                                 (some 3)))
+    (assert (= (counted-days rounds) (vec 4)))))
+
+(deftest a-dismissed-design-changes-review-does-not-count
+  (let (rounds (design-rounds-of
+                 (ref (vec (design-changes 1 3)
+                           (assoc (design-changes 2 2)
+                                  :dismissal (some (->dismissal
+                                                     :by (->session :name (str "m1"))
+                                                     :at (->timestamp :value (str
+                                                                               "2026-01-03T00:00:00Z"))
+                                                     :reason (str "wrong"))))))
+                 (ref (vec))
+                 none))
+    (assert (= (counted-days rounds) (vec 1)))))
+
+(deftest an-accepted-stop-resets-the-count
+  (let (rounds (design-rounds-of (ref (vec (design-changes 1 3)
+                                           (design-changes 2 2)
+                                           (design-changes 4 1)))
+                                 (ref (vec (stop-in decision-status/accepted
+                                                    (some option-effect/merge-without-design-review)
+                                                    3)))
+                                 (some 3)))
+    (assert (= (counted-days rounds) (vec 4)))
+    (assert (= (:budget rounds) (some 3)))))
+
+(deftest an-accepted-another-round-allows-one-round
+  (let (rounds (design-rounds-of (ref (vec (design-changes 1 3)
+                                           (design-changes 2 2)))
+                                 (ref (vec (stop-in decision-status/accepted
+                                                    (some option-effect/another-design-round)
+                                                    3)))
+                                 (some 3)))
+    (assert (= (:budget rounds) (some 1)))))
+
+(deftest a-design-approval-after-another-round-restores-the-limit
+  (let (rounds (design-rounds-of (ref (vec (design-changes 1 3)
+                                           (design-approval 4)))
+                                 (ref (vec (stop-in decision-status/accepted
+                                                    (some option-effect/another-design-round)
+                                                    3)))
+                                 (some 3)))
+    (assert (= (:budget rounds) (some 3)))))

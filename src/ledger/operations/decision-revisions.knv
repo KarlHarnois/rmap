@@ -1,0 +1,88 @@
+(module
+  "Revises a proposed decision in one transaction with its event.")
+
+(use ledger/model/decisions decision)
+(use ledger/core/option-effects check-unfrozen-options)
+(use ledger/core/option-ids with-recommended-number)
+
+(use ledger/operations/decision-options check-options
+                                        fresh-option-ids
+                                        raiser-of)
+
+(use ledger/core/decisions check-revisable decision-revision
+                           revised-decision
+                           supersedes-change)
+
+(use ledger/core/proposals check-proposal)
+(use ledger/sqlite/decisions update-decision)
+
+(use ledger/operations/transaction in-transaction record
+                                   settings transaction)
+
+(use ledger/operations/lookups existing-decision)
+(use ledger/operations/decisions check-supersedes)
+(use ledger/decision-events decision-revised)
+(use ledger/failure failure)
+
+(export revise-decision)
+
+(type revise-decision
+  (fn ((ref settings) decision-revision)
+    (result decision failure)))
+
+(defn revise-decision (settings revision)
+  (in-transaction settings
+    (fn (transaction)
+      (store-revision transaction (ref revision)))))
+
+(type store-revision
+  (fn ((ref transaction) (ref decision-revision))
+    (result decision failure)))
+
+(defn store-revision (transaction revision)
+  (let-try (proposal (with-recommended-number (clone (:proposal revision))))
+    (store-resolved transaction
+                    (ref (assoc (clone revision) :proposal proposal)))))
+
+(type store-resolved
+  (fn ((ref transaction) (ref decision-revision))
+    (result decision failure)))
+
+(defn store-resolved (transaction revision)
+  (let (connection (ref (:connection transaction)))
+    (let-try (before (existing-decision connection (ref (:id revision)))
+              _ (check-revisable (ref before))
+              _ (check-retarget connection
+                                (ref (:roadmap-id before))
+                                (ref (:supersedes revision)))
+              _ (check-proposal (ref (:proposal revision)))
+              _ (check-unfrozen-options (ref before)
+                                        (ref (:proposal revision)))
+              raiser (raiser-of connection (ref (:item before)))
+              _ (check-options (ref (:proposal revision))
+                               (ref (assoc raiser
+                                           :head (clone (:head before)))))
+              fresh (fresh-option-ids connection
+                                      (ref (:proposal revision))
+                                      (option-ids-of (ref before))))
+      (let (after (revised-decision (ref before) revision (ref fresh)))
+        (let-try (_ (update-decision connection (ref after))
+                  _ (record transaction
+                            (decision-revised (ref before) (ref after))))
+          (ok after))))))
+
+(defn check-retarget (connection roadmap-id change)
+  (match change
+    (supersedes-change/keep (ok (do)))
+    (supersedes-change/clear (ok (do)))
+    ((supersedes-change/retarget id)
+     (check-supersedes connection roadmap-id
+                       (ref (some (clone id)))))))
+
+(type option-ids-of
+  (fn ((ref decision)) (vec string)))
+
+(defn option-ids-of (decision)
+  (collect (map (iter (:options decision))
+             (fn (option)
+               (clone (:value (:id option)))))))

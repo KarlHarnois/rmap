@@ -1,0 +1,86 @@
+(use ledger/model/decisions ->option-id)
+(use ledger/refusal option-refusal refusal)
+
+(use ledger/core/option-ids check-option-ids
+                            missing-id-count
+                            numbered-options
+                            with-recommended-number)
+
+(use support/decisions option-titled sample-proposal)
+
+(defn with-ids (first second)
+  (assoc (sample-proposal)
+         :options (vec (assoc (option-titled "Postgres")
+                              :id (some (->option-id :value (str first))))
+                       (assoc (option-titled "Redis")
+                              :id (some (->option-id :value (str second)))))))
+
+(defn fresh (ids)
+  (collect (map (iter ids)
+             (fn (id) (->option-id :value (str id))))))
+
+(deftest options-are-numbered-from-one-in-order
+  (assert (= (-> (numbered-options (ref (:options (sample-proposal)))
+                                   (ref (fresh (vec "op-1" "op-2"))))
+                 iter
+                 (map (fn (option)
+                        (pair (:number option)
+                              (clone (:title option)))))
+                 collect)
+             (vec (pair 1 (str "Postgres"))
+                  (pair 2 (str "Redis"))))))
+
+(deftest an-option-keeps-the-id-it-gives
+  (assert (= (-> (numbered-options (ref (:options (with-ids "keep" "move")))
+                                   (ref (vec)))
+                 iter
+                 (map (fn (option)
+                        (clone (:value (:id option)))))
+                 collect)
+             (vec (str "keep") (str "move")))))
+
+(deftest an-option-without-an-id-takes-a-fresh-one
+  (assert (= (-> (numbered-options (ref (:options (sample-proposal)))
+                                   (ref (fresh (vec "op-1" "op-2"))))
+                 iter
+                 (map (fn (option)
+                        (clone (:value (:id option)))))
+                 collect)
+             (vec (str "op-1") (str "op-2")))))
+
+(deftest the-proposal-counts-its-options-without-an-id
+  (assert (= (missing-id-count (ref (:options (sample-proposal))))
+             2))
+  (assert (= (missing-id-count (ref (:options (with-ids "a" "b"))))
+             0)))
+
+(deftest valid-ids-pass
+  (assert (ok? (check-option-ids (ref (with-ids "merge" "another-round2"))))))
+
+(deftest an-id-with-a-capital-is-refused
+  (assert (= (unwrap-err (check-option-ids (ref (with-ids "Merge" "drop"))))
+             (refusal/option (option-refusal/invalid-option-id (str
+                                                                 "Merge"))))))
+
+(deftest an-id-that-starts-with-a-digit-is-refused
+  (assert (= (unwrap-err (check-option-ids (ref (with-ids "2nd" "drop"))))
+             (refusal/option (option-refusal/invalid-option-id (str "2nd"))))))
+
+(deftest two-options-with-one-id-are-refused
+  (assert (= (unwrap-err (check-option-ids (ref (with-ids "same" "same"))))
+             (refusal/option (option-refusal/duplicate-option-id (str
+                                                                   "same"))))))
+
+(deftest a-recommended-id-sets-the-recommended-number
+  (let (proposal (assoc (with-ids "keep" "move")
+                        :recommended-id (some (->option-id :value (str
+                                                                    "move")))))
+    (assert (= (:option (:recommendation (unwrap-ok (with-recommended-number
+                                                      proposal))))
+               2))))
+
+(deftest an-unknown-recommended-id-is-incomplete
+  (let (proposal (assoc (with-ids "keep" "move")
+                        :recommended-id (some (->option-id :value (str
+                                                                    "gone")))))
+    (assert (err? (with-recommended-number proposal)))))

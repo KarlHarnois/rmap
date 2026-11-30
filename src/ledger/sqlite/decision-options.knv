@@ -1,17 +1,21 @@
 (module
   "Reads and writes the options of a decision, their pros and cons, and the proposals each option skips.")
 
-(use ledger/sqlite/values int->sql text->sql)
+(use ledger/sqlite/values int->sql optional-text->sql
+                          sql-value text->sql)
+
 (use ledger/model decision-id)
 
-(use ledger/model/decisions ->decision-option
-                            decision-option)
+(use ledger/model/decisions ->decision-option ->option-id
+                            decision-option option-effect)
+
+(use ledger/names case-name case-named option-effect-names)
 
 (use ledger/sqlite/connection connection database-error
                               execute query)
 
-(use ledger/sqlite/rows int-cell rows->values text-cell
-                        try-each)
+(use ledger/sqlite/rows int-cell optional-text-cell
+                        rows->values text-cell try-each)
 
 (use ledger/sqlite/decision-points delete-points
                                    insert-points point-texts
@@ -40,7 +44,7 @@
 
 (defn options-of (connection decision)
   (let-try (option-rows (query connection
-                               "SELECT number, title, description FROM decision_options WHERE decision_id = ?1 ORDER BY number"
+                               "SELECT number, title, description, option_id, effect FROM decision_options WHERE decision_id = ?1 ORDER BY number"
                                (ref (vec (text->sql (as-str (:value
                                                               decision))))))
             points (points-of connection decision)
@@ -57,11 +61,13 @@
 
 (defn insert-option (connection decision option)
   (let-try (_ (execute connection
-                       "INSERT INTO decision_options (decision_id, number, title, description) VALUES (?1, ?2, ?3, ?4)"
+                       "INSERT INTO decision_options (decision_id, number, title, description, option_id, effect) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
                        (ref (vec (text->sql (as-str (:value decision)))
                                  (int->sql (:number option))
                                  (text->sql (as-str (:title option)))
-                                 (text->sql (as-str (:description option))))))
+                                 (text->sql (as-str (:description option)))
+                                 (text->sql (as-str (:value (:id option))))
+                                 (effect->sql option))))
             _ (insert-points connection decision option
                              side/pro
                              (ref (:pros option)))
@@ -73,13 +79,31 @@
 (defn row->option (row points skips)
   (let-try (number (int-cell row 0)
             title (text-cell row 1)
-            description (text-cell row 2))
+            description (text-cell row 2)
+            id (text-cell row 3)
+            effect (optional-text-cell row 4))
     (ok (->decision-option :number number
+                           :id (->option-id :value id)
                            :title title
                            :description description
                            :pros (point-texts points number side/pro)
                            :cons (point-texts points number side/con)
-                           :skips (skip-proposals skips number)))))
+                           :skips (skip-proposals skips number)
+                           :effect (then-some effect text->effect)))))
+
+(type effect->sql
+  (fn ((ref decision-option)) sql-value))
+
+(defn effect->sql (option)
+  (optional-text->sql (map-some (:effect option)
+                        (fn (effect)
+                          (str (case-name option-effect-names effect))))))
+
+(type text->effect
+  (fn (string) (option option-effect)))
+
+(defn text->effect (text)
+  (case-named option-effect-names (as-str text)))
 
 (type skip-proposals
   (fn ((ref (vec option-skip)) int)

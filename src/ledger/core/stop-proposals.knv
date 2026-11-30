@@ -1,0 +1,105 @@
+(module
+  "Writes the decision rmap raises when a build's design reviews stop: why they stopped, and three options whose effects rmap applies on accept, to merge without another design review, to run one more design round, or to drop the build.")
+
+(use ledger/model item-id)
+
+(use ledger/model/decisions ->option-draft ->option-id
+                            ->proposal ->recommendation
+                            option-effect proposal)
+
+(use ledger/model/pull-requests review)
+(use ledger/core/design-stops stop-reason)
+
+(export stop-proposal)
+
+(type stop-proposal
+  (fn ((ref item-id)
+       (ref stop-reason)
+       (ref review))
+    proposal))
+
+(defn stop-proposal (item reason latest)
+  (->proposal :title (str "Choose how "
+                          (:value item)
+                          " finishes "
+                          (reason-title reason))
+              :context (stop-context item reason latest)
+              :options (vec (stop-option
+                              "merge"
+                              "Merge without another design review"
+                              (str "rmap waives the design review on head "
+                                   (:sha (:head latest))
+                                   ", so the build merges there once its behavior review approves and every acceptance criterion is met. The manager turns the findings left into follow-up items.")
+                              option-effect/merge-without-design-review)
+                            (stop-option "another-round"
+                                         "Run one more design round"
+                                         (str "rmap lists one more design review. If it asks for changes, rmap raises a new stop.")
+                                         option-effect/another-design-round)
+                            (stop-option "drop"
+                                         (str "Drop " (:value item))
+                                         (str "rmap drops "
+                                              (:value item)
+                                              " when you accept, with your justification as the reason.")
+                                         option-effect/drop))
+              :recommendation (->recommendation :option 1
+                                                :reason (str "The findings left can ship as follow-up items, and more design rounds have not cleared them."))
+              :recommended-id (some (->option-id :value (str "merge")))))
+
+(type reason-title
+  (fn ((ref stop-reason)) string))
+
+(defn reason-title (reason)
+  (match reason
+    ((round-limit count _)
+     (str "after "
+          (design-reviews-text count)
+          " asked for changes"))
+    ((no-progress _)
+     (str "after its design findings stopped falling"))))
+
+(defn design-reviews-text (count)
+  (if (= count 1)
+    (str "1 design review")
+    (str count " design reviews")))
+
+(type stop-context
+  (fn ((ref item-id)
+       (ref stop-reason)
+       (ref review))
+    string))
+
+(defn stop-context (item reason latest)
+  (str (:value item)
+       " "
+       (reason-sentence reason)
+       " rmap starts no further design review and holds the build until you accept or reject this decision, then applies the effect of the option you accept. The latest design review that asked for changes, by "
+       (:name (:reviewer latest))
+       " at head "
+       (:sha (:head latest))
+       ", holds the findings left."))
+
+(type reason-sentence
+  (fn ((ref stop-reason)) string))
+
+(defn reason-sentence (reason)
+  (match reason
+    ((round-limit count budget)
+     (str "had "
+          (design-reviews-text count)
+          " that asked for changes since its last design approval or accepted stop, which reaches the limit of "
+          budget "."))
+    ((no-progress counts)
+     (str "had design rounds whose blocking findings did not fall: "
+          (join (collect (map (iter counts)
+                           (fn (count) (str count))))
+                ", ")
+          "."))))
+
+(defn stop-option (id title description effect)
+  (->option-draft :id (some (->option-id :value (str id)))
+                  :title (str title)
+                  :description (str description)
+                  :pros (vec)
+                  :cons (vec)
+                  :skips (vec)
+                  :effect (some effect)))

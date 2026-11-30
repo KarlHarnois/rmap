@@ -1,3 +1,7 @@
+(use support/design-terms design-off-terms
+                          design-required-terms
+                          waived-terms)
+
 (use ledger/model ->item-id ->session ->timestamp kind
                   session-kind status)
 
@@ -25,6 +29,10 @@
                   (ref live-reviews)
                   (build-item)))
 
+(defn design-review (reviewer verdict sha)
+  (assoc (review reviewer verdict sha)
+         :kind review-kind/design))
+
 (defn review (reviewer verdict sha)
   (->review :id (->review-id :value 1)
             :item (this-item)
@@ -38,13 +46,18 @@
             :accepted-dismissals (vec)
             :dismissal none))
 
+(defn required-with (sha reviews)
+  (assoc (pull-request-with sha reviews)
+         :design-terms (design-required-terms)))
+
 (defn pull-request-with (sha reviews)
   (->pull-request :item (this-item)
                   :pr-number (->pr-number :value 12)
                   :head (->head :sha (str sha))
                   :opened-at (->timestamp :value (str "2026-01-02T00:00:00Z"))
                   :reviews reviews
-                  :review-sessions (vec)))
+                  :review-sessions (vec)
+                  :design-terms (design-off-terms)))
 
 (defn verdict-on (result sha)
   (->criterion-verdict :id (->criterion-verdict-id :value 1)
@@ -71,13 +84,13 @@
 
 (deftest a-build-without-a-pull-request-starts-a-review
   (assert (= (step-of none (vec) (vec))
-             review-step/start-review)))
+             (review-step/start-review none))))
 
 (deftest a-pull-request-without-reviews-starts-a-review
   (assert (= (step-of (some (pull-request-with first-sha (vec)))
                       (vec)
                       (vec))
-             review-step/start-review)))
+             (review-step/start-review none))))
 
 (deftest changes-on-the-current-head-sends-the-build-to-fixes
   (assert (= (step-of (some (pull-request-with
@@ -93,7 +106,7 @@
                               (vec (review "r1" verdict/changes second-sha))))
                       (vec)
                       (vec))
-             review-step/start-review)))
+             (review-step/start-review none))))
 
 (deftest an-approval-without-verdicts-verifies-the-criteria
   (assert (= (step-of (some (pull-request-with
@@ -147,7 +160,7 @@
     (assert (= (step-of (some (pull-request-with first-sha (vec)))
                         (vec)
                         (vec other))
-               review-step/start-review))))
+               (review-step/start-review none)))))
 
 (deftest a-dismissed-change-request-starts-a-review-of-the-same-head
   (assert
@@ -161,4 +174,58 @@
                                                 :reason (str "wrong")))))))
          (vec)
          (vec))
-       review-step/start-review)))
+       (review-step/start-review none))))
+
+(deftest a-required-design-review-starts-with-the-behavior-review
+  (assert (= (step-of (some (required-with first-sha (vec)))
+                      (vec)
+                      (vec))
+             (review-step/start-review (some review-kind/behavior)))))
+
+(deftest a-required-design-review-waits-for-the-criteria
+  (assert (= (step-of (some (required-with
+                              first-sha
+                              (vec (review "b1" verdict/approve first-sha))))
+                      (vec)
+                      (vec))
+             review-step/verify)))
+
+(deftest a-required-design-review-comes-after-behavior-and-criteria
+  (assert (= (step-of (some (required-with
+                              first-sha
+                              (vec (review "b1" verdict/approve first-sha))))
+                      (vec (verdict-on criterion-result/met first-sha))
+                      (vec))
+             (review-step/start-review (some review-kind/design)))))
+
+(deftest a-design-changes-verdict-sends-fixes
+  (assert (= (step-of (some
+                        (required-with
+                          first-sha
+                          (vec (review "b1" verdict/approve first-sha)
+                               (design-review "d1" verdict/changes first-sha))))
+                      (vec (verdict-on criterion-result/met first-sha))
+                      (vec))
+             review-step/send-fixes)))
+
+(deftest both-approvals-and-met-criteria-merge
+  (assert (= (step-of (some
+                        (required-with
+                          first-sha
+                          (vec (review "b1" verdict/approve first-sha)
+                               (design-review "d1" verdict/approve first-sha))))
+                      (vec (verdict-on criterion-result/met first-sha))
+                      (vec))
+             review-step/merge)))
+
+(deftest a-waived-design-review-merges-after-behavior-and-criteria
+  (assert (= (step-of
+               (some (assoc (pull-request-with
+                              first-sha
+                              (vec
+                                (review "b1" verdict/approve first-sha)
+                                (design-review "d1" verdict/changes first-sha)))
+                            :design-terms (waived-terms "rm-d001" first-sha)))
+               (vec (verdict-on criterion-result/met first-sha))
+               (vec))
+             review-step/merge)))

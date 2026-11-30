@@ -1,0 +1,98 @@
+(use ledger/model ->item-id kind status)
+(use ledger/model/decisions ->option-id option-effect)
+(use ledger/model/pull-requests ->head)
+(use ledger/refusal option-refusal refusal)
+
+(use ledger/core/option-effects check-effects
+                                check-unfrozen-options)
+
+(use support/decisions option-titled sample-decision
+                       sample-proposal)
+
+(use support/items work-item)
+(use ledger/model ->timestamp decision-status)
+
+(defn with-effect (effect)
+  (assoc (sample-proposal)
+         :options (vec (assoc (option-titled "Postgres") :effect (some effect))
+                       (option-titled "Redis"))))
+
+(defn head ()
+  (some (->head :sha (str "1111111111111111111111111111111111111111"))))
+
+(defn asked ()
+  (assoc (sample-decision decision-status/proposed)
+         :first-asked-at (some (->timestamp :value (str
+                                                     "2026-01-02T00:00:00Z")))))
+
+(defn same-ids ()
+  (assoc (sample-proposal)
+         :options (vec (assoc (option-titled "Redis, reworded")
+                              :id (some (->option-id :value (str "o2"))))
+                       (assoc (option-titled "Postgres")
+                              :id (some (->option-id :value (str "o1")))))))
+
+(deftest no-effect-needs-no-item
+  (assert (ok? (check-effects (ref (sample-proposal))
+                              (ref none)
+                              (ref none)))))
+
+(deftest an-effect-needs-an-item
+  (assert (= (unwrap-err (check-effects (ref (with-effect option-effect/drop))
+                                        (ref none)
+                                        (ref none)))
+             (refusal/option option-refusal/effect-without-item))))
+
+(deftest drop-fits-any-item
+  (assert (ok? (check-effects
+                 (ref (with-effect option-effect/drop))
+                 (ref (some (work-item "rm-0001" kind/research status/open)))
+                 (ref none)))))
+
+(deftest a-design-effect-needs-a-build
+  (assert (= (unwrap-err (check-effects (ref (with-effect option-effect/another-design-round))
+                                        (ref (some (work-item "rm-0001"
+                                                              kind/research
+                                                              status/open)))
+                                        (ref none)))
+             (refusal/option (option-refusal/design-effect-not-build
+                               (->item-id :value (str "rm-0001")))))))
+
+(deftest a-merge-effect-needs-a-head
+  (assert (= (unwrap-err
+               (check-effects
+                 (ref (with-effect option-effect/merge-without-design-review))
+                 (ref (some (work-item "rm-0001" kind/build status/in-review)))
+                 (ref none)))
+             (refusal/option (option-refusal/merge-effect-without-head
+                               (->item-id :value (str "rm-0001")))))))
+
+(deftest a-merge-effect-on-a-build-with-a-head-passes
+  (assert (ok? (check-effects
+                 (ref (with-effect option-effect/merge-without-design-review))
+                 (ref (some (work-item "rm-0001" kind/build status/in-review)))
+                 (ref (head))))))
+
+(deftest an-unasked-decision-takes-any-options
+  (assert (ok? (check-unfrozen-options
+                 (ref (sample-decision decision-status/proposed))
+                 (ref (with-effect option-effect/drop))))))
+
+(deftest an-asked-decision-takes-a-reorder-and-a-reword
+  (assert (ok? (check-unfrozen-options (ref (asked))
+                                       (ref (same-ids))))))
+
+(deftest an-asked-decision-refuses-a-changed-effect
+  (let (changed (assoc (same-ids)
+                       :options (vec (assoc (option-titled "Redis")
+                                            :id (some (->option-id :value (str "o2")))
+                                            :effect (some option-effect/drop))
+                                     (assoc (option-titled "Postgres")
+                                            :id (some (->option-id :value (str "o1")))))))
+    (assert (= (unwrap-err (check-unfrozen-options (ref (asked))
+                                                   (ref changed)))
+               (refusal/option (option-refusal/options-frozen (clone (:id (asked)))))))))
+
+(deftest an-asked-decision-refuses-a-new-id
+  (assert (err? (check-unfrozen-options (ref (asked))
+                                        (ref (sample-proposal))))))

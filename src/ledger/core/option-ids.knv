@@ -1,0 +1,136 @@
+(module
+  "Checks the ids a proposal gives its options, numbers the options in their order and gives each option without an id a fresh one.")
+
+(use ledger/model/decisions ->decision-option
+                            decision-option option-draft
+                            option-id proposal)
+
+(use ledger/core/new-items distinct)
+(use ledger/refusal option-refusal refusal)
+
+(export check-option-ids missing-id-count numbered-options
+        with-recommended-number)
+
+(def id-letters "abcdefghijklmnopqrstuvwxyz")
+
+(def id-characters "abcdefghijklmnopqrstuvwxyz0123456789-")
+
+(type check-option-ids
+  (fn ((ref proposal))
+    (result unit refusal)))
+
+(defn check-option-ids (proposal)
+  (let (ids (given-ids (ref (:options proposal))))
+    (match (find (iter ids)
+             (fn (id) (not (valid-id? id))))
+      ((some bad)
+       (err (option-refusal-of (option-refusal/invalid-option-id (clone bad)))))
+      (none (check-unique-ids ids)))))
+
+(type with-recommended-number
+  (fn (proposal) (result proposal refusal)))
+
+(defn with-recommended-number (proposal)
+  (match (clone (:recommended-id proposal))
+    ((some id) (recommending proposal id))
+    (none (ok proposal))))
+
+(type missing-id-count
+  (fn ((ref (vec option-draft))) int))
+
+(defn missing-id-count (drafts)
+  (len (collect (filter (iter drafts)
+                  (fn (draft) (none? (:id draft)))))))
+
+(type numbered-options
+  (fn ((ref (vec option-draft))
+       (ref (vec option-id)))
+    (vec decision-option)))
+
+(defn numbered-options (drafts fresh)
+  (let (options (vec)
+        unnamed 0)
+    (for-each (range 0 (len drafts))
+      (fn (index)
+        (let (draft (at drafts index))
+          (match (clone (:id draft))
+            ((some id) (push! options (numbered draft (inc index) id)))
+            (none (do
+                    (push! options
+                           (numbered draft
+                                     (inc index)
+                                     (clone (at fresh unnamed))))
+                    (set! unnamed (inc unnamed))))))))
+    options))
+
+(type recommending
+  (fn (proposal option-id) (result proposal refusal)))
+
+(defn recommending (proposal id)
+  (match (find (range 0 (len (:options proposal)))
+           (fn (index)
+             (= (:id (at (:options proposal) index))
+                (some (clone id)))))
+    ((some index)
+     (ok (assoc proposal
+                :recommendation (assoc (clone (:recommendation proposal))
+                                       :option (inc index)))))
+    (none (err (refusal/decision-incomplete (str "the recommendation names the option id "
+                                                 (:value id)
+                                                 ", which no option has"))))))
+
+(type given-ids
+  (fn ((ref (vec option-draft)))
+    (vec string)))
+
+(defn given-ids (drafts)
+  (collect (map (filter (iter drafts)
+                  (fn (draft) (some? (:id draft))))
+                (fn (draft)
+                  (unwrap-or (map-some (clone (:id draft))
+                               (fn (id) (clone (:value id))))
+                             (str ""))))))
+
+(defn check-unique-ids (ids)
+  (if (= (len (distinct (ref ids))) (len ids))
+    (ok (do))
+    (err (option-refusal-of (option-refusal/duplicate-option-id (first-repeated
+                                                                  ids))))))
+
+(defn first-repeated (ids)
+  (unwrap-or (map-some (find (range 0 (len ids))
+                         (fn (index) (repeated-before? ids index)))
+                       (fn (index) (clone (at ids index))))
+             (str "")))
+
+(defn repeated-before? (ids index)
+  (any? (range 0 index)
+    (fn (earlier)
+      (= (at ids earlier) (at ids index)))))
+
+(defn valid-id? (id)
+  (match (first (collect (chars (as-str id))))
+    ((some leading)
+     (and (allowed? id-letters leading)
+          (every? (chars (as-str id))
+            (fn (character) (allowed? id-characters character)))))
+    (none false)))
+
+(defn allowed? (allowed character)
+  (any? (chars allowed)
+    (fn (candidate) (= candidate character))))
+
+(defn option-refusal-of (refused) (refusal/option refused))
+
+(type numbered
+  (fn ((ref option-draft) int option-id) decision-option))
+
+(defn numbered (draft number id)
+  (->decision-option :number number
+                     :id id
+                     :title (clone (:title draft))
+                     :description (clone (:description draft))
+                     :pros (clone (:pros draft))
+                     :cons (clone (:cons draft))
+                     :skips (clone (:skips draft))
+                     :effect (clone (:effect draft))))

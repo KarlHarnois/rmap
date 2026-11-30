@@ -1,0 +1,65 @@
+(module
+  "Holds a build on its stop decision: while a stop it raised is proposed, the build's only next action is the owner's await-decision; once the owner rejected a stop, its only next action is the manager's replan.")
+
+(use ledger/model ->blockage decision-id decision-status
+                  item)
+
+(use ledger/model/roadmap-pauses roadmap-pause)
+(use ledger/model/decisions decision)
+(use ledger/core/actions action next-action planned)
+(use ledger/core/phases finished?)
+(use ledger/core/stop-decisions stop-decision?)
+
+(export held-actions)
+
+(type held-actions
+  (fn ((ref (vec decision))
+       (ref item)
+       (vec next-action))
+    (vec next-action)))
+
+(defn held-actions (decisions item actions)
+  (if (finished? (:status item))
+    actions
+    (stop-actions decisions item actions)))
+
+(type stop-actions
+  (fn ((ref (vec decision))
+       (ref item)
+       (vec next-action))
+    (vec next-action)))
+
+(defn stop-actions (decisions item actions)
+  (let (open (stops-in decisions item decision-status/proposed)
+        rejected (stops-in decisions item decision-status/rejected))
+    (cond
+      ((not (empty? open))
+       (vec (planned action/await-decision none
+                     (some (stop-reasons open)))))
+      ((not (empty? rejected))
+       (vec (planned action/replan none (some (stop-reasons rejected)))))
+      (else actions))))
+
+(type stops-in
+  (fn ((ref (vec decision))
+       (ref item)
+       decision-status)
+    (vec decision-id)))
+
+(defn stops-in (decisions item status)
+  (collect (map (filter (iter decisions)
+                  (fn (decision)
+                    (and (= (:status decision) status)
+                         (= (:item decision)
+                            (some (clone (:id item))))
+                         (stop-decision? decision))))
+                (fn (decision) (clone (:id decision))))))
+
+(defn stop-reasons (ids)
+  (->blockage :pause roadmap-pause/not-paused
+              :blockers (vec)
+              :dropped-blockers (vec)
+              :decisions ids
+              :capacity none
+              :external-blockers (vec)
+              :exclusive none))

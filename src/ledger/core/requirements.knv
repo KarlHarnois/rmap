@@ -1,17 +1,15 @@
 (module
-  "Decides the requirements a move must meet beyond the transition table: a build moves to merging only when the reviews on its pull request's head that the manager did not dismiss approve it and every acceptance criterion has a met verdict on that head, and it moves from merging to merged only when the reviews still approve it and every criterion still has a met verdict on that head.")
+  "Decides the requirements a move must meet beyond the transition table: a build moves to merging only when the reviews on its pull request's head approve it, for each kind its roadmap requires, and every acceptance criterion has a met verdict on that head, and it moves from merging to merged only when that still holds.")
 
-(use ledger/model session status)
-
-(use ledger/model/pull-requests ->approval head pull-request
-                                review verdict)
-
+(use ledger/model status)
+(use ledger/model/pull-requests head pull-request)
 (use ledger/refusal pull-request-refusal refusal)
 (use ledger/core/move target-status)
 (use ledger/core/criterion-merge check-criteria-met)
 (use ledger/core/pull-requests present-pull-request)
+(use ledger/core/approvals approval-of approved?)
 
-(export approval-of approved? check-requirements)
+(export check-requirements)
 
 (def requirements
   (vec (->requirement :to status/merging :rule rule/merge-ready)
@@ -31,18 +29,6 @@
       ((some requirement)
        (check-rule (:rule requirement) item pull-request verdicts))
       (none (ok (do))))))
-
-(defn approval-of (pull-request)
-  (let (latest (latest-on-head pull-request))
-    (->approval :pr-number (clone (:pr-number pull-request))
-                :head (clone (:head pull-request))
-                :approved-by (reviewers-with (ref latest) verdict/approve)
-                :changes-requested (reviewers-with (ref latest) verdict/changes)
-                :stale-heads (stale-heads pull-request))))
-
-(defn approved? (approval)
-  (and (empty? (:changes-requested approval))
-       (not (empty? (:approved-by approval)))))
 
 (defn check-rule (rule item pull-request verdicts)
   (match rule
@@ -75,65 +61,3 @@
       (ok (do))
       (err (refusal/pull-request (pull-request-refusal/not-approved
                                    approval))))))
-
-(defn latest-on-head (pull-request)
-  (let (newest-first (reviews-on (ref (:reviews pull-request))
-                                 (ref (:head pull-request)))
-        latest (vec))
-    (reverse! newest-first)
-    (for-each newest-first
-      (fn (review)
-        (when (not (reviewed-by? (ref latest)
-                                 (ref (:reviewer review))))
-          (push! latest (clone review)))))
-    latest))
-
-(type reviews-on
-  (fn ((ref (vec review)) (ref head))
-    (vec review)))
-
-(defn reviews-on (reviews head)
-  (collect (map (filter (iter reviews)
-                  (fn (review)
-                    (= (ref (:head review)) head)))
-                clone)))
-
-(type reviewed-by?
-  (fn ((ref (vec review)) (ref session))
-    bool))
-
-(defn reviewed-by? (reviews reviewer)
-  (any? (iter reviews)
-    (fn (review)
-      (= (ref (:reviewer review)) reviewer))))
-
-(type reviewers-with
-  (fn ((ref (vec review)) verdict)
-    (vec session)))
-
-(defn reviewers-with (latest wanted)
-  (collect (map (filter (iter latest)
-                  (fn (review)
-                    (and (= (:verdict review) wanted)
-                         (none? (:dismissal review)))))
-                (fn (review) (clone (:reviewer review))))))
-
-(defn stale-heads (pull-request)
-  (let (heads (vec))
-    (for-each (:reviews pull-request)
-      (fn (review)
-        (when (stale? (ref heads)
-                      pull-request
-                      (ref (:head review)))
-          (push! heads (clone (:head review))))))
-    heads))
-
-(type stale?
-  (fn ((ref (vec head))
-       (ref pull-request)
-       (ref head))
-    bool))
-
-(defn stale? (heads pull-request head)
-  (and (not= head (ref (:head pull-request)))
-       (not (contains? heads (clone head)))))

@@ -1,0 +1,219 @@
+(use ledger/model ->item-id ->session ->timestamp)
+(use ledger/model/sessions ->session-id)
+(use ledger/model/items review-kind)
+
+(use ledger/model/pull-requests ->head ->pr-number
+                                ->pull-request ->review
+                                ->review-id verdict)
+
+(use ledger/model/dismissals ->dismissal)
+
+(use ledger/core/approvals approval-of approved?
+                           kind-approved? missing-kinds)
+
+(use support/design-terms design-off-terms
+                          design-required-terms
+                          waived-terms)
+
+(def first-sha "1111111111111111111111111111111111111111")
+
+(def second-sha "2222222222222222222222222222222222222222")
+
+(defn review-by (id reviewer verdict sha)
+  (review-of-kind id reviewer review-kind/behavior verdict
+                  sha))
+
+(defn design-by (id reviewer verdict sha)
+  (review-of-kind id reviewer review-kind/design verdict sha))
+
+(defn review-of-kind (id reviewer kind verdict sha)
+  (->review :id (->review-id :value id)
+            :item (->item-id :value (str "rm-0001"))
+            :session-id (->session-id :value id)
+            :reviewer (->session :name (str reviewer))
+            :kind kind
+            :head (->head :sha (str sha))
+            :verdict verdict
+            :created-at (->timestamp :value (str "2026-01-0" id "T00:00:00Z"))
+            :findings (vec)
+            :accepted-dismissals (vec)
+            :dismissal none))
+
+(defn dismissed (review)
+  (assoc review
+         :dismissal (some (->dismissal :by (->session :name (str "m1"))
+                                       :at (->timestamp :value (str "2026-01-04T00:00:00Z"))
+                                       :reason (str "the finding is wrong")))))
+
+(defn approval-at (sha reviews)
+  (approval-under (design-off-terms) sha reviews))
+
+(defn required-at (sha reviews)
+  (approval-under (design-required-terms) sha reviews))
+
+(defn approval-under (terms sha reviews)
+  (approval-of (ref (->pull-request :item (->item-id :value (str "rm-0001"))
+                                    :pr-number (->pr-number :value 12)
+                                    :head (->head :sha (str sha))
+                                    :opened-at (->timestamp :value (str "2026-01-01T00:00:00Z"))
+                                    :reviews reviews
+                                    :review-sessions (vec)
+                                    :design-terms terms))))
+
+(defn names (values)
+  (collect (map (iter values)
+             (fn (name) (->session :name (str name))))))
+
+(deftest one-approval-on-the-head-approves-it
+  (assert (approved? (ref (approval-at
+                            first-sha
+                            (vec
+                              (review-by 1 "r1" verdict/approve first-sha)))))))
+
+(deftest no-review-leaves-it-unapproved
+  (assert (not (approved? (ref (approval-at first-sha (vec)))))))
+
+(deftest a-change-request-blocks-an-approval-by-another-reviewer
+  (let (approval (approval-at first-sha
+                              (vec
+                                (review-by 1 "r1" verdict/approve first-sha)
+                                (review-by 2 "r2" verdict/changes first-sha))))
+    (assert (not (approved? (ref approval))))
+    (assert (= (:changes-requested approval)
+               (names (vec "r2"))))
+    (assert (= (:approved-by approval)
+               (names (vec "r1"))))))
+
+(deftest a-reviewer-who-approves-the-same-head-after-changes-lifts-the-block
+  (assert (approved? (ref (approval-at
+                            first-sha
+                            (vec
+                              (review-by 1 "r1" verdict/changes first-sha)
+                              (review-by 2 "r1" verdict/approve first-sha)))))))
+
+(deftest a-reviewer-who-asks-for-changes-after-approving-blocks-again
+  (assert (not (approved?
+                 (ref (approval-at
+                        first-sha
+                        (vec (review-by 1 "r1" verdict/approve first-sha)
+                             (review-by 2 "r1" verdict/changes first-sha))))))))
+
+(deftest a-change-request-on-an-old-head-stops-counting
+  (assert (approved?
+            (ref (approval-at
+                   second-sha
+                   (vec (review-by 1 "r1" verdict/changes first-sha)
+                        (review-by 2 "r2" verdict/approve second-sha)))))))
+
+(deftest an-approval-on-an-old-head-stops-counting
+  (let (approval (approval-at second-sha
+                              (vec
+                                (review-by 1 "r1" verdict/approve first-sha))))
+    (assert (not (approved? (ref approval))))
+    (assert (= (:stale-heads approval)
+               (vec (->head :sha (str first-sha)))))))
+
+(deftest a-dismissed-change-request-stops-counting
+  (let (approval (approval-at
+                   first-sha
+                   (vec (review-by 1 "r1" verdict/approve first-sha)
+                        (dismissed
+                          (review-by 2 "r2" verdict/changes first-sha)))))
+    (assert (approved? (ref approval)))
+    (assert (= (:changes-requested approval) (vec)))))
+
+(deftest a-dismissal-alone-never-approves
+  (let (approval (approval-at
+                   first-sha
+                   (vec (dismissed
+                          (review-by 1 "r1" verdict/changes first-sha)))))
+    (assert (not (approved? (ref approval))))
+    (assert (= (:approved-by approval) (vec)))
+    (assert (= (:changes-requested approval) (vec)))))
+
+(deftest a-dismissed-approval-stops-counting
+  (assert (not (approved? (ref (approval-at first-sha
+                                            (vec (dismissed (review-by
+                                                              1
+                                                              "r1"
+                                                              verdict/approve
+                                                              first-sha)))))))))
+
+(deftest a-behavior-approval-without-a-design-approval-is-not-approved-when-required
+  (let (approval (required-at first-sha
+                              (vec
+                                (review-by 1 "b1" verdict/approve first-sha))))
+    (assert (not (approved? (ref approval))))
+    (assert (= (missing-kinds (ref approval))
+               (vec review-kind/design)))))
+
+(deftest a-design-approval-without-a-behavior-approval-is-not-approved-when-required
+  (let (approval (required-at first-sha
+                              (vec
+                                (design-by 1 "d1" verdict/approve first-sha))))
+    (assert (not (approved? (ref approval))))
+    (assert (= (missing-kinds (ref approval))
+               (vec review-kind/behavior)))))
+
+(deftest no-review-misses-both-kinds-when-required
+  (assert (= (missing-kinds (ref (required-at first-sha (vec))))
+             (vec review-kind/behavior review-kind/design))))
+
+(deftest both-kinds-approving-the-head-approve-it-when-required
+  (let (approval (required-at first-sha
+                              (vec
+                                (review-by 1 "b1" verdict/approve first-sha)
+                                (design-by 2 "d1" verdict/approve first-sha))))
+    (assert (approved? (ref approval)))
+    (assert (= (missing-kinds (ref approval)) (vec)))))
+
+(deftest a-design-changes-verdict-blocks-another-design-approval-when-required
+  (let (approval (required-at first-sha
+                              (vec
+                                (review-by 1 "b1" verdict/approve first-sha)
+                                (design-by 2 "d1" verdict/approve first-sha)
+                                (design-by 3 "d2" verdict/changes first-sha))))
+    (assert (not (approved? (ref approval))))
+    (assert (= (:changes-requested (:design approval))
+               (names (vec "d2"))))))
+
+(deftest approvals-of-both-kinds-on-an-old-head-stop-counting
+  (assert (= (missing-kinds
+               (ref (required-at
+                      second-sha
+                      (vec (review-by 1 "b1" verdict/approve first-sha)
+                           (design-by 2 "d1" verdict/approve first-sha)))))
+             (vec review-kind/behavior review-kind/design))))
+
+(deftest a-waiver-on-the-head-stands-in-for-the-design-approval
+  (let (approval (approval-under
+                   (waived-terms "rm-d001" first-sha)
+                   first-sha
+                   (vec (review-by 1 "b1" verdict/approve first-sha)
+                        (design-by 2 "d1" verdict/changes first-sha))))
+    (assert (approved? (ref approval)))
+    (assert (kind-approved? (ref (:design approval))))))
+
+(deftest a-waiver-on-an-old-head-stops-counting
+  (assert (not (approved? (ref (approval-under
+                                 (waived-terms "rm-d001" first-sha)
+                                 second-sha
+                                 (vec (review-by 1 "b1"
+                                                 verdict/approve
+                                                 second-sha))))))))
+
+(deftest design-verdicts-before-a-granted-round-stop-counting
+  (let (approval (approval-under
+                   (assoc (design-required-terms)
+                          :round-granted-at (some (->timestamp :value (str "2026-01-03T00:00:00Z"))))
+                   first-sha
+                   (vec (review-by 1 "b1" verdict/approve first-sha)
+                        (design-by 2 "d1" verdict/changes first-sha))))
+    (assert (= (:changes-requested (:design approval))
+               (vec)))
+    (assert (= (missing-kinds (ref approval))
+               (vec review-kind/design)))))
+
+(deftest no-kind-is-missing-when-the-design-review-is-off
+  (assert (= (missing-kinds (ref (approval-at first-sha (vec))))
+             (vec))))
