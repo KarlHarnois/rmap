@@ -1,0 +1,131 @@
+(use json/value copy-of field json->int json->items
+                json->text)
+
+(use support/rmap database-with-roadmap error-code
+                  reported-done research-id run-rmap)
+
+(defn set-manager (database manager)
+  (run-rmap database
+            (vec "roadmap" "set" "road" "--manager" manager)))
+
+(defn listed-manager (database)
+  (manager-of (ref (first-roadmap (run-rmap database (vec "list"))
+                                  "roadmaps"))))
+
+(defn exported-manager (database)
+  (manager-of (ref (first-roadmap (run-rmap database (vec "export"))
+                                  "roadmaps"))))
+
+(defn first-roadmap (reply key)
+  (copy-of (unwrap (first (unwrap (json->items (unwrap (field (:json reply)
+                                                              key))))))))
+
+(defn manager-of (roadmap)
+  (unwrap (json->text (unwrap (field roadmap "manager")))))
+
+(defn events-of-type (database type)
+  (collect (map (filter (iter (unwrap (json->items (unwrap (field (:json (run-rmap
+                                                                           database
+                                                                           (vec "log")))
+                                                                  "events")))))
+                        (fn (event)
+                          (= (json->text (unwrap (field event "type")))
+                             (some (str type)))))
+                copy-of)))
+
+(defn manager-side (event which)
+  (-> (field event "payload")
+      unwrap
+      (field "changes")
+      unwrap
+      (field "manager_session")
+      unwrap
+      (field which)
+      unwrap json->text unwrap))
+
+(defn next-count (database manager)
+  (len (unwrap (json->items (unwrap (field (:json (run-rmap database
+                                                            (vec "next"
+                                                                 "--manager"
+                                                                 manager)))
+                                           "next"))))))
+
+(defn reported-research (database)
+  (let (id (research-id (clone database)))
+    (assert (= (:exit-code (run-rmap
+                             (clone database)
+                             (vec "item" "claim" (as-str id) "--session" "s1")))
+               0))
+    (reported-done (ref database) (ref id))))
+
+(defn roadmap-set-help (database)
+  (-> (:json (run-rmap database (vec "roadmap" "set" "--help")))
+      (field "commands")
+      unwrap json->items unwrap first unwrap copy-of))
+
+(defn flag-names (command)
+  (-> (unwrap (json->items (unwrap (field command "flags"))))
+      iter
+      (map (fn (spec)
+             (unwrap (json->text (unwrap (field spec "name"))))))
+      collect))
+
+(deftest a-new-manager-shows-in-list-export-and-one-event
+  (let (database (database-with-roadmap "manager-set")
+        reply (set-manager (clone database) "m2")
+        events (events-of-type (clone database) "roadmap-manager-changed"))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (listed-manager (clone database))
+               (str "m2")))
+    (assert (= (exported-manager (clone database))
+               (str "m2")))
+    (assert (= (len events) 1))
+    (assert (= (manager-side (unwrap (first events)) "old")
+               (str "m1")))
+    (assert (= (manager-side (unwrap (first events)) "new")
+               (str "m2")))))
+
+(deftest next-follows-the-new-manager
+  (let (database (database-with-roadmap "manager-next"))
+    (reported-research (clone database))
+    (assert (= (next-count (clone database) "m1") 1))
+    (assert (= (:exit-code (set-manager (clone database) "m2"))
+               0))
+    (assert (= (next-count (clone database) "m2") 1))
+    (assert (= (next-count (clone database) "m1") 0))))
+
+(deftest a-manager-and-a-cap-change-in-one-command
+  (let (database (database-with-roadmap "manager-and-cap")
+        reply (run-rmap (clone database)
+                        (vec "roadmap" "set" "road"
+                             "--manager" "m2" "--max-active"
+                             "2"))
+        listed (first-roadmap (run-rmap (clone database) (vec "list"))
+                              "roadmaps"))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (manager-of (ref listed)) (str "m2")))
+    (assert (= (json->int (unwrap (field (ref listed) "max_active")))
+               (some 2)))))
+
+(deftest the-current-manager-is-refused
+  (let (database (database-with-roadmap "manager-same")
+        reply (set-manager (clone database) "m1"))
+    (assert (= (error-code (ref reply))
+               (str "manager-unchanged")))
+    (assert (empty? (events-of-type (clone database)
+                                    "roadmap-manager-changed")))))
+
+(deftest an-empty-manager-is-refused
+  (let (database (database-with-roadmap "manager-empty")
+        reply (set-manager (clone database) ""))
+    (assert (= (error-code (ref reply))
+               (str "blank-manager")))
+    (assert (= (listed-manager (clone database))
+               (str "m1")))))
+
+(deftest the-help-describes-manager
+  (let (command (roadmap-set-help (database-with-roadmap "manager-help"))
+        summary (unwrap (json->text (unwrap (field (ref command) "summary")))))
+    (assert (contains? (flag-names (ref command))
+                       (str "manager")))
+    (assert (contains? (as-str summary) "--manager"))))

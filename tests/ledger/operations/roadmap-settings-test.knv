@@ -1,8 +1,9 @@
-(use json/value field json json->int)
+(use json/value field json json->int json->text)
 
-(use ledger/api claim-item close-item failure item-id
-                list-roadmaps readiness ready-items refusal
-                set-max-active)
+(use ledger/api ->roadmap-change ->session cap-change
+                change-roadmap claim-item close-item failure
+                item-id list-roadmaps readiness ready-items
+                refusal)
 
 (use ledger/model/capacity capacity)
 (use ledger/model/events event event-type)
@@ -10,6 +11,19 @@
 (use support/ledger all-events claim-by claimed
                     refusal-code-of reported research
                     roadmap-name scratch-ledger)
+
+(defn set-max-active (settings name cap)
+  (change-roadmap settings name
+                  (->roadmap-change :max-active (cap-change/set-to cap)
+                                    :manager none)))
+
+(defn set-manager (settings name manager)
+  (change-roadmap settings name
+                  (->roadmap-change :max-active cap-change/keep
+                                    :manager (some (->session :name (str manager))))))
+
+(defn stored-manager (settings)
+  (clone (:name (:manager (roadmap-in settings)))))
 
 (defn stored-cap (settings)
   (:max-active (roadmap-in settings)))
@@ -27,13 +41,29 @@
                   (pair (json->int (change-value event "old"))
                         (json->int (change-value event "new")))))))
 
+(defn manager-events (settings)
+  (collect
+    (map (filter (iter (unwrap-ok (all-events settings)))
+           (fn (event)
+             (= (:type event) event-type/roadmap-manager-changed)))
+         (fn (event)
+           (pair (json->text (column-value event "manager_session" "old"))
+                 (json->text (column-value event "manager_session" "new")))))))
+
 (type change-value
   (fn ((ref event) (ref str)) json))
 
 (defn change-value (event which)
+  (column-value event "max_active" which))
+
+(type column-value
+  (fn ((ref event) (ref str) (ref str))
+    json))
+
+(defn column-value (event column which)
   (-> (field (:payload event) "changes")
       unwrap
-      (field "max_active")
+      (field column)
       unwrap
       (field which)
       unwrap))
@@ -153,3 +183,56 @@
       (assert (= (len (unwrap-ok (all-events settings)))
                  events-before))
       (assert (= (stored-cap (ref settings)) none)))))
+
+(deftest changing-the-manager-stores-it-and-records-old-and-new
+  (let (settings (scratch-ledger "manager-change"))
+    (unwrap-ok (set-manager (ref settings)
+                            (str roadmap-name)
+                            "new-manager"))
+    (assert (= (stored-manager (ref settings))
+               (str "new-manager")))
+    (assert (= (manager-events (ref settings))
+               (vec (pair (some (str "manager"))
+                          (some (str "new-manager"))))))))
+
+(deftest a-manager-and-a-cap-change-together
+  (let (settings (scratch-ledger "manager-and-cap"))
+    (unwrap-ok (change-roadmap (ref settings)
+                               (str roadmap-name)
+                               (->roadmap-change
+                                 :max-active (cap-change/set-to (some 3))
+                                 :manager (some (->session :name (str "new-manager"))))))
+    (assert (= (stored-manager (ref settings))
+               (str "new-manager")))
+    (assert (= (stored-cap (ref settings)) (some 3)))
+    (assert (= (len (manager-events (ref settings)))
+               1))
+    (assert (= (len (cap-events (ref settings))) 1))))
+
+(deftest the-current-manager-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "manager-same")
+        events-before (len (unwrap-ok (all-events (ref settings)))))
+    (assert (= (refusal-code-of
+                 (set-manager (ref settings) (str roadmap-name) "manager"))
+               (some (str "manager-unchanged"))))
+    (assert (= (len (unwrap-ok (all-events (ref settings))))
+               events-before))))
+
+(deftest a-refused-manager-leaves-the-cap-unchanged
+  (let (settings (scratch-ledger "manager-same-cap"))
+    (assert (= (refusal-code-of (change-roadmap
+                                  (ref settings)
+                                  (str roadmap-name)
+                                  (->roadmap-change
+                                    :max-active (cap-change/set-to (some 3))
+                                    :manager (some (->session :name (str "manager"))))))
+               (some (str "manager-unchanged"))))
+    (assert (= (stored-cap (ref settings)) none))))
+
+(deftest a-blank-manager-is-refused
+  (let (settings (scratch-ledger "manager-blank"))
+    (assert (= (refusal-code-of
+                 (set-manager (ref settings) (str roadmap-name) " "))
+               (some (str "blank-manager"))))
+    (assert (= (stored-manager (ref settings))
+               (str "manager")))))
