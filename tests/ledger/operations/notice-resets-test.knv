@@ -1,0 +1,74 @@
+(use ledger/model kind)
+(use ledger/decision-api ask-decision show-decision)
+(use ledger/operations/item-notices notify-item)
+(use ledger/operations/decision-notices notify-proposed-decision)
+(use ledger/state show-item)
+
+(use support/ledger added-id claimed item-draft scratch-ledger
+                    session-named)
+
+(use support/decisions proposed-id)
+
+(defn build (settings)
+  (added-id settings (item-draft kind/build)))
+
+(defn notify-item-stall (settings id)
+  (unwrap-ok (notify-item settings
+                          (clone id)
+                          (session-named "manager")
+                          (str "stall"))))
+
+(defn notify-decision-ask (settings id)
+  (unwrap-ok (notify-proposed-decision settings
+                                       id
+                                       (session-named "manager")
+                                       (str "ask"))))
+
+(defn item-notice-counts (settings id)
+  (collect (map (iter (:notices (unwrap-ok (show-item settings (clone id)))))
+                (fn (notice) (:count notice)))))
+
+(defn decision-notice-counts (settings id)
+  (collect (map (iter (:notices (unwrap-ok (show-decision settings (clone id)))))
+                (fn (notice) (:count notice)))))
+
+(deftest a-write-that-changes-an-items-line-clears-its-notices
+  (let (settings (scratch-ledger "reset-item-moved")
+        id (build (ref settings)))
+    (notify-item-stall (ref settings) (ref id))
+    (claimed (ref settings) (ref id))
+    (assert (empty? (item-notice-counts (ref settings) (ref id))))))
+
+(deftest a-notice-after-a-line-change-counts-one-again
+  (let (settings (scratch-ledger "reset-item-recount")
+        id (build (ref settings)))
+    (notify-item-stall (ref settings) (ref id))
+    (notify-item-stall (ref settings) (ref id))
+    (claimed (ref settings) (ref id))
+    (notify-item-stall (ref settings) (ref id))
+    (assert (= (item-notice-counts (ref settings) (ref id))
+               (vec 1)))))
+
+(deftest a-write-that-keeps-an-items-line-keeps-its-notices
+  (let (settings (scratch-ledger "reset-item-kept")
+        id (build (ref settings)))
+    (notify-item-stall (ref settings) (ref id))
+    (build (ref settings))
+    (notify-item-stall (ref settings) (ref id))
+    (assert (= (item-notice-counts (ref settings) (ref id))
+               (vec 2)))))
+
+(deftest asking-a-decision-clears-its-ask-notices
+  (let (settings (scratch-ledger "reset-decision-asked")
+        id (proposed-id (ref settings)))
+    (notify-decision-ask (ref settings) (ref id))
+    (unwrap-ok (ask-decision (ref settings) (clone id)))
+    (assert (empty? (decision-notice-counts (ref settings) (ref id))))))
+
+(deftest a-write-that-keeps-a-decisions-line-keeps-its-notices
+  (let (settings (scratch-ledger "reset-decision-kept")
+        id (proposed-id (ref settings)))
+    (notify-decision-ask (ref settings) (ref id))
+    (build (ref settings))
+    (assert (= (decision-notice-counts (ref settings) (ref id))
+               (vec 1)))))

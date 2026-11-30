@@ -1,0 +1,107 @@
+(use json/value copy-of field json json->int json->items
+                json->text)
+
+(use support/rmap database-with-roadmap error-code run-rmap
+                  run-rmap-text run-rmap-with-stdin text-at)
+
+(def proposal
+  "{\"title\": \"Where do sessions live?\", \"context\": \"Sessions must survive a restart.\", \"options\": [{\"title\": \"Postgres\"}, {\"title\": \"Redis\"}], \"recommendation\": {\"option\": 1, \"reason\": \"Postgres already runs.\"}}")
+
+(defn proposed-id (database)
+  (let (reply (run-rmap-with-stdin (clone database)
+                                   (vec "decision" "propose"
+                                        "--roadmap" "road"
+                                        "--file" "-")
+                                   proposal))
+    (assert (= (:exit-code reply) 0))
+    (text-at (ref reply) "decision" "id")))
+
+(defn notify (database id session kind)
+  (run-rmap (clone database)
+            (vec "decision" "notify"
+                 (as-str id)
+                 "--session" session "--notice" kind)))
+
+(defn notified (database id kind)
+  (let (reply (notify database id "m1" kind))
+    (assert (= (:exit-code reply) 0))
+    reply))
+
+(type notices-in
+  (fn ((ref json)) (vec json)))
+
+(defn notices-in (value)
+  (collect (map (iter (unwrap (json->items (ref (unwrap (field value
+                                                               "notices"))))))
+                copy-of)))
+
+(defn shown-notices (database id)
+  (notices-in (ref (unwrap (field (ref (:json (run-rmap (clone database)
+                                                        (vec "decision"
+                                                             "show"
+                                                             (as-str id)))))
+                                  "decision")))))
+
+(defn next-notices (database)
+  (let (entries (unwrap (json->items (ref (unwrap (field (ref (:json (run-rmap
+                                                                       (clone database)
+                                                                       (vec "next"))))
+                                                         "next"))))))
+    (notices-in (ref (copy-of (unwrap (first entries)))))))
+
+(type notice-count
+  (fn ((ref json)) int))
+
+(defn notice-count (notice)
+  (unwrap (json->int (ref (unwrap (field notice "count"))))))
+
+(defn stdout-of (output)
+  (clone (:stdout output)))
+
+(deftest a-notice-of-a-kind-shows-on-the-proposed-decision
+  (let (database (database-with-roadmap "e2e-decision-kind-notice")
+        id (proposed-id (ref database)))
+    (notified (ref database) (ref id) "ask")
+    (notified (ref database) (ref id) "ask")
+    (let (notices (shown-notices (ref database) (ref id)))
+      (assert (= (len notices) 1))
+      (assert (= (notice-count (at notices 0)) 2)))))
+
+(deftest next-lists-the-notices-of-a-proposed-decision
+  (let (database (database-with-roadmap "e2e-decision-kind-next")
+        id (proposed-id (ref database)))
+    (notified (ref database) (ref id) "ask")
+    (assert (= (len (next-notices (ref database))) 1))
+    (assert (contains? (stdout-of (run-rmap-text
+                                    (vec "--db" (as-str database) "next")))
+                       "(notices ask: 1, last 20"))))
+
+(deftest asking-the-decision-clears-its-notices
+  (let (database (database-with-roadmap "e2e-decision-kind-reset")
+        id (proposed-id (ref database)))
+    (notified (ref database) (ref id) "ask")
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "decision" "ask" (as-str id))))
+               0))
+    (assert (empty? (shown-notices (ref database) (ref id))))))
+
+(deftest a-notice-of-a-kind-about-a-settled-decision-is-refused
+  (let (database (database-with-roadmap "e2e-decision-kind-settled")
+        id (proposed-id (ref database)))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "decision" "reject"
+                                          (as-str id)
+                                          "--reason" "Not now.")))
+               0))
+    (let (reply (notify (ref database) (ref id) "m1" "ask"))
+      (assert (= (:exit-code reply) 1))
+      (assert (= (error-code (ref reply))
+                 (str "notice-decision-settled"))))))
+
+(deftest a-notice-of-a-kind-to-another-session-is-refused
+  (let (database (database-with-roadmap "e2e-decision-kind-other")
+        id (proposed-id (ref database))
+        reply (notify (ref database) (ref id) "worker" "ask"))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "notice-not-manager")))))

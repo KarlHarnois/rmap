@@ -1,0 +1,42 @@
+(use json/value copy-of field json->text)
+(use ledger/model ->decision-id ->timestamp decision-status)
+(use ledger/model/item-notices ->notice-kind)
+(use ledger/model/decision-notices ->decision-notice)
+(use ledger/model/events event-type)
+(use ledger/decision-notice-events decision-kind-notified)
+(use support/decisions sample-decision)
+(use support/payloads columns side-int)
+
+(defn notice (count value)
+  (->decision-notice :decision (->decision-id :value (str "rm-d001"))
+                     :kind (->notice-kind :value (str "ask"))
+                     :count count
+                     :notified-at (->timestamp :value (str value))))
+
+(deftest a-first-notice-records-every-column-on-the-decision
+  (let (draft (decision-kind-notified (ref (sample-decision
+                                             decision-status/proposed))
+                                      (ref none)
+                                      (ref (notice 1 "t1")))
+        payload (copy-of (ref (:payload draft))))
+    (assert (= (:type draft) event-type/decision-notified))
+    (assert (= (:decision-id draft)
+               (some (->decision-id :value (str "rm-d001")))))
+    (assert (= (columns payload)
+               (vec (str "count")
+                    (str "decision_id")
+                    (str "kind")
+                    (str "notified_at"))))))
+
+(deftest a-later-notice-names-its-kind-and-the-count-it-changed
+  (let (draft (decision-kind-notified (ref (sample-decision
+                                             decision-status/proposed))
+                                      (ref (some (notice 1 "t1")))
+                                      (ref (notice 2 "t2")))
+        payload (copy-of (ref (:payload draft))))
+    (assert (= (columns (copy-of (ref payload)))
+               (vec (str "count") (str "notified_at"))))
+    (assert (= (side-int (copy-of (ref payload)) "count" "new")
+               (some 2)))
+    (assert (= (json->text (ref (unwrap (field (ref payload) "kind"))))
+               (some (str "ask"))))))

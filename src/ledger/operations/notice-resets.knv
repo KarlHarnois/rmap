@@ -1,0 +1,68 @@
+(module
+  "Clears the notices to the manager about an item or a proposed decision when a write changes the actions or actors of its lines in rmap next, so each count covers only the current wait.")
+
+(use ledger/core/notice-lines lines-of moved-subjects notice-line
+                              notice-subject noticed-subjects
+                              subjects-of)
+
+(use ledger/operations/next-listing every-next-entry)
+(use ledger/sqlite/item-notices all-item-notices clear-item-notices)
+
+(use ledger/sqlite/decision-notices all-decision-notices
+                                    clear-decision-notices)
+
+(use ledger/sqlite/connection connection)
+(use ledger/failure failure)
+
+(export clear-moved-notices noticed-lines)
+
+(type noticed-lines
+  (fn ((ref connection))
+    (result (vec notice-line) failure)))
+
+(defn noticed-lines (connection)
+  (let-try (item-notices (all-item-notices connection)
+            decision-notices (all-decision-notices connection))
+    (current-lines connection
+                   (noticed-subjects (ref item-notices)
+                                     (ref decision-notices)))))
+
+(type clear-moved-notices
+  (fn ((ref connection) (ref (vec notice-line)))
+    (result unit failure)))
+
+(defn clear-moved-notices (connection before)
+  (let-try (after (current-lines connection (subjects-of before)))
+    (clear-subjects connection (moved-subjects before (ref after)))))
+
+(type current-lines
+  (fn ((ref connection) (vec notice-subject))
+    (result (vec notice-line) failure)))
+
+(defn current-lines (connection subjects)
+  (if (empty? subjects)
+    (ok (vec))
+    (let-try (entries (every-next-entry connection))
+      (ok (lines-of (ref entries) (ref subjects))))))
+
+(type clear-subjects
+  (fn ((ref connection) (vec notice-subject))
+    (result unit failure)))
+
+(defn clear-subjects (connection subjects)
+  (loop (pending subjects)
+    (if (empty? pending)
+      (ok (do))
+      (let (rest pending
+            subject (remove-at! rest 0))
+        (let-try (_ (clear-subject connection (ref subject)))
+          (recur rest))))))
+
+(type clear-subject
+  (fn ((ref connection) (ref notice-subject))
+    (result int failure)))
+
+(defn clear-subject (connection subject)
+  (match subject
+    ((notice-subject/item id) (ok (try (clear-item-notices connection id))))
+    ((notice-subject/decision id) (ok (try (clear-decision-notices connection id))))))

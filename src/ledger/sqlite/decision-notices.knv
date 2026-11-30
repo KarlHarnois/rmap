@@ -1,0 +1,117 @@
+(module
+  "Reads and writes the `decision_notices` table.")
+
+(use ledger/model ->decision-id ->timestamp decision-id roadmap)
+(use ledger/model/item-notices ->notice-kind notice-kind)
+
+(use ledger/model/decision-notices ->decision-notice
+                                   decision-notice)
+
+(use ledger/sqlite/values int->sql sql-value text->sql)
+
+(use ledger/sqlite/connection connection database-error
+                              execute query)
+
+(use ledger/sqlite/rows int-cell rows->values text-cell)
+
+(export all-decision-notices clear-decision-notices
+        clear-roadmap-decision-notices decision-notice-of
+        decision-notices-of save-decision-notice)
+
+(def columns "decision_id, kind, count, notified_at")
+
+(def roadmap-decisions
+  " WHERE decision_id IN (SELECT id FROM decisions WHERE roadmap_id = ?1)")
+
+(def one-decision " WHERE decision_id = ?1")
+
+(defn all-decision-notices (connection)
+  (notices-where connection "" (vec)))
+
+(type decision-notices-of
+  (fn ((ref connection) (ref decision-id))
+    (result (vec decision-notice) database-error)))
+
+(defn decision-notices-of (connection decision)
+  (notices-where connection one-decision
+                 (vec (decision-id->sql decision))))
+
+(type decision-notice-of
+  (fn ((ref connection)
+       (ref decision-id)
+       (ref notice-kind))
+    (result (option decision-notice) database-error)))
+
+(defn decision-notice-of (connection decision kind)
+  (let-try (found (notices-where connection
+                                 " WHERE decision_id = ?1 AND kind = ?2"
+                                 (vec (decision-id->sql decision)
+                                      (text->sql (as-str (:value kind))))))
+    (ok (map-some (first found) clone))))
+
+(type save-decision-notice
+  (fn ((ref connection) (ref decision-notice))
+    (result int database-error)))
+
+(defn save-decision-notice (connection notice)
+  (execute connection
+           (as-str (str "INSERT INTO decision_notices (" columns
+                        ") VALUES (?1, ?2, ?3, ?4) ON CONFLICT (decision_id, kind) DO UPDATE SET count = ?3, notified_at = ?4"))
+           (ref (vec (decision-id->sql (ref (:decision notice)))
+                     (text->sql (as-str (:value (:kind notice))))
+                     (int->sql (:count notice))
+                     (text->sql (as-str (:value (:notified-at notice))))))))
+
+(type clear-decision-notices
+  (fn ((ref connection) (ref decision-id))
+    (result int database-error)))
+
+(defn clear-decision-notices (connection decision)
+  (execute connection
+           (as-str (str "DELETE FROM decision_notices" one-decision))
+           (ref (vec (decision-id->sql decision)))))
+
+(type clear-roadmap-decision-notices
+  (fn ((ref connection) (ref roadmap))
+    (result (vec decision-notice) database-error)))
+
+(defn clear-roadmap-decision-notices (connection roadmap)
+  (let (values (vec (text->sql (as-str (:value (:id roadmap))))))
+    (let-try (cleared (notices-where connection roadmap-decisions
+                                     (clone values))
+              _ (execute connection
+                         (as-str (str "DELETE FROM decision_notices"
+                                      roadmap-decisions))
+                         (ref values)))
+      (ok cleared))))
+
+(type notices-where
+  (fn ((ref connection)
+       (ref str)
+       (vec sql-value))
+    (result (vec decision-notice) database-error)))
+
+(defn notices-where (connection condition values)
+  (let-try (rows (query connection
+                        (as-str (str "SELECT " columns
+                                     " FROM decision_notices"
+                                     condition
+                                     " ORDER BY decision_id, kind"))
+                        (ref values)))
+    (rows->values (ref rows) row->decision-notice)))
+
+(defn row->decision-notice (row)
+  (let-try (decision (text-cell row 0)
+            kind (text-cell row 1)
+            count (int-cell row 2)
+            notified-at (text-cell row 3))
+    (ok (->decision-notice :decision (->decision-id :value decision)
+                           :kind (->notice-kind :value kind)
+                           :count count
+                           :notified-at (->timestamp :value notified-at)))))
+
+(type decision-id->sql
+  (fn ((ref decision-id)) sql-value))
+
+(defn decision-id->sql (decision)
+  (text->sql (as-str (:value decision))))

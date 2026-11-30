@@ -1,0 +1,119 @@
+(module
+  "Names the lines rmap next gives each subject of a notice to the manager, an item or a decision, by their actions and actors, and finds the subjects whose lines a write changed.")
+
+(use ledger/model decision-id item-id)
+(use ledger/model/item-notices item-notice)
+(use ledger/model/decision-notices decision-notice)
+(use ledger/core/actions action actor next-action)
+(use ledger/core/next next-entry)
+
+(export ->notice-line lines-of moved-subjects notice-line
+        notice-subject noticed-subjects subjects-of)
+
+(defenum notice-subject
+  (item item-id)
+  (decision decision-id))
+
+(defstruct line-step
+  :action action
+  :actor actor)
+
+(defstruct notice-line
+  :subject notice-subject
+  :steps (vec line-step))
+
+(type noticed-subjects
+  (fn ((ref (vec item-notice))
+       (ref (vec decision-notice)))
+    (vec notice-subject)))
+
+(defn noticed-subjects (item-notices decision-notices)
+  (let (subjects (vec))
+    (for-each item-notices
+      (fn (notice)
+        (push-new! subjects (notice-subject/item (clone (:item notice))))))
+    (for-each decision-notices
+      (fn (notice)
+        (push-new! subjects
+                   (notice-subject/decision (clone (:decision notice))))))
+    subjects))
+
+(type lines-of
+  (fn ((ref (vec next-entry))
+       (ref (vec notice-subject)))
+    (vec notice-line)))
+
+(defn lines-of (entries subjects)
+  (collect (map (iter subjects)
+             (fn (subject)
+               (->notice-line :subject (clone subject)
+                              :steps (steps-of entries subject))))))
+
+(type subjects-of
+  (fn ((ref (vec notice-line)))
+    (vec notice-subject)))
+
+(defn subjects-of (lines)
+  (collect (map (iter lines)
+             (fn (line) (clone (:subject line))))))
+
+(type moved-subjects
+  (fn ((ref (vec notice-line))
+       (ref (vec notice-line)))
+    (vec notice-subject)))
+
+(defn moved-subjects (before after)
+  (collect (map (filter (iter before)
+                  (fn (line) (not (contains? after (clone line)))))
+                (fn (line) (clone (:subject line))))))
+
+(type push-new!
+  (fn ((ref (vec notice-subject)) notice-subject) unit))
+
+(defn push-new! (subjects subject)
+  (when (not (contains? (ref subjects) (clone subject)))
+    (push! subjects subject)))
+
+(type steps-of
+  (fn ((ref (vec next-entry))
+       (ref notice-subject))
+    (vec line-step)))
+
+(defn steps-of (entries subject)
+  (match (find (iter entries)
+           (fn (entry)
+             (= (entry-subject entry) (some (clone subject)))))
+    ((some entry) (entry-steps entry))
+    (none (vec))))
+
+(type entry-subject
+  (fn ((ref next-entry)) (option notice-subject)))
+
+(defn entry-subject (entry)
+  (match entry
+    ((next-entry/listed-item listed)
+     (some (notice-subject/item (clone (:id (:item listed))))))
+    ((next-entry/listed-decision listed)
+     (some (notice-subject/decision (clone (:decision listed)))))
+    ((next-entry/listed-ruling _) none)))
+
+(type entry-steps
+  (fn ((ref next-entry)) (vec line-step)))
+
+(defn entry-steps (entry)
+  (collect (map (iter (entry-actions entry)) action->step)))
+
+(type entry-actions
+  (fn ((ref next-entry)) (vec next-action)))
+
+(defn entry-actions (entry)
+  (match entry
+    ((next-entry/listed-item listed) (clone (:actions listed)))
+    ((next-entry/listed-decision listed) (clone (:actions listed)))
+    ((next-entry/listed-ruling listed) (clone (:actions listed)))))
+
+(type action->step
+  (fn ((ref next-action)) line-step))
+
+(defn action->step (planned)
+  (->line-step :action (:action planned) :actor (:actor planned)))

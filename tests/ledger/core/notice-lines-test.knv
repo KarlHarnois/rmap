@@ -1,0 +1,81 @@
+(use ledger/model ->decision-id ->item-id ->timestamp
+                  decision-status kind status)
+
+(use ledger/model/item-notices ->item-notice ->notice-kind)
+(use ledger/model/decision-notices ->decision-notice)
+(use ledger/core/actions action actor planned-by)
+(use ledger/core/decision-next ->decision-next)
+(use ledger/core/next ->next-item next-entry)
+
+(use ledger/core/notice-lines lines-of moved-subjects
+                              notice-subject noticed-subjects)
+
+(use support/items roadmap-of work-item)
+
+(defn item-entry (action actor)
+  (next-entry/listed-item
+    (->next-item :item (work-item "rm-0001" kind/build status/in-review)
+                 :roadmap (roadmap-of "rm-road" "manager")
+                 :actions (vec (planned-by actor action none none))
+                 :notices (vec))))
+
+(defn decision-entry (action)
+  (next-entry/listed-decision (->decision-next
+                                :decision (->decision-id :value (str "rm-d1"))
+                                :roadmap (roadmap-of "rm-road" "manager")
+                                :status decision-status/proposed
+                                :title (str "Where?")
+                                :actions (vec (planned-by actor/manager
+                                                          action
+                                                          none
+                                                          none))
+                                :notices (vec))))
+
+(defn item-subject ()
+  (notice-subject/item (->item-id :value (str "rm-0001"))))
+
+(defn decision-subject ()
+  (notice-subject/decision (->decision-id :value (str "rm-d1"))))
+
+(defn item-notice (kind)
+  (->item-notice :item (->item-id :value (str "rm-0001"))
+                 :kind (->notice-kind :value (str kind))
+                 :count 1
+                 :notified-at (->timestamp :value (str "t1"))))
+
+(defn moved (before after)
+  (let (subjects (vec (item-subject) (decision-subject)))
+    (moved-subjects (ref (lines-of (ref before) (ref subjects)))
+                    (ref (lines-of (ref after) (ref subjects))))))
+
+(deftest each-noticed-subject-is-named-once
+  (assert (= (noticed-subjects
+               (ref (vec (item-notice "stall") (item-notice "merge-failure")))
+               (ref (vec (->decision-notice
+                           :decision (->decision-id :value (str "rm-d1"))
+                           :kind (->notice-kind :value (str "ask"))
+                           :count 1
+                           :notified-at (->timestamp :value (str "t1"))))))
+             (vec (item-subject) (decision-subject)))))
+
+(deftest the-same-actions-and-actors-move-nothing
+  (let (entries (vec (item-entry action/send-fixes actor/manager)
+                     (decision-entry action/ask)))
+    (assert (empty? (moved (clone entries) entries)))))
+
+(deftest another-action-moves-the-subject
+  (assert (= (moved (vec (item-entry action/send-fixes actor/manager))
+                    (vec (item-entry action/review actor/controller)))
+             (vec (item-subject)))))
+
+(deftest another-actor-moves-the-subject
+  (assert (= (moved (vec (item-entry action/merge actor/controller))
+                    (vec (item-entry action/merge actor/manager)))
+             (vec (item-subject)))))
+
+(deftest a-subject-that-leaves-next-moves
+  (assert (= (moved (vec (decision-entry action/ask))
+                    (vec (decision-entry action/await-decision)))
+             (vec (decision-subject))))
+  (assert (= (moved (vec (decision-entry action/ask)) (vec))
+             (vec (decision-subject)))))

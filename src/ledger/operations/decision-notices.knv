@@ -1,0 +1,75 @@
+(module
+  "Records that the roadmap's manager was sent a notice of some kind about a proposed decision, in one transaction with its event, and shows the decision.")
+
+(use ledger/model decision-id session)
+(use ledger/model/decisions decision)
+(use ledger/model/item-notices notice-kind)
+(use ledger/model/decision-notices decision-notice)
+(use ledger/core/item-notices notice-kind-of)
+
+(use ledger/core/decision-notices check-decision-notice
+                                  next-decision-notice)
+
+(use ledger/decision-notice-events decision-kind-notified)
+
+(use ledger/sqlite/decision-notices decision-notice-of
+                                    save-decision-notice)
+
+(use ledger/operations/lookups existing-decision
+                               roadmap-required)
+
+(use ledger/operations/transaction in-transaction now record
+                                   settings transaction)
+
+(use ledger/failure failure)
+
+(export notify-proposed-decision)
+
+(type notify-proposed-decision
+  (fn ((ref settings) (ref decision-id) session string)
+    (result decision failure)))
+
+(defn notify-proposed-decision (settings id notified kind)
+  (in-transaction settings
+    (fn (transaction)
+      (let-try (owner (notifiable-decision transaction id (ref notified))
+                kind (notice-kind-of (as-str kind))
+                _ (store-notice transaction (ref owner) (ref kind)))
+        (existing-decision (ref (:connection transaction)) id)))))
+
+(type notifiable-decision
+  (fn ((ref transaction)
+       (ref decision-id)
+       (ref session))
+    (result decision failure)))
+
+(defn notifiable-decision (transaction id notified)
+  (let-try (found (existing-decision (ref (:connection transaction)) id)
+            roadmap (roadmap-required (ref (:connection transaction))
+                                      (as-str (:roadmap-name found)))
+            _ (check-decision-notice (ref found)
+                                     (ref (:manager roadmap))
+                                     notified))
+    (ok found)))
+
+(type store-notice
+  (fn ((ref transaction)
+       (ref decision)
+       (ref notice-kind))
+    (result decision-notice failure)))
+
+(defn store-notice (transaction owner kind)
+  (let-try (earlier (decision-notice-of (ref (:connection transaction))
+                                        (ref (:id owner))
+                                        kind))
+    (let (notice (next-decision-notice (ref earlier)
+                                       (ref (:id owner))
+                                       kind
+                                       (ref (now transaction))))
+      (let-try (_ (save-decision-notice (ref (:connection transaction))
+                                        (ref notice))
+                _ (record transaction
+                          (decision-kind-notified owner
+                                                  (ref earlier)
+                                                  (ref notice))))
+        (ok notice)))))
