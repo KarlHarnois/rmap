@@ -1,0 +1,78 @@
+(use json/value copy-of field json->int json->items json->text
+                null?)
+
+(use ledger/model ->item-id ->session ->timestamp)
+(use ledger/model/sessions ->session-id)
+
+(use ledger/model/findings ->finding ->finding-id
+                           finding-kind finding-place)
+
+(use ledger/model/pull-requests ->head ->review ->review-id
+                                review-kind verdict)
+
+(use cli/finding-json findings->json review-findings->json)
+
+(defn finding-at (id place)
+  (->finding :id (->finding-id :value id)
+             :kind finding-kind/blocking
+             :place place
+             :text (str "expiry")))
+
+(defn review-with (findings)
+  (->review :id (->review-id :value 3)
+            :item (->item-id :value (str "rm-0001"))
+            :session-id (->session-id :value 5)
+            :reviewer (->session :name (str "r1"))
+            :kind review-kind/behavior
+            :head (->head :sha (str "1111111111111111111111111111111111111111"))
+            :verdict verdict/changes
+            :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))
+            :findings findings))
+
+(defn only-item (array)
+  (let (items (unwrap (json->items (ref array))))
+    (copy-of (unwrap (first items)))))
+
+(defn text-of (object key)
+  (json->text (ref (unwrap (field object key)))))
+
+(defn int-of (object key)
+  (json->int (ref (unwrap (field object key)))))
+
+(deftest a-finding-at-a-line-gives-its-file-and-line
+  (let (array (findings->json (ref (review-with (vec (finding-at 7
+                                                                 (finding-place/at-line
+                                                                   (str "src/a.knv")
+                                                                   12))))))
+        finding (only-item array))
+    (assert (= (int-of finding "id") (some 7)))
+    (assert (= (text-of finding "kind")
+               (some (str "blocking"))))
+    (assert (= (text-of finding "file")
+               (some (str "src/a.knv"))))
+    (assert (= (int-of finding "line") (some 12)))
+    (assert (= (text-of finding "text")
+               (some (str "expiry"))))))
+
+(deftest a-finding-in-a-file-has-a-null-line
+  (let (array (findings->json (ref (review-with (vec (finding-at 7
+                                                                 (finding-place/in-file
+                                                                   (str "README.md")))))))
+        finding (only-item array))
+    (assert (= (text-of finding "file")
+               (some (str "README.md"))))
+    (assert (null? (ref (unwrap (field finding "line")))))))
+
+(deftest an-unplaced-finding-has-a-null-file-and-line
+  (let (array (findings->json (ref (review-with (vec (finding-at 7
+                                                                 finding-place/unplaced)))))
+        finding (only-item array))
+    (assert (null? (ref (unwrap (field finding "file")))))
+    (assert (null? (ref (unwrap (field finding "line")))))))
+
+(deftest an-exported-finding-names-its-review
+  (let (array (review-findings->json (ref (vec (review-with (vec (finding-at 7
+                                                                             finding-place/unplaced))))))
+        finding (only-item array))
+    (assert (= (int-of finding "review_id") (some 3)))
+    (assert (= (int-of finding "id") (some 7)))))
