@@ -42,7 +42,7 @@ Commands:
   ready [--roadmap <name>] [--limit <whole number, at least 1>]
     Lists the items that can start, and what holds back the others. With --limit, picks up to that many ready items.
   next [--roadmap <name>] [--manager <session>] [--taken-by controller|manager|worker|user]
-    Lists the next action for each open item, each proposed decision, and each settled decision or superseding ruling the roadmap's manager has not read, and who takes it. Each actor names a role. The controller takes the mechanical steps, which a person, the manager session or a program may take. The manager takes the judgment steps. The worker does the work, the fixes and the live review. The user is the owner. Until a controller runs, the manager takes controller actions. The manager asks an unanswered decision, the user answers an asked one, and a rejected decision that holds an item sends it back for a replan. A build's review step follows its pull request's current head: review when a reviewer must start, review with the live review session's name when one is live, send-fixes for the manager when a reviewer asked for changes on that head and the manager did not dismiss that review, and verify when the head is approved but acceptance criteria still need verdicts. When the owner accepts or rejects a decision, or a ruling supersedes another, deliver-decision or deliver-ruling names the manager session for the controller, who tells that session to run `rmap decision read` or `rmap ruling read` and records each notice with `rmap decision notify` or `rmap ruling notify`. Each deliver line shows the last notice time, or none. The manager's first read ends the delivery. Each item's lines name the notices about it recorded with `rmap item notify`: each kind with its count and last time. With --taken-by, it keeps only the lines that actor takes. A manager with no roadmaps gives an empty list, not an error.
+    Lists the next action for each open item, each proposed decision, and each settled decision or superseding ruling the roadmap's manager has not read, and who takes it. Each actor names a role. The controller takes the mechanical steps, which a person, the manager session or a program may take. The manager takes the judgment steps. The worker does the work, the fixes and the live review. The user is the owner. Until a controller runs, the manager takes controller actions. The manager asks an unanswered decision, the user answers an asked one, and a rejected decision that holds an item sends it back for a replan. A build's review step follows its pull request's current head: review when a reviewer must start, with the kind of review needed when the roadmap requires a design review, behavior first and design once the behavior review approves and every criterion is met, review with the live review session's name when one is live, send-fixes for the manager when a reviewer asked for changes on that head and the manager did not dismiss that review, and verify when the head is approved but acceptance criteria still need verdicts. While a stop decision the build raised has been asked and is not yet answered, even after a revise, the build lists only await-decision for the user, and once the owner rejects it, only replan for the manager. A decision entry lists its options' ids and effects. When the owner accepts or rejects a decision, or a ruling supersedes another, deliver-decision or deliver-ruling names the manager session for the controller, who tells that session to run `rmap decision read` or `rmap ruling read` and records each notice with `rmap decision notify` or `rmap ruling notify`. Each deliver line shows the last notice time, or none. The manager's first read ends the delivery. Each item's lines name the notices about it recorded with `rmap item notify`: each kind with its count and last time. With --taken-by, it keeps only the lines that actor takes. A manager with no roadmaps gives an empty list, not an error.
   log [--item <id>] [--decision <id>] [--since <event id>]
     Prints the events, for one item, for one decision or after one event id when given.
   item add --roadmap <name> --title <text> [--description <text>] [--description-file <path|->] [--criterion <text>] [--criteria-file <path|->] --kind epic|research|design|build [--parent <epic id>] [--after <ids, comma-separated>] [--from <id>] [--origin planned|user-bug|follow-up] [--priority <0 (highest) to 4 (lowest), default 2>] [--exclusive]
@@ -50,7 +50,7 @@ Commands:
   item list [--roadmap <name>]
     Lists the items.
   item show <id>
-    Shows one item with its dependencies and the latest verdict on each acceptance criterion, a carried verdict with the head it came from and the carry's reason, and each kind of notice about it sent to the roadmap's manager with its count and last time.
+    Shows one item with its dependencies, the latest verdict on each acceptance criterion, a carried verdict with the head it came from and the carry's reason, its pull request, the decisions it raised with their options' ids and effects and the chosen option, and each kind of notice about it sent to the roadmap's manager with its count and last time.
   item edit <id> [--title <text>] [--priority <0 (highest) to 4 (lowest)>] [--description <text>] [--description-file <path|->] [--criterion <text>] [--criteria-file <path|->] [--exclusive] [--not-exclusive]
     Changes an item's title, priority, description, acceptance criteria or exclusivity. Give at least one of the flags. --criterion and --criteria-file replace the whole list. Give only one of --exclusive or --not-exclusive. A finished item takes only a description or criteria change.
   item verify <id> <position> [--met] [--failed] --reviewer <session> [--head <commit sha>] [--note <text>]
@@ -58,7 +58,7 @@ Commands:
   item claim <id> --session <name> [--branch <name>] [--base <branch>]
     Gives a ready item with at least one acceptance criterion to a new session and marks it dispatched. The branch defaults to the session name and the base to the repository's default branch.
   item advance <id> <open|dispatched|reported|in_review|fixing|merging|merged|accepted|dropped> [--kind build]
-    Moves an item to another status. A research or design item reaches reported only through a done report, and a build reaches in_review only through a done or fixed report or pr head. A build moves to merging only when, among each reviewer's latest verdict on its pull request's head that the manager did not dismiss, one approves and none asks for changes, and every acceptance criterion has a met verdict on that head. It closes as merged only when those reviews still approve and every acceptance criterion still has a met verdict on that head.
+    Moves an item to another status. A research or design item reaches reported only through a done report, and a build reaches in_review only through a done or fixed report or pr head. A build moves to merging only when the reviews on its pull request's head approve it and every acceptance criterion has a met verdict on that head. Among each reviewer's latest verdict on the head that the manager did not dismiss, approval needs one approve and no changes. When the roadmap requires a design review, it needs that of the behavior reviews and of the design reviews, and an accepted merge-without-design-review option on that head stands in for the design approval. It closes as merged only when that still holds.
   item close <id>
     Marks a merging build merged once the reviews on its pull request's head still approve it and every acceptance criterion still has a met verdict on that head, or a reported research or design item accepted.
   item drop <id> --reason <text>
@@ -79,10 +79,10 @@ Commands:
     Pauses a roadmap: its open items wait, while work already started continues.
   resume <name>
     Resumes a paused roadmap.
-  roadmap set <name> [--max-active <whole number, at least 1>] [--no-max-active] [--manager <session>]
-    Caps how many of a roadmap's items may be active at once, or clears the cap with --no-max-active. Active means dispatched, reported, in review, fixing or merging, and epics never count. While a roadmap has that many active items, rmap ready lists its other startable items as blocked at capacity and rmap item claim refuses them. --manager names the session that now manages the roadmap, for a manager that was renamed or replaced; every rule and command that reads the roadmap's manager, such as rmap next --manager, uses the new name. Unread deliveries move to the new manager with no notice recorded, and the item notices of the roadmap's items are cleared, since the notices went to the former one. Give at least one of the flags; given together, they change the roadmap in one transaction.
+  roadmap set <name> [--max-active <whole number, at least 1>] [--no-max-active] [--manager <session>] [--design-review required|off] [--max-design-rounds <whole number, at least 1>] [--no-max-design-rounds]
+    Caps how many of a roadmap's items may be active at once, or clears the cap with --no-max-active. Active means dispatched, reported, in review, fixing or merging, and epics never count. While a roadmap has that many active items, rmap ready lists its other startable items as blocked at capacity and rmap item claim refuses them. --manager names the session that now manages the roadmap, for a manager that was renamed or replaced; every rule and command that reads the roadmap's manager, such as rmap next --manager, uses the new name. Unread deliveries move to the new manager with no notice recorded, and the item notices of the roadmap's items are cleared, since the notices went to the former one. --design-review required, the default for every roadmap, makes each build need an approving behavior review and an approving design review on its pull request's current head before it merges. With off, one approving review of either kind is enough. --max-design-rounds stops a build's design reviews after that many design reviews that asked for changes since its last approving design review or its last accepted stop, and --no-max-design-rounds clears the limit. While the design review is required, a design review whose blocking findings do not fall below the previous one's also stops them. A stop raises a decision for the owner; see `rmap pr review`. Give at least one of the flags; given together, they change the roadmap in one transaction.
   decision propose --roadmap <name> --file <path|-> [--item <id>] [--blocks <ids, comma-separated>] [--supersedes <decision id>]
-    Proposes a decision for the owner to settle, read from the JSON document in --file (- reads stdin). It needs at least 2 options. description, pros and cons may be left out, and keys the document shape does not list are ignored. --item names the item that raised it, --blocks the open items or unfinished epics of its roadmap that wait on it, --supersedes the decision it would replace: accepted, or rejected in the same roadmap.
+    Proposes a decision for the owner to settle, read from the JSON document in --file (- reads stdin). It needs at least 2 options. id, description, pros, cons, skips and effect may be left out, and keys the document shape does not list are ignored. An option's id stays with it through every revision and reorder: give one, a lowercase letter followed by lowercase letters, digits or dashes, or rmap generates one. The recommendation names its option by option_id, by number, or both, and option_id wins. An effect is what rmap applies to the raising item when the owner accepts that option: merge-without-design-review waives the design review on the pull request head the build had at the proposal, another-design-round sends the findings back for fixes and lets the next design review that asks for changes raise a new stop, and drop drops the item. An effect needs --item, and the two design effects need a build, merge-without-design-review one with a pull request. --item names the item that raised it, --blocks the open items or unfinished epics of its roadmap that wait on it, --supersedes the decision it would replace: accepted, or rejected in the same roadmap.
     Document:
       {
         "context": "<text>",
@@ -92,6 +92,8 @@ Commands:
               "<text>"
             ],
             "description": "<text, may be left out>",
+            "effect": "drop",
+            "id": "<option id, may be left out>",
             "pros": [
               "<text>"
             ],
@@ -103,12 +105,13 @@ Commands:
         ],
         "recommendation": {
           "option": 1,
+          "option_id": "<option id, may be left out, wins over option>",
           "reason": "<text>"
         },
         "title": "<text>"
       }
   decision revise <id> --file <path|-> [--supersedes <decision id>] [--no-supersedes]
-    Replaces the title, context, options and recommendation of a proposed decision with the JSON document in --file (- reads stdin), the same shape propose takes, and clears when it was asked. The output of `decision show --json` is accepted as is. --supersedes retargets the decision it would replace, under the same rule, and --no-supersedes removes the link. The two flags cannot be given together.
+    Replaces the title, context, options and recommendation of a proposed decision with the JSON document in --file (- reads stdin), the same shape propose takes, and clears when it was asked. An option keeps its id when the document gives it, and an option without one gets a new id. Once the decision was asked, a revision must keep the same option ids with the same effects, and may reword or reorder them. The output of `decision show --json` is accepted as is. --supersedes retargets the decision it would replace, under the same rule, and --no-supersedes removes the link. The two flags cannot be given together.
     Document:
       {
         "context": "<text>",
@@ -118,6 +121,8 @@ Commands:
               "<text>"
             ],
             "description": "<text, may be left out>",
+            "effect": "drop",
+            "id": "<option id, may be left out>",
             "pros": [
               "<text>"
             ],
@@ -129,12 +134,13 @@ Commands:
         ],
         "recommendation": {
           "option": 1,
+          "option_id": "<option id, may be left out, wins over option>",
           "reason": "<text>"
         },
         "title": "<text>"
       }
   decision show <id>
-    Shows one decision with its options, recommendation and outcome.
+    Shows one decision with its options, their ids and effects, the recommendation, the head it was raised on, and the outcome with the chosen option's id.
   decision read <id> --session <name>
     Shows one decision with its outcome and consequences to the session that reads it. When the roadmap's manager session reads a settled decision for the first time, it records the read, and rmap next stops listing deliver-decision for it. A read by another session shows the decision and records nothing.
   decision notify <id> --session <name>
@@ -143,8 +149,8 @@ Commands:
     Lists the decisions in every status, oldest first. --item keeps those the item raised or that block it.
   decision ask <id>
     Puts a proposed decision to the owner. It needs at least 2 options and can be asked once, until a revision clears the ask.
-  decision accept <id> --option <number> --justification <text> --consequences <text>
-    Accepts a proposed decision with one of its options and records who decided and why. When the decision supersedes another, that one becomes superseded in the same call. The accepted decision waits for the roadmap's manager to read it.
+  decision accept <id> --option <option id or number> --justification <text> --consequences <text>
+    Accepts a proposed decision with one of its options, named by its id or its number, and records who decided, why, and the chosen option's id. In the same call, rmap applies the chosen option's effect: drop drops the raising item with the justification as its reason, and the design effects change what rmap next lists for it. When the decision supersedes another, that one becomes superseded in the same call. The accepted decision waits for the roadmap's manager to read it.
   decision reject <id> --reason <text>
     Rejects a proposed decision and records the reason. The rejected decision waits for the roadmap's manager to read it.
   decision deprecate <id> --reason <text>
@@ -168,7 +174,7 @@ Commands:
   export
     Prints the whole ledger as one JSON document, with or without --json: every roadmap, item, acceptance criterion, criterion verdict, dependency, session, report, pull request, review with its dismissal, review finding with its rebuttal, accepted dismissal, decision, decision option, decision option point, decision block, proposal, proposal criterion, proposal dependency, option skip, ruling and event.
   proposal add <source> --file <path|-> --session <name>
-    Records one document of the follow-up items a research or design item's report proposes. Every proposal needs an id, a title, a kind, a priority, a description and at least one acceptance criterion. after names other proposals in the same document or items in the ledger it comes after, and decision links it to one option of a decision the source item raised. The document replaces the source item's proposals, all or nothing, and only the item's live session or the roadmap's manager records them.
+    Records one document of the follow-up items a research or design item's report proposes. Every proposal needs an id, a title, a kind, a priority, a description and at least one acceptance criterion. after names other proposals in the same document or items in the ledger it comes after, and decision links it to one option, by its option_id, of a decision the source item raised. The document replaces the source item's proposals, all or nothing, and only the item's live session or the roadmap's manager records them.
     Document:
       {
         "proposals": [
@@ -181,7 +187,7 @@ Commands:
             ],
             "decision": {
               "id": "<decision id>",
-              "option": 1
+              "option_id": "<option id>"
             },
             "description": "<text>",
             "id": "<text>",
@@ -204,7 +210,7 @@ Commands:
   review start <item> --session <name> [--kind behavior|design]
     Starts a live review session on a build that is in_review, so the reviewer can record its verdict with pr review, and lists the findings of the pull request's earlier reviews so the reviewer can check them, and each dismissed review on the current head with who dismissed it, when and why. A live work or fix session and one live review session may run together. --kind records whether the session runs a behavior or a design review, and its pr review must then give the same --kind.
   pr review <item> --verdict changes|approve --kind behavior|design --head <commit sha> --reviewer <session> [--findings <path|->] [--accepts-dismissal <review id>]
-    Records a review of the build's pull request at --head, which must be the pull request's current head in the ledger, by the reviewer session's live review session, and ends that session. A session started with --kind must record that same kind. It never moves the item. --findings reads the review's findings from a JSON document (- reads stdin): each has a kind, blocking or non-blocking, and a text, and may name a file and, with a file, a line. An approve holds no blocking finding. A changes verdict holds at least one, unless it is a behavior review whose session's latest verdict on some criterion is failed on the head. On a head with a dismissed review, a changes verdict answers each dismissal once: by a blocking finding that gives rebuts, the dismissed review's id, and a rebuttal, or by --accepts-dismissal with that id, repeated once per dismissal. An approve needs neither. A refused review writes nothing and leaves the review session live. The build moves to merging, and closes as merged, only when, among each reviewer's latest verdict on the pull request's head that the manager did not dismiss, one approves and none asks for changes.
+    Records a review of the build's pull request at --head, which must be the pull request's current head in the ledger, by the reviewer session's live review session, and ends that session. A session started with --kind must record that same kind. It never moves the item. --findings reads the review's findings from a JSON document (- reads stdin): each has a kind, blocking or non-blocking, and a text, and may name a file and, with a file, a line. An approve holds no blocking finding. A changes verdict holds at least one, unless it is a behavior review whose session's latest verdict on some criterion is failed on the head. On a head with a dismissed review, a changes verdict answers each dismissal once: by a blocking finding that gives rebuts, the dismissed review's id, and a rebuttal, or by --accepts-dismissal with that id, repeated once per dismissal. An approve needs neither. A refused review writes nothing and leaves the review session live. The build moves to merging, and closes as merged, only when the reviews on the head approve it, as `rmap item advance` describes. A design review that asks for changes stops the build's design reviews when the build reaches the roadmap's max design rounds, or, with the design review required, when its blocking findings do not fall below the previous round's. Rounds count from the later of the build's latest approving design review and its latest accepted stop, and an accepted another-design-round allows one round. The stop raises a decision in the same call, raised by the build, asked of the owner, with the options merge, another-round and drop and their effects, and the reply names it.
     Document:
       {
         "findings": [
@@ -246,6 +252,7 @@ Refusal codes:
   roadmap-already-paused            A pause changes nothing: the roadmap is already paused.
   roadmap-not-paused                A resume changes nothing: the roadmap is not paused.
   max-active-out-of-range           A max active must be at least 1.
+  max-design-rounds-out-of-range    A max design rounds must be at least 1.
   manager-unchanged                 A manager change changes nothing: the session already manages the roadmap.
   blank-manager                     A roadmap's manager needs a session name.
   item-not-found                    No item has that id.
@@ -269,7 +276,7 @@ Refusal codes:
   decision-frozen                   Only a proposed decision can change.
   decision-incomplete               A proposal needs a title, a context, at least 2 options with titles, and a recommendation that names one of them with a reason.
   invalid-decision-transition       The transition table has no such move for this decision.
-  option-not-found                  The decision has no option with that number.
+  option-not-found                  The decision has no option with that id or number.
   already-asked                     The decision was already put to the owner.
   not-blockable                     Only an open item or an unfinished epic can take a blocker.
   decision-in-other-roadmap         The item belongs to another roadmap than the decision.
@@ -320,6 +327,12 @@ Refusal codes:
   blank-rebuttal                    A finding in the findings document of pr review gives rebuts with a blank or missing rebuttal. The error names the finding by its place in the document.
   rebuttal-without-review           A finding in the findings document of pr review gives a rebuttal without rebuts. The error names the finding by its place in the document.
   rebuttal-on-non-blocking          A non-blocking finding in the findings document of pr review rebuts a review. Only a blocking finding may. The error names the finding by its place in the document.
+  invalid-option-id                 An option id starts with a lowercase letter and holds only lowercase letters, digits and dashes. The error names the id.
+  duplicate-option-id               Two options of one decision share an id. The error names the id.
+  options-frozen                    The decision was asked, so a revise must keep the same option ids with the same effects. It may still reword, reorder and change everything else.
+  effect-without-item               An option with an effect needs a decision raised by an item, with --item.
+  design-effect-not-build           merge-without-design-review and another-design-round need a decision raised by a build. The error names the item.
+  merge-effect-without-head         merge-without-design-review needs the raising build to have a pull request, whose head at the proposal it waives the design review for. The error names the item.
   blank-carry-reason                pr carry needs a non-blank --reason.
   carry-target-not-current          pr carry --to names a head other than the pull request's current head in the ledger. Record the new head with pr head first.
   carry-during-review               A review session is live on the item, so pr carry carries nothing.

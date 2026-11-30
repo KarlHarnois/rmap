@@ -1,0 +1,104 @@
+(module
+  "Checks a proposal's option ids and effects against the item that raises the decision, and generates an id for each option the proposal leaves without one.")
+
+(use ledger/model item item-id)
+(use ledger/model/decisions ->option-id option-id proposal)
+(use ledger/model/pull-requests head)
+(use ledger/core/snapshot existing)
+
+(use ledger/core/option-ids check-option-ids
+                            missing-id-count)
+
+(use ledger/core/option-effects check-effects)
+(use ledger/operations/pull-requests pull-request-for)
+(use ledger/sqlite/generated fresh-option-id)
+(use ledger/sqlite/connection connection)
+(use ledger/sqlite/snapshot load-snapshot)
+(use ledger/failure failure)
+
+(export ->raiser check-options fresh-option-ids raiser
+        raiser-of)
+
+(defstruct raiser
+  :item (option item)
+  :head (option head))
+
+(type raiser-of
+  (fn ((ref connection)
+       (ref (option item-id)))
+    (result raiser failure)))
+
+(defn raiser-of (connection id)
+  (match id
+    ((some present) (raising-item connection present))
+    (none (ok (->raiser :item none :head none)))))
+
+(type check-options
+  (fn ((ref proposal) (ref raiser))
+    (result unit failure)))
+
+(defn check-options (proposal raiser)
+  (let-try (_ (check-option-ids proposal)
+            _ (check-effects proposal
+                             (ref (:item raiser))
+                             (ref (:head raiser))))
+    (ok (do))))
+
+(type fresh-option-ids
+  (fn ((ref connection)
+       (ref proposal)
+       (vec string))
+    (result (vec option-id) failure)))
+
+(defn fresh-option-ids (connection proposal taken)
+  (let (wanted (missing-id-count (ref (:options proposal))))
+    (loop (fresh (vec)
+           used (with-given-ids taken proposal))
+      (if (< (len fresh) wanted)
+        (let-try (id (unused-option-id connection (ref used)))
+          (recur (appended fresh (->option-id :value (clone id)))
+                 (appended used id)))
+        (ok fresh)))))
+
+(type unused-option-id
+  (fn ((ref connection) (ref (vec string)))
+    (result string failure)))
+
+(defn unused-option-id (connection used)
+  (ok (try (fresh-option-id connection used))))
+
+(type raising-item
+  (fn ((ref connection) (ref item-id))
+    (result raiser failure)))
+
+(defn raising-item (connection id)
+  (let-try (snapshot (load-snapshot connection)
+            item (existing (ref snapshot) id)
+            pull-request (pull-request-for connection id))
+    (ok (->raiser :item (some item)
+                  :head (map-some pull-request
+                          (fn (present) (clone (:head present))))))))
+
+(type with-given-ids
+  (fn ((vec string) (ref proposal))
+    (vec string)))
+
+(defn with-given-ids (taken proposal)
+  (let (all taken)
+    (for-each (:options proposal)
+      (fn (draft)
+        (for-each (given-id (ref (:id draft)))
+          (fn (id) (push! all (clone id))))))
+    all))
+
+(type given-id
+  (fn ((ref (option option-id)))
+    (vec string)))
+
+(defn given-id (id)
+  (match id
+    ((some present) (vec (clone (:value present))))
+    (none (vec))))
+
+(defn appended (items extra)
+  (let (all items) (push! all extra) all))

@@ -4,9 +4,12 @@
 (use ledger/sqlite/values int->sql text->sql)
 (use ledger/model ->item-id ->timestamp)
 
-(use ledger/model/pull-requests ->head ->pr-number
-                                ->pull-request pull-request
-                                review review-session)
+(use ledger/model/pull-requests ->design-terms ->head
+                                ->pr-number ->pull-request
+                                pull-request review
+                                review-session)
+
+(use ledger/model design-gate)
 
 (use ledger/sqlite/connection connection database-error
                               execute query)
@@ -14,6 +17,7 @@
 (use ledger/sqlite/rows int-cell rows->values text-cell)
 (use ledger/sqlite/reviews all-reviews)
 (use ledger/sqlite/review-sessions all-review-sessions)
+(use ledger/sqlite/design-terms design-terms-for)
 
 (export all-pull-requests insert-pull-request
         update-pull-request-head)
@@ -25,10 +29,12 @@
             pull-requests (rows->values (ref rows) row->pull-request)
             reviews (all-reviews connection)
             sessions (all-review-sessions connection))
-    (ok (collect
-          (map (iter pull-requests)
-            (fn (pull-request)
-              (with-reviews pull-request (ref reviews) (ref sessions))))))))
+    (with-design-terms connection
+                       (collect (map (iter pull-requests)
+                                  (fn (pull-request)
+                                    (with-reviews pull-request
+                                                  (ref reviews)
+                                                  (ref sessions))))))))
 
 (type insert-pull-request
   (fn ((ref connection) (ref pull-request))
@@ -51,6 +57,25 @@
            "UPDATE pull_requests SET head_sha = ?2 WHERE item_id = ?1"
            (ref (vec (text->sql (as-str (:value (:item pull-request))))
                      (text->sql (as-str (:sha (:head pull-request))))))))
+
+(type with-design-terms
+  (fn ((ref connection) (vec pull-request))
+    (result (vec pull-request) database-error)))
+
+(defn with-design-terms (connection pull-requests)
+  (loop (index 0
+         loaded (vec))
+    (if (< index (len pull-requests))
+      (let-try (terms (design-terms-for connection
+                                        (ref (:item (at pull-requests index)))))
+        (recur (inc index)
+               (appended loaded
+                         (assoc (clone (at pull-requests index))
+                                :design-terms terms))))
+      (ok loaded))))
+
+(defn appended (items extra)
+  (let (all items) (push! all extra) all))
 
 (type with-reviews
   (fn ((ref pull-request)
@@ -81,4 +106,6 @@
                         :head (->head :sha head)
                         :opened-at (->timestamp :value opened-at)
                         :reviews (vec)
-                        :review-sessions (vec)))))
+                        :review-sessions (vec)
+                        :design-terms (->design-terms :gate design-gate/required
+                                                      :waivers (vec))))))

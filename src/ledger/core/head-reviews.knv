@@ -1,0 +1,92 @@
+(module
+  "Finds each reviewer's latest review of each kind on a pull request's current head, the reviewers that gave a verdict among them, and the heads reviewed before it.")
+
+(use ledger/model session)
+(use ledger/model/items review-kind)
+
+(use ledger/model/pull-requests head pull-request review
+                                verdict)
+
+(export latest-on-head reviewers-with stale-heads)
+
+(type latest-on-head
+  (fn ((ref pull-request)) (vec review)))
+
+(defn latest-on-head (pull-request)
+  (let (newest-first (reviews-on (ref (:reviews pull-request))
+                                 (ref (:head pull-request)))
+        latest (vec))
+    (reverse! newest-first)
+    (for-each newest-first
+      (fn (review)
+        (when (not (reviewed-as? (ref latest) review))
+          (push! latest (clone review)))))
+    latest))
+
+(type reviewers-with
+  (fn ((ref (vec review))
+       verdict
+       (option review-kind))
+    (vec session)))
+
+(defn reviewers-with (latest wanted kind)
+  (let (reviewers (vec))
+    (for-each latest
+      (fn (review)
+        (when (and (= (:verdict review) wanted)
+                   (none? (:dismissal review))
+                   (of-kind? review (ref kind))
+                   (not (contains? reviewers (clone (:reviewer review)))))
+          (push! reviewers (clone (:reviewer review))))))
+    reviewers))
+
+(defn stale-heads (pull-request)
+  (let (heads (vec))
+    (for-each (:reviews pull-request)
+      (fn (review)
+        (when (stale? (ref heads)
+                      pull-request
+                      (ref (:head review)))
+          (push! heads (clone (:head review))))))
+    heads))
+
+(type of-kind?
+  (fn ((ref review)
+       (ref (option review-kind)))
+    bool))
+
+(defn of-kind? (review kind)
+  (match kind
+    ((some wanted) (= (:kind review) (deref wanted)))
+    (none true)))
+
+(type reviews-on
+  (fn ((ref (vec review)) (ref head))
+    (vec review)))
+
+(defn reviews-on (reviews head)
+  (collect (map (filter (iter reviews)
+                  (fn (review)
+                    (= (ref (:head review)) head)))
+                clone)))
+
+(type reviewed-as?
+  (fn ((ref (vec review)) (ref review))
+    bool))
+
+(defn reviewed-as? (reviews wanted)
+  (any? (iter reviews)
+    (fn (review)
+      (and (= (ref (:reviewer review))
+              (ref (:reviewer wanted)))
+           (= (:kind review) (:kind wanted))))))
+
+(type stale?
+  (fn ((ref (vec head))
+       (ref pull-request)
+       (ref head))
+    bool))
+
+(defn stale? (heads pull-request head)
+  (and (not= head (ref (:head pull-request)))
+       (not (contains? heads (clone head)))))

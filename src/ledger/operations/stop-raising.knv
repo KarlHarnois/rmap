@@ -1,0 +1,139 @@
+(module
+  "Raises the stop decision a design review that asked for changes calls for, inside the transaction that records the review: proposed, raised by the build, put to the owner at once, and holding the head the review named.")
+
+(use ledger/model ->decision-id item roadmap snapshot)
+(use ledger/model/items review-kind)
+(use ledger/model/decisions decision)
+(use ledger/model/pull-requests pull-request review verdict)
+
+(use ledger/core/decisions ->decision-stamp ->new-decision
+                           proposed-decision)
+
+(use ledger/core/design-rounds design-rounds-of)
+(use ledger/core/design-stops stop-reason stop-reason-of)
+(use ledger/core/stop-decisions open-stop)
+(use ledger/core/stop-proposals stop-proposal)
+(use ledger/sqlite/raised-decisions decisions-raised-by)
+(use ledger/sqlite/decisions insert-decision)
+(use ledger/sqlite/generated fresh-id)
+(use ledger/operations/transaction now transaction)
+(use ledger/failure failure)
+
+(export raised-stop)
+
+(type raised-stop
+  (fn ((ref transaction)
+       (ref snapshot)
+       (ref item)
+       (ref review)
+       (ref pull-request))
+    (result (option decision) failure)))
+
+(defn raised-stop (transaction snapshot item review pull-request)
+  (if (design-changes? review)
+    (checked-stop transaction snapshot item review pull-request)
+    (ok none)))
+
+(type design-changes?
+  (fn ((ref review)) bool))
+
+(defn design-changes? (review)
+  (and (= (:kind review) review-kind/design)
+       (= (:verdict review) verdict/changes)))
+
+(type checked-stop
+  (fn ((ref transaction)
+       (ref snapshot)
+       (ref item)
+       (ref review)
+       (ref pull-request))
+    (result (option decision) failure)))
+
+(defn checked-stop (transaction snapshot item review pull-request)
+  (let-try (raised (decisions-raised-by (ref (:connection transaction))
+                                        (ref (:id item))))
+    (match (open-stop (ref raised))
+      ((some _) (ok none))
+      (none (stop-for transaction snapshot item review
+                      pull-request
+                      (ref raised))))))
+
+(type stop-for
+  (fn ((ref transaction)
+       (ref snapshot)
+       (ref item)
+       (ref review)
+       (ref pull-request)
+       (ref (vec decision)))
+    (result (option decision) failure)))
+
+(defn stop-for (transaction snapshot item review pull-request raised)
+  (match (roadmap-of snapshot item)
+    ((some roadmap)
+     (stop-in-roadmap transaction
+                      (ref roadmap)
+                      item review pull-request raised))
+    (none (ok none))))
+
+(type stop-in-roadmap
+  (fn ((ref transaction)
+       (ref roadmap)
+       (ref item)
+       (ref review)
+       (ref pull-request)
+       (ref (vec decision)))
+    (result (option decision) failure)))
+
+(defn stop-in-roadmap (transaction roadmap item review pull-request raised)
+  (let (rounds (design-rounds-of (ref (:reviews pull-request))
+                                 raised
+                                 (clone (:max-design-rounds roadmap))))
+    (match (stop-reason-of (ref rounds) (:design-gate roadmap))
+      ((some reason)
+       (map-ok (inserted-stop transaction roadmap item review (ref reason))
+               some))
+      (none (ok none)))))
+
+(type inserted-stop
+  (fn ((ref transaction)
+       (ref roadmap)
+       (ref item)
+       (ref review)
+       (ref stop-reason))
+    (result decision failure)))
+
+(defn inserted-stop (transaction roadmap item review reason)
+  (let (connection (ref (:connection transaction))
+        at (now transaction))
+    (let-try (id (fresh-id connection))
+      (let (decision (-> (proposed-decision
+                           (ref (->new-decision :roadmap (clone (:name roadmap))
+                                                :item (some (clone (:id item)))
+                                                :blocks (vec)
+                                                :supersedes none
+                                                :proposal (stop-proposal
+                                                            (ref (:id item))
+                                                            reason
+                                                            review)))
+                           (->decision-stamp :id (->decision-id :value id)
+                                             :roadmap-id (clone (:id roadmap))
+                                             :roadmap-name (clone (:name
+                                                                    roadmap))
+                                             :head (some (clone (:head review)))
+                                             :fresh-option-ids (vec)
+                                             :created-at (clone at)))
+                         (assoc :asked-at (some (clone at)))
+                         (assoc :first-asked-at (some (clone at)))))
+        (let-try (_ (insert-decision connection (ref decision)))
+          (ok decision))))))
+
+(type roadmap-of
+  (fn ((ref snapshot) (ref item))
+    (option roadmap)))
+
+(defn roadmap-of (snapshot item)
+  (map-some (find (iter (:roadmaps snapshot))
+              (fn (roadmap)
+                (= (ref (:id roadmap))
+                   (ref (:roadmap-id item)))))
+            clone))

@@ -1,0 +1,142 @@
+(module
+  "Checks the effects a proposal's options carry against the item that raises the decision, and keeps each option's id and effect once the decision was asked.")
+
+(use ledger/model item kind)
+
+(use ledger/model/decisions decision decision-option
+                            option-draft option-effect
+                            proposal)
+
+(use ledger/model/pull-requests head)
+(use ledger/names case-name option-effect-names)
+(use ledger/refusal option-refusal refusal)
+
+(export check-effects check-unfrozen-options)
+
+(type check-effects
+  (fn ((ref proposal)
+       (ref (option item))
+       (ref (option head)))
+    (result unit refusal)))
+
+(defn check-effects (proposal raising head)
+  (let (effects (effects-of (ref (:options proposal))))
+    (if (empty? effects)
+      (ok (do))
+      (check-raised-effects (ref effects) raising head))))
+
+(type check-unfrozen-options
+  (fn ((ref decision) (ref proposal))
+    (result unit refusal)))
+
+(defn check-unfrozen-options (before proposal)
+  (match (:first-asked-at before)
+    ((some _) (check-same-options before proposal))
+    (none (ok (do)))))
+
+(type effects-of
+  (fn ((ref (vec option-draft)))
+    (vec option-effect)))
+
+(defn effects-of (drafts)
+  (let (effects (vec))
+    (for-each drafts
+      (fn (draft)
+        (for-each (option->vec (clone (:effect draft)))
+          (fn (effect)
+            (push! effects (clone effect))))))
+    effects))
+
+(type option->vec
+  (fn ((option option-effect))
+    (vec option-effect)))
+
+(defn option->vec (value)
+  (match value
+    ((some present) (vec present))
+    (none (vec))))
+
+(type check-raised-effects
+  (fn ((ref (vec option-effect))
+       (ref (option item))
+       (ref (option head)))
+    (result unit refusal)))
+
+(defn check-raised-effects (effects raising head)
+  (match raising
+    ((some item) (check-item-effects effects item head))
+    (none (err (refusal/option option-refusal/effect-without-item)))))
+
+(type check-item-effects
+  (fn ((ref (vec option-effect))
+       (ref item)
+       (ref (option head)))
+    (result unit refusal)))
+
+(defn check-item-effects (effects item head)
+  (cond
+    ((and (any? (iter effects) design-effect?)
+          (not= (:kind item) kind/build))
+     (err (refusal/option (option-refusal/design-effect-not-build (clone (:id item))))))
+    ((and (contains? effects
+                     option-effect/merge-without-design-review)
+          (none? head))
+     (err (refusal/option (option-refusal/merge-effect-without-head (clone (:id item))))))
+    (else (ok (do)))))
+
+(defn design-effect? (effect)
+  (match effect
+    (merge-without-design-review true)
+    (another-design-round true)
+    (drop false)))
+
+(type check-same-options
+  (fn ((ref decision) (ref proposal))
+    (result unit refusal)))
+
+(defn check-same-options (before proposal)
+  (if (= (option-keys (ref (:options before)))
+         (draft-keys (ref (:options proposal))))
+    (ok (do))
+    (err (refusal/option (option-refusal/options-frozen (clone (:id
+                                                                 before)))))))
+
+(type option-keys
+  (fn ((ref (vec decision-option)))
+    (vec string)))
+
+(defn option-keys (options)
+  (sorted (collect (map (iter options)
+                     (fn (option)
+                       (option-key (some (clone (:value (:id option))))
+                                   (ref (:effect option))))))))
+
+(type draft-keys
+  (fn ((ref (vec option-draft)))
+    (vec string)))
+
+(defn draft-keys (drafts)
+  (sorted (collect (map (iter drafts)
+                     (fn (draft)
+                       (option-key (map-some (clone (:id draft))
+                                     (fn (id) (clone (:value id))))
+                                   (ref (:effect draft))))))))
+
+(type option-key
+  (fn ((option string)
+       (ref (option option-effect)))
+    string))
+
+(defn option-key (id effect)
+  (str (unwrap-or id (str ""))
+       " "
+       (effect-name effect)))
+
+(defn effect-name (effect)
+  (match effect
+    ((some present)
+     (str (case-name option-effect-names present)))
+    (none (str "none"))))
+
+(defn sorted (keys)
+  (let (all keys) (sort! all) all))

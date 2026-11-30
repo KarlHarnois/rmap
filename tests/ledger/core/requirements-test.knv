@@ -1,12 +1,15 @@
+(use support/design-terms design-off-terms
+                          design-required-terms)
+
 (use ledger/model ->item-id ->session ->timestamp kind
                   status)
 
 (use ledger/model/sessions ->session-id)
 
-(use ledger/model/pull-requests ->approval ->head
-                                ->pr-number ->pull-request
-                                ->review ->review-id
-                                review-kind verdict)
+(use ledger/model/pull-requests ->head ->pr-number
+                                ->pull-request ->review
+                                ->review-id review-kind
+                                verdict)
 
 (use ledger/refusal refusal)
 (use ledger/pull-request-refusals pull-request-refusal)
@@ -18,10 +21,9 @@
                            criterion-result)
 
 (use ledger/refusal-text refusal-code-text)
-
-(use ledger/core/requirements approval-of approved?
-                              check-requirements)
-
+(use ledger/refusal-messages refusal->message)
+(use ledger/core/requirements check-requirements)
+(use ledger/core/approvals approval-of)
 (use support/items claimed work-item)
 
 (def first-sha "1111111111111111111111111111111111111111")
@@ -85,20 +87,14 @@
                                        :at (->timestamp :value (str "2026-01-04T00:00:00Z"))
                                        :reason (str "the finding is wrong")))))
 
-(defn approval-at (sha reviews)
-  (approval-of (ref (pull-request-at sha reviews))))
-
 (defn pull-request-at (sha reviews)
   (->pull-request :item (->item-id :value (str "rm-0001"))
                   :pr-number (->pr-number :value 12)
                   :head (->head :sha (str sha))
                   :opened-at (->timestamp :value (str "2026-01-02T00:00:00Z"))
                   :reviews reviews
-                  :review-sessions (vec)))
-
-(defn names (values)
-  (collect (map (iter values)
-             (fn (name) (->session :name (str name))))))
+                  :review-sessions (vec)
+                  :design-terms (design-off-terms)))
 
 (defn to-merging (pull-request)
   (check-requirements (ref (in-review))
@@ -144,55 +140,6 @@
   (assert (ok? (closing-with
                  (vec (verdict-on 1 criterion-result/met first-sha))))))
 
-(deftest one-approval-on-the-head-approves-it
-  (assert (approved? (ref (approval-at
-                            first-sha
-                            (vec
-                              (review-by 1 "r1" verdict/approve first-sha)))))))
-
-(deftest no-review-leaves-it-unapproved
-  (assert (not (approved? (ref (approval-at first-sha (vec)))))))
-
-(deftest a-change-request-blocks-an-approval-by-another-reviewer
-  (let (approval (approval-at first-sha
-                              (vec
-                                (review-by 1 "r1" verdict/approve first-sha)
-                                (review-by 2 "r2" verdict/changes first-sha))))
-    (assert (not (approved? (ref approval))))
-    (assert (= (:changes-requested approval)
-               (names (vec "r2"))))
-    (assert (= (:approved-by approval)
-               (names (vec "r1"))))))
-
-(deftest a-reviewer-who-approves-the-same-head-after-changes-lifts-the-block
-  (assert (approved? (ref (approval-at
-                            first-sha
-                            (vec
-                              (review-by 1 "r1" verdict/changes first-sha)
-                              (review-by 2 "r1" verdict/approve first-sha)))))))
-
-(deftest a-reviewer-who-asks-for-changes-after-approving-blocks-again
-  (assert (not (approved?
-                 (ref (approval-at
-                        first-sha
-                        (vec (review-by 1 "r1" verdict/approve first-sha)
-                             (review-by 2 "r1" verdict/changes first-sha))))))))
-
-(deftest a-change-request-on-an-old-head-stops-counting
-  (assert (approved?
-            (ref (approval-at
-                   second-sha
-                   (vec (review-by 1 "r1" verdict/changes first-sha)
-                        (review-by 2 "r2" verdict/approve second-sha)))))))
-
-(deftest an-approval-on-an-old-head-stops-counting
-  (let (approval (approval-at second-sha
-                              (vec
-                                (review-by 1 "r1" verdict/approve first-sha))))
-    (assert (not (approved? (ref approval))))
-    (assert (= (:stale-heads approval)
-               (vec (->head :sha (str first-sha)))))))
-
 (deftest a-move-that-does-not-reach-merging-has-no-requirement
   (assert (ok? (check-requirements (ref (in-review))
                                    (ref (move/advance status/fixing))
@@ -210,13 +157,13 @@
                                                                             "r1"
                                                                             verdict/changes
                                                                             first-sha))))))
-             (refusal/pull-request (pull-request-refusal/not-approved
-                                     (->approval :pr-number (->pr-number
-                                                              :value 12)
-                                                 :head (->head :sha (str first-sha))
-                                                 :approved-by (vec)
-                                                 :changes-requested (names (vec "r1"))
-                                                 :stale-heads (vec)))))))
+             (refusal/pull-request
+               (pull-request-refusal/not-approved
+                 (approval-of (ref (pull-request-at
+                                     first-sha
+                                     (vec (review-by 1 "r1"
+                                                     verdict/changes
+                                                     first-sha))))))))))
 
 (deftest merging-an-approved-head-is-allowed
   (assert (ok? (to-merging (some (pull-request-at
@@ -249,32 +196,6 @@
                                    (ref none)
                                    (ref (vec))))))
 
-(deftest a-dismissed-change-request-stops-counting
-  (let (approval (approval-at
-                   first-sha
-                   (vec (review-by 1 "r1" verdict/approve first-sha)
-                        (dismissed
-                          (review-by 2 "r2" verdict/changes first-sha)))))
-    (assert (approved? (ref approval)))
-    (assert (= (:changes-requested approval) (vec)))))
-
-(deftest a-dismissal-alone-never-approves
-  (let (approval (approval-at
-                   first-sha
-                   (vec (dismissed
-                          (review-by 1 "r1" verdict/changes first-sha)))))
-    (assert (not (approved? (ref approval))))
-    (assert (= (:approved-by approval) (vec)))
-    (assert (= (:changes-requested approval) (vec)))))
-
-(deftest a-dismissed-approval-stops-counting
-  (assert (not (approved? (ref (approval-at first-sha
-                                            (vec (dismissed (review-by
-                                                              1
-                                                              "r1"
-                                                              verdict/approve
-                                                              first-sha)))))))))
-
 (deftest merging-after-a-dismissal-without-an-approve-is-refused
   (assert (err? (to-merging (some (pull-request-at first-sha
                                                    (vec (dismissed (review-by
@@ -282,3 +203,19 @@
                                                                      "r1"
                                                                      verdict/changes
                                                                      first-sha)))))))))
+
+(deftest merging-with-only-a-behavior-approval-is-refused-naming-design-when-required
+  (let (refused (unwrap-err (check-requirements
+                              (ref (in-review))
+                              (ref (move/advance status/merging))
+                              (ref (some (assoc (pull-request-at first-sha
+                                                                 (vec (review-by
+                                                                        1
+                                                                        "r1"
+                                                                        verdict/approve
+                                                                        first-sha)))
+                                                :design-terms (design-required-terms))))
+                              (ref (vec)))))
+    (assert (= (refusal-code-text refused) (str "not-approved")))
+    (assert (contains? (as-str (refusal->message (ref refused)))
+                       "design review"))))
