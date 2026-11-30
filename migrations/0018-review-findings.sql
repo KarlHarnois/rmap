@@ -3,7 +3,7 @@ CREATE TABLE review_findings (
   review_id INTEGER NOT NULL REFERENCES reviews (id),
   kind TEXT NOT NULL CHECK (kind IN ('blocking', 'non-blocking')),
   file TEXT,
-  line INTEGER CHECK (line IS NULL OR file IS NOT NULL),
+  line INTEGER CHECK (line IS NULL OR (file IS NOT NULL AND line >= 1)),
   text TEXT NOT NULL CHECK (length(trim(text)) > 0)
 );
 

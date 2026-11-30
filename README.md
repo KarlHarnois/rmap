@@ -287,6 +287,7 @@ Refusal codes:
   review-session-required           The reviewer has no live review session for this item. Start one with review start.
   blank-finding                     A finding in the findings document of pr review has blank text. The error names the finding by its place in the document.
   finding-line-without-file         A finding in the findings document of pr review gives a line and no file. The error names the finding by its place in the document.
+  invalid-finding-line              A finding in the findings document of pr review gives a line below 1. The error names the finding by its place in the document.
   approve-with-blocking-finding     An approve holds a blocking finding.
   changes-without-blocking-finding  A changes verdict holds no blocking finding. A behavior review may leave it out only when its review session's latest verdict on some criterion is failed on the head. A design review always needs one.
   not-approved                      Among each reviewer's latest verdict on the pull request's head, none approves or one asks for changes. The error lists the head, approved_by, changes_requested and stale_heads.
