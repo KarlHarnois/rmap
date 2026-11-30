@@ -1,0 +1,60 @@
+(module
+  "Reads and writes the `verdict_carries` table: each carry of a build's verdicts from one head to the next.")
+
+(use ledger/sqlite/values int->sql text->sql)
+(use ledger/model ->item-id ->timestamp)
+(use ledger/model/carries ->carry carry)
+(use ledger/model/pull-requests ->carry-id ->head)
+
+(use ledger/sqlite/connection connection database-error
+                              execute query)
+
+(use ledger/sqlite/rows int-cell rows->values single-row
+                        text-cell)
+
+(export all-carries insert-carry next-carry-id)
+
+(defn next-carry-id (connection)
+  (let-try (rows (query connection
+                        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'verdict_carries'), 0) + 1"
+                        (ref (vec)))
+            row (single-row (ref rows))
+            id (int-cell row 0))
+    (ok (->carry-id :value id))))
+
+(type insert-carry
+  (fn ((ref connection) (ref carry))
+    (result int database-error)))
+
+(defn insert-carry (connection carry)
+  (execute connection
+           "INSERT INTO verdict_carries (id, item_id, from_head, to_head, reason, actor, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+           (ref (vec (int->sql (:value (:id carry)))
+                     (text->sql (as-str (:value (:item carry))))
+                     (text->sql (as-str (:sha (:from carry))))
+                     (text->sql (as-str (:sha (:to carry))))
+                     (text->sql (as-str (:reason carry)))
+                     (text->sql (as-str (:actor carry)))
+                     (text->sql (as-str (:value (:created-at carry))))))))
+
+(defn all-carries (connection)
+  (let-try (rows (query connection
+                        "SELECT id, item_id, from_head, to_head, reason, actor, created_at FROM verdict_carries ORDER BY id"
+                        (ref (vec))))
+    (rows->values (ref rows) row->carry)))
+
+(defn row->carry (row)
+  (let-try (id (int-cell row 0)
+            item (text-cell row 1)
+            from (text-cell row 2)
+            to (text-cell row 3)
+            reason (text-cell row 4)
+            actor (text-cell row 5)
+            created-at (text-cell row 6))
+    (ok (->carry :id (->carry-id :value id)
+                 :item (->item-id :value item)
+                 :from (->head :sha from)
+                 :to (->head :sha to)
+                 :reason reason
+                 :actor actor
+                 :created-at (->timestamp :value created-at)))))

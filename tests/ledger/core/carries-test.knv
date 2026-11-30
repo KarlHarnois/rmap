@@ -1,0 +1,202 @@
+(use ledger/model ->item-id ->session ->timestamp kind
+                  status)
+
+(use ledger/model/sessions ->session-id)
+
+(use ledger/model/pull-requests ->carry-id ->head
+                                ->pr-number ->pull-request
+                                ->review ->review-id
+                                ->review-session review-kind
+                                verdict)
+
+(use ledger/model/criteria ->criterion-verdict
+                           ->criterion-verdict-id
+                           criterion-result)
+
+(use ledger/model/carries ->carry-request ->carry-stamp)
+(use ledger/refusal refusal)
+(use ledger/pull-request-refusals pull-request-refusal)
+(use ledger/carry-refusals carry-refusal)
+(use ledger/core/carries carry-plan-of)
+(use support/items claimed work-item)
+
+(def first-sha "1111111111111111111111111111111111111111")
+
+(def second-sha "2222222222222222222222222222222222222222")
+
+(def third-sha "3333333333333333333333333333333333333333")
+
+(defn merge-carry (pull-request verdicts)
+  (plan-for pull-request verdicts
+            (request first-sha second-sha "clean merge of main")))
+
+(defn plan-for (pull-request verdicts carry-request)
+  (carry-plan-of (ref (build-in-review))
+                 (ref (some pull-request))
+                 (ref verdicts)
+                 (ref carry-request)
+                 (stamp)))
+
+(defn build-in-review ()
+  (assoc (claimed (work-item "rm-0001" kind/build status/in-review))
+         :criteria (vec (str "one") (str "two"))))
+
+(defn stamp ()
+  (->carry-stamp :id (->carry-id :value 1)
+                 :actor (str "controller")
+                 :created-at (->timestamp :value (str "2026-01-04T00:00:00Z"))))
+
+(defn request (from to reason)
+  (->carry-request :item (->item-id :value (str "rm-0001"))
+                   :from (str from)
+                   :to (str to)
+                   :reason (str reason)))
+
+(defn carry-refused (refused)
+  (err (refusal/pull-request (pull-request-refusal/carry refused))))
+
+(defn approved-pull-request ()
+  (pull-request-with (vec (review-by 1 "r1" verdict/approve first-sha))))
+
+(defn pull-request-with (reviews)
+  (->pull-request :item (->item-id :value (str "rm-0001"))
+                  :pr-number (->pr-number :value 12)
+                  :head (head-of second-sha)
+                  :opened-at (->timestamp :value (str "2026-01-02T00:00:00Z"))
+                  :reviews reviews
+                  :review-sessions (vec)))
+
+(defn review-by (id reviewer verdict sha)
+  (->review :id (->review-id :value id)
+            :item (->item-id :value (str "rm-0001"))
+            :session-id (->session-id :value id)
+            :reviewer (->session :name (str reviewer))
+            :kind review-kind/behavior
+            :head (head-of sha)
+            :verdict verdict
+            :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))
+            :findings (vec)
+            :accepted-dismissals (vec)
+            :dismissal none
+            :carried none))
+
+(defn verdict-on (id position sha)
+  (->criterion-verdict :id (->criterion-verdict-id :value id)
+                       :item (->item-id :value (str "rm-0001"))
+                       :position position
+                       :verdict criterion-result/met
+                       :note none
+                       :reviewer (->session :name (str "r1"))
+                       :head (some (head-of sha))
+                       :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))
+                       :carried none))
+
+(defn head-of (sha)
+  (->head :sha (str sha)))
+
+(deftest a-carry-names-both-heads-the-reason-and-the-actor
+  (let (carry (:carry (unwrap-ok (merge-carry (approved-pull-request) (vec)))))
+    (assert (= (:from carry) (head-of first-sha)))
+    (assert (= (:to carry) (head-of second-sha)))
+    (assert (= (:reason carry) (str "clean merge of main")))
+    (assert (= (:actor carry) (str "controller")))))
+
+(deftest a-carry-takes-each-reviewers-latest-review-on-the-source-head
+  (let (pull-request (pull-request-with
+                       (vec (review-by 1 "r1" verdict/changes first-sha)
+                            (review-by 2 "r1" verdict/approve first-sha)
+                            (review-by 3 "r2" verdict/approve first-sha)))
+        plan (unwrap-ok (merge-carry pull-request (vec))))
+    (assert (= (collect (map (iter (:source-reviews plan))
+                          (fn (review) (:value (:id review)))))
+               (vec 3 2)))))
+
+(deftest a-carry-takes-each-criterions-latest-verdict-on-the-source-head
+  (let (verdicts (vec (verdict-on 1 1 third-sha)
+                      (verdict-on 2 1 first-sha)
+                      (verdict-on 3 2 third-sha))
+        plan (unwrap-ok (merge-carry (approved-pull-request) verdicts)))
+    (assert (= (collect (map (iter (:source-verdicts plan))
+                          (fn (verdict) (:value (:id verdict)))))
+               (vec 2)))))
+
+(deftest a-closed-build-carries-nothing
+  (assert (= (carry-plan-of
+               (ref (claimed (work-item "rm-0001" kind/build status/merged)))
+               (ref (some (approved-pull-request)))
+               (ref (vec))
+               (ref (request first-sha second-sha "merge"))
+               (stamp))
+             (err (refusal/item-closed (->item-id :value (str "rm-0001")))))))
+
+(deftest a-build-without-a-pull-request-carries-nothing
+  (assert (= (carry-plan-of (ref (build-in-review))
+                            (ref none)
+                            (ref (vec))
+                            (ref (request first-sha second-sha "merge"))
+                            (stamp))
+             (err (refusal/pull-request
+                    (pull-request-refusal/pr-not-found (->item-id :value (str "rm-0001"))))))))
+
+(deftest a-blank-reason-is-refused
+  (assert (= (plan-for (approved-pull-request)
+                       (vec)
+                       (request first-sha second-sha "  "))
+             (carry-refused carry-refusal/blank-carry-reason))))
+
+(deftest a-carry-goes-only-to-the-current-head
+  (assert (= (plan-for (approved-pull-request)
+                       (vec)
+                       (request first-sha third-sha "merge"))
+             (carry-refused (carry-refusal/carry-target-not-current (head-of
+                                                                      third-sha)
+                                                                    (head-of second-sha))))))
+
+(deftest a-live-review-session-stops-a-carry
+  (let (pull-request (assoc
+                       (approved-pull-request)
+                       :review-sessions (vec (->review-session
+                                               :item (->item-id :value (str "rm-0001"))
+                                               :reviewer (->session :name (str "r2"))
+                                               :kind none
+                                               :started-at (->timestamp
+                                                             :value (str "2026-01-04T00:00:00Z"))
+                                               :end none))))
+    (assert (= (merge-carry pull-request (vec))
+               (carry-refused (carry-refusal/carry-during-review (->session
+                                                                   :name (str "r2"))))))))
+
+(deftest a-reviewed-target-is-refused
+  (let (pull-request (pull-request-with
+                       (vec (review-by 1 "r1" verdict/approve first-sha)
+                            (review-by 2 "r2" verdict/approve second-sha))))
+    (assert (= (merge-carry pull-request (vec))
+               (carry-refused (carry-refusal/carry-target-reviewed (head-of second-sha)))))))
+
+(deftest a-target-with-a-criterion-verdict-is-refused
+  (assert (= (merge-carry (approved-pull-request)
+                          (vec (verdict-on 1 1 second-sha)))
+             (carry-refused (carry-refusal/carry-target-reviewed (head-of second-sha))))))
+
+(deftest a-carry-comes-only-from-the-latest-reviewed-head
+  (let (pull-request (pull-request-with
+                       (vec (review-by 1 "r1" verdict/approve first-sha)
+                            (review-by 2 "r2" verdict/approve third-sha))))
+    (assert (= (merge-carry pull-request (vec))
+               (carry-refused (carry-refusal/carry-source-not-latest (head-of first-sha)
+                                                                     (some (head-of
+                                                                             third-sha))))))))
+
+(deftest a-pull-request-without-reviews-carries-nothing
+  (assert (= (merge-carry (pull-request-with (vec))
+                          (vec))
+             (carry-refused (carry-refusal/carry-source-not-latest (head-of
+                                                                     first-sha)
+                                                                   none)))))
+
+(deftest a-standing-changes-verdict-stops-a-carry
+  (let (pull-request (pull-request-with
+                       (vec (review-by 1 "r1" verdict/approve first-sha)
+                            (review-by 2 "r2" verdict/changes first-sha))))
+    (assert (= (merge-carry pull-request (vec))
+               (carry-refused (carry-refusal/carry-source-not-approved (head-of first-sha)))))))

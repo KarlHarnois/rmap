@@ -50,11 +50,11 @@ Commands:
   item list [--roadmap <name>]
     Lists the items.
   item show <id>
-    Shows one item with its dependencies.
+    Shows one item with its dependencies and the latest verdict on each acceptance criterion, a carried verdict with the head it came from and the carry's reason.
   item edit <id> [--title <text>] [--priority <0 (highest) to 4 (lowest)>] [--description <text>] [--description-file <path|->] [--criterion <text>] [--criteria-file <path|->] [--exclusive] [--not-exclusive]
     Changes an item's title, priority, description, acceptance criteria or exclusivity. Give at least one of the flags. --criterion and --criteria-file replace the whole list. Give only one of --exclusive or --not-exclusive. A finished item takes only a description or criteria change.
   item verify <id> <position> [--met] [--failed] --reviewer <session> [--head <commit sha>] [--note <text>]
-    Records a reviewer session's verdict on one acceptance criterion: --met or --failed, by a live review session of the item that is not the item's work or fix session and not the roadmap's manager. A build needs --head, the pull request's current head. The latest verdict on each criterion counts, and a verdict on an older head stops counting when the head moves.
+    Records a reviewer session's verdict on one acceptance criterion: --met or --failed, by a live review session of the item that is not the item's work or fix session and not the roadmap's manager. A build needs --head, the pull request's current head. The latest verdict on each criterion counts, and a verdict on an older head stops counting when the head moves, unless pr carry copies it to the new head.
   item claim <id> --session <name> [--branch <name>] [--base <branch>]
     Gives a ready item with at least one acceptance criterion to a new session and marks it dispatched. The branch defaults to the session name and the base to the repository's default branch.
   item advance <id> <open|dispatched|reported|in_review|fixing|merging|merged|accepted|dropped> [--kind build]
@@ -219,9 +219,11 @@ Commands:
   pr dismiss <item> --review <review id> --reason <text> --by <session>
     Dismisses a changes review of the build's pull request, by its id, with a reason, while the build is in_review. Only the roadmap's manager session, named by --by, may dismiss, and never a work or fix session of the item. The review stays in the history, but its verdict stops counting toward approval on its head, as if the head had moved. A dismissal never approves: the build still needs an approve from a reviewer on that head, so a fresh reviewer reviews the same head. The reviewer whose review was dismissed may not review that head again. The manager may dismiss at most one review per head; a second dismissal on that head needs --actor user.
   pr head <item> <commit sha>
-    Records a new head for the build's pull request when its branch moved without a fixed report, and moves an in_review or merging build back to in_review. Any live review session ends as superseded, and reviews on older heads stop counting toward its approval.
+    Records a new head for the build's pull request when its branch moved without a fixed report, and moves an in_review or merging build back to in_review. Any live review session ends as superseded, and reviews and criterion verdicts on older heads stop counting toward its approval, unless pr carry copies them to the new head.
+  pr carry <item> --from <commit sha> --to <commit sha> --reason <text>
+    Carries a build's verdicts from --from, the head of its pull request's latest review, to --to, the current head that pr head recorded, when the caller has checked that --to only merges the base branch cleanly into --from. rmap does not read the repository, so that check is the caller's. Each reviewer's latest review on --from that the manager did not dismiss, and each criterion's latest verdict on --from, are copied to --to, marked with the source head and --reason, and count toward approval and acceptance criteria as if given on --to. It is refused when --from has no approve or a reviewer's latest verdict there that the manager did not dismiss asks for changes, when --to already has a review or criterion verdict, when a review session is live, or when --reason is blank. It never moves the item.
   pr show <item>
-    Shows the build's pull request with its reviews and their findings, each dismissed review with who dismissed it, when and why, whether the reviews approve its head, and each live or ended review session with the kind it started with.
+    Shows the build's pull request with its reviews and their findings, each dismissed review with who dismissed it, when and why, each carried review with the head it came from and the carry's reason, whether the reviews approve its head, and each live or ended review session with the kind it started with.
   session end <name> --reason abandoned
     Ends a live session by name. The only reason it records today is abandoned.
 
@@ -316,6 +318,12 @@ Refusal codes:
   blank-rebuttal                    A finding in the findings document of pr review gives rebuts with a blank or missing rebuttal. The error names the finding by its place in the document.
   rebuttal-without-review           A finding in the findings document of pr review gives a rebuttal without rebuts. The error names the finding by its place in the document.
   rebuttal-on-non-blocking          A non-blocking finding in the findings document of pr review rebuts a review. Only a blocking finding may. The error names the finding by its place in the document.
+  blank-carry-reason                pr carry needs a non-blank --reason.
+  carry-target-not-current          pr carry --to names a head other than the pull request's current head in the ledger. Record the new head with pr head first.
+  carry-during-review               A review session is live on the item, so pr carry carries nothing.
+  carry-target-reviewed             The --to head already has a review or a criterion verdict, carried or given.
+  carry-source-not-latest           pr carry --from names a head other than the head of the pull request's latest review.
+  carry-source-not-approved         Among each reviewer's latest verdict on the --from head, none approves or one asks for changes.
   criteria-unmet                    A build needs a met verdict on the pull request's current head for every acceptance criterion before it can move to merging. The error lists each criterion without one or with failed.
   verifier-not-reviewer             The verifier has no live review session for this item. Start one with review start.
   verifier-is-worker                The verifier is a work or fix session of the item, live or ended.
