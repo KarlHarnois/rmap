@@ -1,13 +1,19 @@
 (module
-  "Changes a roadmap's max active cap and manager session in one transaction with their events.")
+  "Changes a roadmap's max active cap and manager session in one transaction with their events. A new manager takes the unread deliveries, and the item notices sent to the former manager are cleared.")
 
 (use ledger/model roadmap timestamp)
 (use ledger/model/events event-draft)
-(use ledger/model/roadmap-changes roadmap-change)
+(use ledger/model/item-notices item-notice)
+
+(use ledger/model/roadmap-changes ->manager-handover
+                                  roadmap-change)
+
 (use ledger/core/roadmap-changes changed-roadmap)
 (use ledger/roadmap-events roadmap-settings-events)
 (use ledger/sqlite/roadmaps update-roadmap-settings)
 (use ledger/sqlite/delivery-redirects redirect-unread-deliveries)
+(use ledger/sqlite/item-notices clear-roadmap-item-notices)
+(use ledger/sqlite/connection connection database-error)
 (use ledger/operations/lookups roadmap-required)
 
 (use ledger/operations/transaction in-transaction now record
@@ -52,13 +58,31 @@
             redelivered (redirect-unread-deliveries (ref (:connection
                                                            transaction))
                                                     (ref after))
+            cleared (clear-former-manager-notices (ref (:connection
+                                                         transaction))
+                                                  (ref before)
+                                                  (ref after))
             _ (record-all transaction
-                          (roadmap-settings-events (ref before)
-                                                   (ref after)
-                                                   (ref redelivered))))
+                          (roadmap-settings-events
+                            (ref before)
+                            (ref after)
+                            (ref (->manager-handover
+                                   :redelivered redelivered
+                                   :cleared-notices cleared)))))
     (ok (->roadmap-update :earlier before
                           :roadmap after
                           :changed-at (some (now transaction))))))
+
+(type clear-former-manager-notices
+  (fn ((ref connection)
+       (ref roadmap)
+       (ref roadmap))
+    (result (vec item-notice) database-error)))
+
+(defn clear-former-manager-notices (connection before after)
+  (if (= (:manager before) (:manager after))
+    (ok (vec))
+    (clear-roadmap-item-notices connection after)))
 
 (type record-all
   (fn ((ref transaction) (vec event-draft))

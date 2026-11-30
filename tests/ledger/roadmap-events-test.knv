@@ -1,12 +1,16 @@
 (use json/value copy-of field json->entries json->int
                 json->items json->text)
 
-(use ledger/model ->decision-id ->roadmap ->roadmap-id
-                  ->session ->timestamp design-gate
-                  roadmap-status)
+(use ledger/model ->decision-id ->item-id ->roadmap
+                  ->roadmap-id ->session ->timestamp
+                  design-gate roadmap-status)
 
 (use ledger/model/events event-type)
-(use ledger/model/roadmap-changes ->redelivery)
+(use ledger/model/item-notices ->item-notice ->notice-kind)
+
+(use ledger/model/roadmap-changes ->manager-handover
+                                  ->redelivery)
+
 (use ledger/model/rulings ->ruling-id)
 
 (use ledger/roadmap-events roadmap-max-active-changed
@@ -43,8 +47,20 @@
              :design-gate design-gate/required
              :max-design-rounds none))
 
-(defn nothing-redelivered ()
-  (->redelivery :decisions (vec) :rulings (vec)))
+(defn nothing-handed-over ()
+  (handover-of (->redelivery :decisions (vec) :rulings (vec))
+               (vec)))
+
+(defn handover-of (redelivered cleared)
+  (->manager-handover :redelivered redelivered
+                      :cleared-notices cleared))
+
+(defn cleared-kinds (payload)
+  (collect (map (iter (unwrap (json->items (unwrap (field
+                                                     (ref payload)
+                                                     "cleared_item_notices")))))
+                (fn (notice)
+                  (unwrap (json->text (unwrap (field notice "kind"))))))))
 
 (defn redelivered-ids (payload key)
   (collect (map (iter (unwrap (json->items (unwrap (-> (ref payload)
@@ -105,7 +121,7 @@
                      :manager (->session :name (str "m2")))
         drafts (roadmap-settings-events (ref before)
                                         (ref after)
-                                        (ref (nothing-redelivered)))
+                                        (ref (nothing-handed-over)))
         draft (unwrap (first drafts))
         payload (copy-of (ref (:payload draft))))
     (assert (= (len drafts) 1))
@@ -124,7 +140,7 @@
                      :max-active (some 2))
         types (collect (map (iter (roadmap-settings-events (ref before)
                                                            (ref after)
-                                                           (ref (nothing-redelivered))))
+                                                           (ref (nothing-handed-over))))
                             (fn (draft) (clone (:type draft))))))
     (assert (= types
                (vec event-type/roadmap-max-active-changed
@@ -137,10 +153,30 @@
         drafts (roadmap-settings-events
                  (ref before)
                  (ref after)
-                 (ref (->redelivery :decisions (vec (->decision-id :value (str "dc-0001")))
-                                    :rulings (vec (->ruling-id :value (str "ru-0001"))))))
+                 (ref (handover-of (->redelivery
+                                     :decisions (vec (->decision-id :value (str "dc-0001")))
+                                     :rulings (vec (->ruling-id :value (str "ru-0001"))))
+                                   (vec))))
         payload (copy-of (ref (:payload (unwrap (first drafts))))))
     (assert (= (redelivered-ids payload "decisions")
                (vec (str "dc-0001"))))
     (assert (= (redelivered-ids payload "rulings")
                (vec (str "ru-0001"))))))
+
+(deftest a-manager-change-lists-the-item-notices-it-cleared
+  (let (before (roadmap-in roadmap-status/active)
+        after (assoc (clone before)
+                     :manager (->session :name (str "m2")))
+        cleared (->item-notice :item (->item-id :value (str "rm-0001"))
+                               :kind (->notice-kind :value (str "stall"))
+                               :count 3
+                               :notified-at (->timestamp :value (str "t1")))
+        drafts (roadmap-settings-events (ref before)
+                                        (ref after)
+                                        (ref (handover-of (->redelivery
+                                                            :decisions (vec)
+                                                            :rulings (vec))
+                                                          (vec cleared))))
+        payload (copy-of (ref (:payload (unwrap (first drafts))))))
+    (assert (= (cleared-kinds payload)
+               (vec (str "stall"))))))

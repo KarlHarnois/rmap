@@ -1,11 +1,12 @@
 (module
-  "Lists items and shows one item with its dependencies, children, pull request and the decisions it raised.")
+  "Lists items and shows one item with its dependencies, children, pull request, the decisions it raised and the notices about it sent to the roadmap's manager.")
 
 (use ledger/model dep external-blocker item item-id
                   snapshot)
 
 (use ledger/model/criteria criterion-status)
 (use ledger/model/follow-ups follow-up)
+(use ledger/model/item-notices item-notice)
 
 (use ledger/core/index index-of ledger-index
                        with-shown-status)
@@ -16,6 +17,7 @@
 (use ledger/sqlite/snapshot load-snapshot)
 (use ledger/sqlite/criterion-verdicts criterion-verdicts-for)
 (use ledger/sqlite/follow-ups follow-ups-of)
+(use ledger/sqlite/item-notices item-notices-of)
 (use ledger/core/criterion-statuses criterion-statuses)
 
 (use ledger/operations/transaction in-read-transaction
@@ -29,7 +31,8 @@
 (use ledger/model/decisions decision)
 (use ledger/sqlite/raised-decisions decisions-raised-by)
 
-(export ->item-detail item-detail list-items show-item)
+(export ->item-detail detail-within item-detail list-items
+        show-item)
 
 (defstruct item-detail
   :item item
@@ -39,7 +42,8 @@
   :proposals (vec follow-up)
   :pull-request (option pull-request)
   :external-blockers (vec external-blocker)
-  :decisions (vec decision))
+  :decisions (vec decision)
+  :notices (vec item-notice))
 
 (type list-items
   (fn ((ref settings) (option string))
@@ -61,6 +65,31 @@
       (detail-within (ref (:connection transaction))
                      (ref id)))))
 
+(type detail-within
+  (fn ((ref connection) (ref item-id))
+    (result item-detail failure)))
+
+(defn detail-within (connection id)
+  (let-try (snapshot (load-snapshot connection)
+            item (existing (ref snapshot) id)
+            pull-request (pull-request-for connection id)
+            verdicts (criterion-verdicts-for connection id)
+            proposals (follow-ups-of connection id)
+            decisions (decisions-raised-by connection id)
+            notices (item-notices-of connection id))
+    (let (index (index-of (ref snapshot))
+          statuses (criterion-statuses (ref item) (ref verdicts)))
+      (ok (->item-detail :item (with-shown-status (ref index) (ref item))
+                         :deps (deps-of (ref snapshot) id)
+                         :children (children-of (ref snapshot) (ref index) id)
+                         :criterion-statuses statuses
+                         :proposals proposals
+                         :pull-request pull-request
+                         :external-blockers (external-blockers-of (ref snapshot)
+                                                                  id)
+                         :decisions decisions
+                         :notices notices)))))
+
 (defn items-within (connection roadmap)
   (let-try (scope (scope-named connection roadmap)
             snapshot (load-snapshot connection))
@@ -72,29 +101,6 @@
                     (fn (item) (in-scope? item scope)))
                   (fn (item)
                     (with-shown-status (ref index) item))))))
-
-(type detail-within
-  (fn ((ref connection) (ref item-id))
-    (result item-detail failure)))
-
-(defn detail-within (connection id)
-  (let-try (snapshot (load-snapshot connection)
-            item (existing (ref snapshot) id)
-            pull-request (pull-request-for connection id)
-            verdicts (criterion-verdicts-for connection id)
-            proposals (follow-ups-of connection id)
-            decisions (decisions-raised-by connection id))
-    (let (index (index-of (ref snapshot))
-          statuses (criterion-statuses (ref item) (ref verdicts)))
-      (ok (->item-detail :item (with-shown-status (ref index) (ref item))
-                         :deps (deps-of (ref snapshot) id)
-                         :children (children-of (ref snapshot) (ref index) id)
-                         :criterion-statuses statuses
-                         :proposals proposals
-                         :pull-request pull-request
-                         :external-blockers (external-blockers-of (ref snapshot)
-                                                                  id)
-                         :decisions decisions)))))
 
 (type children-of
   (fn ((ref snapshot)
