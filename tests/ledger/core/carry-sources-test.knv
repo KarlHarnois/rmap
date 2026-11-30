@@ -1,0 +1,108 @@
+(use support/design-terms design-off-terms)
+(use ledger/model ->item-id ->session ->timestamp)
+(use ledger/model/sessions ->session-id)
+(use ledger/model/dismissals ->dismissal)
+
+(use ledger/model/pull-requests ->head ->pr-number
+                                ->pull-request ->review
+                                ->review-id review-kind
+                                verdict)
+
+(use ledger/model/criteria ->criterion-verdict
+                           ->criterion-verdict-id
+                           criterion-result)
+
+(use ledger/refusal carry-refusal pull-request-refusal
+                    refusal)
+
+(use ledger/core/carry-sources source-reviews
+                               source-verdicts)
+
+(def first-sha "1111111111111111111111111111111111111111")
+
+(def second-sha "2222222222222222222222222222222222222222")
+
+(defn reviewed-ids (reviews)
+  (map-ok (source-reviews (ref (pull-request-with reviews))
+                          (ref (head-of first-sha)))
+          (fn (carried)
+            (collect (map (iter carried)
+                       (fn (review) (:value (:id review))))))))
+
+(defn pull-request-with (reviews)
+  (->pull-request :item (->item-id :value (str "rm-0001"))
+                  :pr-number (->pr-number :value 12)
+                  :head (head-of second-sha)
+                  :opened-at (->timestamp :value (str "2026-01-02T00:00:00Z"))
+                  :reviews reviews
+                  :review-sessions (vec)
+                  :design-terms (design-off-terms)))
+
+(defn review-by (id reviewer verdict)
+  (->review :id (->review-id :value id)
+            :item (->item-id :value (str "rm-0001"))
+            :session-id (->session-id :value id)
+            :reviewer (->session :name (str reviewer))
+            :kind review-kind/design
+            :head (head-of first-sha)
+            :verdict verdict
+            :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))
+            :findings (vec)
+            :accepted-dismissals (vec)
+            :dismissal none
+            :carried none))
+
+(defn verdict-on (id position sha)
+  (->criterion-verdict :id (->criterion-verdict-id :value id)
+                       :item (->item-id :value (str "rm-0001"))
+                       :position position
+                       :verdict criterion-result/failed
+                       :note none
+                       :reviewer (->session :name (str "r1"))
+                       :head (some (head-of sha))
+                       :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))
+                       :carried none))
+
+(defn head-of (sha)
+  (->head :sha (str sha)))
+
+(deftest an-approved-head-gives-each-reviewers-latest-review
+  (assert (= (reviewed-ids (vec (review-by 1 "r1" verdict/approve)
+                                (review-by 2 "r2" verdict/approve)))
+             (ok (vec 2 1)))))
+
+(deftest a-changes-verdict-that-a-later-approve-replaced-does-not-stop-a-carry
+  (assert (= (reviewed-ids (vec (review-by 1 "r1" verdict/changes)
+                                (review-by 2 "r1" verdict/approve)))
+             (ok (vec 2)))))
+
+(deftest a-standing-changes-verdict-stops-a-carry
+  (assert (= (reviewed-ids (vec (review-by 1 "r1" verdict/approve)
+                                (review-by 2 "r2" verdict/changes)))
+             (err (refusal/pull-request (pull-request-refusal/carry (carry-refusal/carry-source-not-approved
+                                                                      (head-of first-sha))))))))
+
+(deftest a-failed-criterion-verdict-carries-as-it-stands
+  (let (carried (source-verdicts (ref (vec (verdict-on 1 1 first-sha)
+                                           (verdict-on 2 2 second-sha)))
+                                 (ref (head-of first-sha))))
+    (assert (= (collect (map (iter carried)
+                          (fn (verdict) (:value (:id verdict)))))
+               (vec 1)))))
+
+(deftest a-dismissed-review-does-not-carry
+  (let (dismissed (assoc (review-by 2 "r2" verdict/changes)
+                         :dismissal (some (->dismissal
+                                            :by (->session :name (str "m1"))
+                                            :at (->timestamp :value (str "2026-01-04T00:00:00Z"))
+                                            :reason (str "the finding is wrong")))))
+    (assert (= (reviewed-ids (vec (review-by 1 "r1" verdict/approve) dismissed))
+               (ok (vec 1))))))
+
+(deftest a-later-verdict-on-another-head-does-not-hide-the-source-verdict
+  (let (carried (source-verdicts (ref (vec (verdict-on 1 1 first-sha)
+                                           (verdict-on 2 1 second-sha)))
+                                 (ref (head-of first-sha))))
+    (assert (= (collect (map (iter carried)
+                          (fn (verdict) (:value (:id verdict)))))
+               (vec 1)))))

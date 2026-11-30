@@ -1,0 +1,64 @@
+(module
+  "Copies the `reviews` and `criterion_verdicts` rows a carry takes to its target head, each copy pointing at its carry and at the row it came from.")
+
+(use ledger/sqlite/values int->sql text->sql)
+(use ledger/model/carries carry carry-plan)
+(use ledger/model/criteria criterion-verdict)
+(use ledger/model/pull-requests review)
+
+(use ledger/sqlite/connection connection database-error
+                              execute)
+
+(use ledger/sqlite/rows try-each)
+
+(export copy-criterion-verdicts copy-reviews)
+
+(type copy-reviews
+  (fn ((ref connection) (ref carry-plan))
+    (result unit database-error)))
+
+(defn copy-reviews (connection plan)
+  (try-each (:source-reviews plan)
+    (fn (review)
+      (copy-review connection (ref (:carry plan)) review))))
+
+(type copy-criterion-verdicts
+  (fn ((ref connection) (ref carry-plan))
+    (result unit database-error)))
+
+(defn copy-criterion-verdicts (connection plan)
+  (try-each (:source-verdicts plan)
+    (fn (verdict)
+      (copy-criterion-verdict connection
+                              (ref (:carry plan))
+                              verdict))))
+
+(type copy-review
+  (fn ((ref connection)
+       (ref carry)
+       (ref review))
+    (result int database-error)))
+
+(defn copy-review (connection carry review)
+  (execute connection
+           (as-str (str "INSERT INTO reviews (item_id, session_id, kind, head_sha, verdict, created_at, carry_id, carried_from_review_id)"
+                        " SELECT item_id, session_id, kind, ?2, verdict, ?3, ?4, id FROM reviews WHERE id = ?1"))
+           (ref (vec (int->sql (:value (:id review)))
+                     (text->sql (as-str (:sha (:to carry))))
+                     (text->sql (as-str (:value (:created-at carry))))
+                     (int->sql (:value (:id carry)))))))
+
+(type copy-criterion-verdict
+  (fn ((ref connection)
+       (ref carry)
+       (ref criterion-verdict))
+    (result int database-error)))
+
+(defn copy-criterion-verdict (connection carry verdict)
+  (execute connection
+           (as-str (str "INSERT INTO criterion_verdicts (item_id, position, verdict, note, reviewer_session_id, head, created_at, carry_id, carried_from_verdict_id)"
+                        " SELECT item_id, position, verdict, note, reviewer_session_id, ?2, ?3, ?4, id FROM criterion_verdicts WHERE id = ?1"))
+           (ref (vec (int->sql (:value (:id verdict)))
+                     (text->sql (as-str (:sha (:to carry))))
+                     (text->sql (as-str (:value (:created-at carry))))
+                     (int->sql (:value (:id carry)))))))

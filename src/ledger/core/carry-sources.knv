@@ -1,0 +1,80 @@
+(module
+  "Decides which of a build's verdicts a carry copies: each reviewer's latest review the manager did not dismiss and each criterion's latest verdict on the head of the pull request's latest review, when one of those reviews approves and none asks for changes.")
+
+(use ledger/model/criteria criterion-verdict)
+
+(use ledger/model/pull-requests approval head pull-request
+                                review)
+
+(use ledger/refusal carry-refusal pull-request-refusal
+                    refusal)
+
+(use ledger/core/approvals approval-of)
+(use ledger/core/head-reviews latest-on-head)
+(use ledger/core/criterion-statuses latest-per-position)
+
+(export carry-refused source-reviews source-verdicts)
+
+(type source-reviews
+  (fn ((ref pull-request) (ref head))
+    (result (vec review) refusal)))
+
+(defn source-reviews (pull-request source)
+  (let-try (_ (check-latest-reviewed pull-request source))
+    (approved-reviews pull-request source)))
+
+(type source-verdicts
+  (fn ((ref (vec criterion-verdict))
+       (ref head))
+    (vec criterion-verdict)))
+
+(defn source-verdicts (verdicts source)
+  (let (on-source (some (clone source))
+        given-on-source (collect (map (filter (iter verdicts)
+                                        (fn (verdict)
+                                          (= (ref (:head verdict))
+                                             (ref on-source))))
+                                      clone)))
+    (latest-per-position (ref given-on-source))))
+
+(defn carry-refused (refused)
+  (refusal/pull-request (pull-request-refusal/carry refused)))
+
+(type check-latest-reviewed
+  (fn ((ref pull-request) (ref head))
+    (result unit refusal)))
+
+(defn check-latest-reviewed (pull-request source)
+  (let (latest (map-some (last (:reviews pull-request))
+                 (fn (review) (clone (:head review)))))
+    (if (= (ref latest)
+           (ref (some (clone source))))
+      (ok (do))
+      (err (carry-refused (carry-refusal/carry-source-not-latest (clone source)
+                                                                 latest))))))
+
+(type approved-reviews
+  (fn ((ref pull-request) (ref head))
+    (result (vec review) refusal)))
+
+(defn approved-reviews (pull-request source)
+  (let (at-source (assoc (clone pull-request) :head (clone source)))
+    (if (carriable? (ref (approval-of (ref at-source))))
+      (ok (undismissed (latest-on-head (ref at-source))))
+      (err (carry-refused (carry-refusal/carry-source-not-approved (clone source)))))))
+
+(type undismissed
+  (fn ((vec review)) (vec review)))
+
+(defn undismissed (reviews)
+  (collect (map (filter (iter reviews)
+                  (fn (review)
+                    (none? (:dismissal review))))
+                clone)))
+
+(type carriable?
+  (fn ((ref approval)) bool))
+
+(defn carriable? (approval)
+  (and (empty? (:changes-requested approval))
+       (not (empty? (:approved-by approval)))))

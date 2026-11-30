@@ -10,7 +10,8 @@
 (use ledger/model kind status)
 (use support/items claimed work-item)
 
-(use ledger/model/pull-requests ->head ->pr-number
+(use ledger/model/pull-requests ->carried-review ->carry-id
+                                ->head ->pr-number
                                 ->pull-request
                                 ->recorded-head
                                 ->recorded-review ->review
@@ -20,7 +21,32 @@
 (use cli/pr-json optional-pull-request->json
                  pr-reply-fields)
 
+(use ledger/model/carries ->carried-verdicts ->carry)
+
 (def sha "1111111111111111111111111111111111111111")
+
+(defn carried-reply ()
+  (object
+    (pr-reply-fields
+      (pr-reply/carried
+        (->carried-verdicts
+          :carry (->carry :id (->carry-id :value 4)
+                          :item (->item-id :value (str "rm-0001"))
+                          :from (->head :sha (str sha))
+                          :to (->head :sha (str "2222222222222222222222222222222222222222"))
+                          :reason (str "merge main")
+                          :actor (str "controller")
+                          :created-at (->timestamp :value (str "2026-01-04T00:00:00Z")))
+          :item (claimed (work-item "rm-0001" kind/build status/in-review))
+          :pull-request (pull-request-with (vec))
+          :copied-reviews (vec (assoc
+                                 (review-by "r1" verdict/approve)
+                                 :carried (some (->carried-review
+                                                  :carry (->carry-id :value 4)
+                                                  :source (->review-id :value 1)
+                                                  :from (->head :sha (str sha))
+                                                  :reason (str "merge main")))))
+          :copied-verdicts (vec))))))
 
 (defn review-by (reviewer verdict)
   (->review :id (->review-id :value 1)
@@ -33,7 +59,8 @@
             :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))
             :findings (vec)
             :accepted-dismissals (vec)
-            :dismissal none))
+            :dismissal none
+            :carried none))
 
 (defn shown (reviews)
   (copy-of (unwrap (field (ref (object (pr-reply-fields (pr-reply/shown (pull-request-with
@@ -121,3 +148,20 @@
                                                                       (vec))))))
                            (fn (entry) (clone (first entry)))))
              (vec (str "item") (str "pull_request")))))
+
+(deftest a-carry-lists-the-carry-the-item-the-pull-request-and-the-copied-rows
+  (assert (= (keys-of (carried-reply))
+             (vec (str "carry")
+                  (str "criterion_verdicts")
+                  (str "item")
+                  (str "pull_request")
+                  (str "reviews")))))
+
+(deftest a-carry-lists-each-review-it-copied
+  (let (reply (carried-reply)
+        reviews (unwrap (json->items (ref (unwrap (field (ref reply)
+                                                         "reviews")))))
+        review (copy-of (unwrap (first reviews))))
+    (assert (= (len reviews) 1))
+    (assert (= (json->int (ref (unwrap (field (ref review) "carry_id"))))
+               (some 4)))))

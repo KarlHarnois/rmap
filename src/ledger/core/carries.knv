@@ -1,0 +1,128 @@
+(module
+  "Decides whether a build's verdicts on its last reviewed head may carry to its pull request's current head: the build is open, the reason is not blank, the target is the current head with no review or verdict of its own, and no review session is live.")
+
+(use ledger/model item)
+(use ledger/model/criteria criterion-verdict)
+
+(use ledger/model/carries ->carry ->carry-plan carry
+                          carry-plan carry-request
+                          carry-stamp)
+
+(use ledger/model/pull-requests head pull-request review)
+(use ledger/refusal carry-refusal refusal)
+(use ledger/core/heads head-of)
+(use ledger/core/phases finished?)
+(use ledger/core/pull-requests present-pull-request)
+
+(use ledger/core/carry-sources carry-refused source-reviews
+                               source-verdicts)
+
+(export carry-plan-of)
+
+(type carry-plan-of
+  (fn ((ref item)
+       (ref (option pull-request))
+       (ref (vec criterion-verdict))
+       (ref carry-request)
+       carry-stamp)
+    (result carry-plan refusal)))
+
+(defn carry-plan-of (item pull-request verdicts request stamp)
+  (let-try (_ (check-open item)
+            present (present-pull-request item pull-request)
+            _ (check-reason request)
+            to (current-target (ref present)
+                               (ref (:to request)))
+            from (head-of (ref (:from request)))
+            _ (check-no-live-review (ref present))
+            _ (check-unreviewed (ref present) verdicts (ref to))
+            reviews (source-reviews (ref present) (ref from)))
+    (let (verdicts-on-source (source-verdicts verdicts (ref from)))
+      (ok (->carry-plan :carry (carry-of request from to stamp)
+                        :source-reviews reviews
+                        :source-verdicts verdicts-on-source)))))
+
+(type check-open
+  (fn ((ref item)) (result unit refusal)))
+
+(defn check-open (item)
+  (if (finished? (:status item))
+    (err (refusal/item-closed (clone (:id item))))
+    (ok (do))))
+
+(type check-reason
+  (fn ((ref carry-request))
+    (result unit refusal)))
+
+(defn check-reason (request)
+  (if (empty? (trim (as-str (:reason request))))
+    (err (carry-refused carry-refusal/blank-carry-reason))
+    (ok (do))))
+
+(type current-target
+  (fn ((ref pull-request) (ref string))
+    (result head refusal)))
+
+(defn current-target (pull-request text)
+  (let-try (named (head-of text))
+    (if (= (ref named)
+           (ref (:head pull-request)))
+      (ok named)
+      (err (carry-refused (carry-refusal/carry-target-not-current named
+                                                                  (clone (:head pull-request))))))))
+
+(type check-no-live-review
+  (fn ((ref pull-request))
+    (result unit refusal)))
+
+(defn check-no-live-review (pull-request)
+  (match (find (iter (:review-sessions pull-request))
+           (fn (session) (none? (:end session))))
+    ((some live)
+     (err (carry-refused (carry-refusal/carry-during-review (clone (:reviewer
+                                                                     live))))))
+    (none (ok (do)))))
+
+(type check-unreviewed
+  (fn ((ref pull-request)
+       (ref (vec criterion-verdict))
+       (ref head))
+    (result unit refusal)))
+
+(defn check-unreviewed (pull-request verdicts target)
+  (if (or (reviewed-at? (ref (:reviews pull-request)) target)
+          (verified-at? verdicts target))
+    (err (carry-refused (carry-refusal/carry-target-reviewed (clone target))))
+    (ok (do))))
+
+(type reviewed-at?
+  (fn ((ref (vec review)) (ref head))
+    bool))
+
+(defn reviewed-at? (reviews target)
+  (any? (iter reviews)
+    (fn (review)
+      (= (ref (:head review)) target))))
+
+(type verified-at?
+  (fn ((ref (vec criterion-verdict))
+       (ref head))
+    bool))
+
+(defn verified-at? (verdicts target)
+  (any? (iter verdicts)
+    (fn (verdict)
+      (= (ref (:head verdict))
+         (ref (some (clone target)))))))
+
+(type carry-of
+  (fn ((ref carry-request) head head carry-stamp) carry))
+
+(defn carry-of (request from to stamp)
+  (->carry :id (clone (:id stamp))
+           :item (clone (:item request))
+           :from from
+           :to to
+           :reason (clone (:reason request))
+           :actor (clone (:actor stamp))
+           :created-at (clone (:created-at stamp))))
