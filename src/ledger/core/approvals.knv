@@ -1,12 +1,15 @@
 (module
-  "Works out whether the reviews on a pull request's current head approve it, who still blocks it, and which review kinds it still needs: with the design review required, a behavior approval and a design approval or a waiver of it on that head, with no undismissed changes verdict of either kind; with it off, one approval of either kind and no changes verdict, and no kind is named as missing.")
+  "Works out whether the reviews on a pull request's current head approve it, who still blocks it, and which review kinds it still needs: with the design review required, a behavior approval and a design approval or a waiver of it on that head, with no undismissed changes verdict of either kind; with it off, one approval of either kind and no undismissed changes verdict that a waiver does not cover, and a design review after any granted design round.")
 
-(use ledger/model decision-id design-gate session timestamp)
+(use ledger/model decision-id design-gate session)
 (use ledger/model/items review-kind)
 
 (use ledger/model/pull-requests ->approval ->kind-approval
                                 approval kind-approval
                                 pull-request review verdict)
+
+(use ledger/core/granted-rounds granted-round-reviews
+                                pending-round-kinds)
 
 (use ledger/core/head-reviews latest-on-head reviewers-with
                               stale-heads)
@@ -19,12 +22,15 @@
 
 (defn approval-of (pull-request)
   (let (latest (latest-on-head pull-request)
-        behavior (kind-approval-of (ref latest) review-kind/behavior none)
-        design (kind-approval-of (ref (granted-round-reviews
-                                        latest
-                                        (ref (:round-granted-at (:design-terms pull-request)))))
+        granted (clone (:round-granted-at (:design-terms pull-request)))
+        behavior (kind-approval-of (ref latest)
+                                   review-kind/behavior none
+                                   false)
+        design (kind-approval-of (ref (granted-round-reviews latest
+                                                             (ref granted)))
                                  review-kind/design
-                                 (waiver-on-head pull-request)))
+                                 (waiver-on-head pull-request)
+                                 (some? granted)))
     (->approval :pr-number (clone (:pr-number pull-request))
                 :head (clone (:head pull-request))
                 :approved-by (reviewers-with (ref latest) verdict/approve none)
@@ -41,7 +47,8 @@
 (defn approved? (approval)
   (match (:design-review approval)
     (design-gate/required (empty? (unapproved-kinds approval)))
-    (design-gate/off (either-kind-approved? approval))))
+    (design-gate/off (and (either-kind-approved? approval)
+                          (empty? (missing-kinds approval))))))
 
 (type missing-kinds
   (fn ((ref approval)) (vec review-kind)))
@@ -49,7 +56,7 @@
 (defn missing-kinds (approval)
   (match (:design-review approval)
     (design-gate/required (unapproved-kinds approval))
-    (design-gate/off (vec))))
+    (design-gate/off (pending-round-kinds approval))))
 
 (type kind-approved?
   (fn ((ref kind-approval)) bool))
@@ -77,27 +84,6 @@
           (when (not (contains? reviewers (clone reviewer)))
             (push! reviewers (clone reviewer))))))
     reviewers))
-
-(type granted-round-reviews
-  (fn ((ref (vec review))
-       (ref (option timestamp)))
-    (vec review)))
-
-(defn granted-round-reviews (latest granted)
-  (collect (map (filter (iter latest)
-                  (fn (review) (in-granted-round? review granted)))
-                clone)))
-
-(type in-granted-round?
-  (fn ((ref review) (ref (option timestamp)))
-    bool))
-
-(defn in-granted-round? (review granted)
-  (match granted
-    ((some at)
-     (> (ref (:value (:created-at review)))
-        (ref (:value at))))
-    (none true)))
 
 (type unapproved-kinds
   (fn ((ref approval)) (vec review-kind)))
@@ -127,14 +113,19 @@
 (type kind-approval-of
   (fn ((ref (vec review))
        review-kind
-       (option decision-id))
+       (option decision-id)
+       bool)
     kind-approval))
 
-(defn kind-approval-of (latest kind waiver)
-  (->kind-approval
-    :approved-by (reviewers-with latest verdict/approve (some kind))
-    :changes-requested (reviewers-with latest verdict/changes (some kind))
-    :waived-by waiver))
+(defn kind-approval-of (latest kind waiver granted)
+  (let (approved-by (reviewers-with latest verdict/approve (some kind))
+        changes-requested (reviewers-with latest verdict/changes (some kind)))
+    (->kind-approval :round-pending (and granted
+                                         (empty? approved-by)
+                                         (empty? changes-requested))
+                     :approved-by approved-by
+                     :changes-requested changes-requested
+                     :waived-by waiver)))
 
 (type waiver-on-head
   (fn ((ref pull-request))
