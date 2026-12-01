@@ -1,0 +1,98 @@
+(module
+  "Checks that each proposal draft is complete enough to become an item, that no two share an id, that none lists an after id twice, and that none is an epic under an epic.")
+
+(use ledger/model item-id kind)
+(use ledger/model/follow-ups follow-up-draft)
+(use ledger/refusal proposal-refusal refusal)
+(use ledger/core/criteria check-criteria)
+(use ledger/core/follow-up-after-checks check-after-each)
+(use ledger/core/priorities check-priority)
+
+(export check-drafts)
+
+(type check-drafts
+  (fn ((ref (vec follow-up-draft))
+       (option item-id))
+    (result unit refusal)))
+
+(defn check-drafts (drafts parent)
+  (let-try (_ (check-each drafts)
+            _ (check-ids drafts)
+            _ (check-after-each drafts))
+    (check-epic-placement drafts (ref parent))))
+
+(defn check-each (drafts)
+  (loop (index 0)
+    (if (< index (len drafts))
+      (let-try (_ (check-draft (at drafts index)))
+        (recur (inc index)))
+      (ok (do)))))
+
+(type check-draft
+  (fn ((ref follow-up-draft))
+    (result unit refusal)))
+
+(defn check-draft (draft)
+  (cond
+    ((blank? (ref (:id draft)))
+     (err (refusal/proposal (proposal-refusal/proposal-incomplete (str "a proposal has an empty id")))))
+    ((blank? (ref (:title draft)))
+     (err (refusal/proposal
+            (proposal-refusal/proposal-incomplete
+              (str "the proposal " (:id draft) " has an empty title")))))
+    ((blank? (ref (:description draft)))
+     (err (refusal/proposal (proposal-refusal/proposal-incomplete (str "the proposal "
+                                                                       (:id
+                                                                         draft)
+                                                                       " has an empty description")))))
+    (else (check-content draft))))
+
+(type check-content
+  (fn ((ref follow-up-draft))
+    (result unit refusal)))
+
+(defn check-content (draft)
+  (let-try (_ (check-criteria (ref (:criteria draft))))
+    (check-priority (:priority draft))))
+
+(defn check-ids (drafts)
+  (match (find (iter drafts)
+           (fn (draft) (repeated? drafts draft)))
+    ((some draft)
+     (err (refusal/proposal (proposal-refusal/proposal-duplicate (clone (:id draft))))))
+    (none (ok (do)))))
+
+(type repeated?
+  (fn ((ref (vec follow-up-draft))
+       (ref follow-up-draft))
+    bool))
+
+(defn repeated? (drafts draft)
+  (> (count (filter (iter drafts)
+              (fn (other)
+                (= (ref (:id other)) (ref (:id draft))))))
+     1))
+
+(defn check-epic-placement (drafts parent)
+  (match parent
+    ((some _) (check-no-epics drafts))
+    (none (ok (do)))))
+
+(defn check-no-epics (drafts)
+  (match (find (iter drafts)
+           (fn (draft) (epic? draft)))
+    ((some draft)
+     (err (refusal/proposal (proposal-refusal/proposal-incomplete (str "the proposal "
+                                                                       (:id
+                                                                         draft)
+                                                                       " cannot be an epic because the source item belongs to an epic")))))
+    (none (ok (do)))))
+
+(type epic?
+  (fn ((ref follow-up-draft)) bool))
+
+(defn epic? (draft)
+  (= (:kind draft) kind/epic))
+
+(defn blank? (text)
+  (empty? (trim (as-str text))))

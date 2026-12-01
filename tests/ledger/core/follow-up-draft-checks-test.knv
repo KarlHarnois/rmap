@@ -1,0 +1,62 @@
+(use ledger/model kind)
+(use ledger/refusal proposal-refusal refusal)
+(use ledger/core/follow-up-draft-checks check-drafts)
+(use support/follow-ups draft)
+(use support/items id-of)
+
+(defn refusal-of (outcome)
+  (match outcome
+    ((err refused) (some (clone refused)))
+    ((ok _) none)))
+
+(deftest a-complete-draft-passes
+  (assert (ok? (check-drafts (ref (vec (draft "p1")))
+                             none))))
+
+(deftest an-empty-title-is-named
+  (assert (match (refusal-of (check-drafts (ref (vec (assoc (draft "p1")
+                                                            :title (str " "))))
+                                           none))
+            ((some (refusal/proposal (proposal-refusal/proposal-incomplete
+                                       problem)))
+             (= problem (str "the proposal p1 has an empty title")))
+            (_ false))))
+
+(deftest a-draft-needs-a-criterion
+  (assert (match (refusal-of (check-drafts (ref (vec (assoc (draft "p1")
+                                                            :criteria (vec))))
+                                           none))
+            ((some refusal/criteria-required) true)
+            (_ false))))
+
+(deftest a-priority-past-the-lowest-is-named
+  (assert (match (refusal-of (check-drafts (ref (vec (assoc (draft "p1")
+                                                            :priority 5)))
+                                           none))
+            ((some (refusal/priority-out-of-range 5)) true)
+            (_ false))))
+
+(deftest two-drafts-cannot-share-an-id
+  (assert (match (refusal-of (check-drafts (ref (vec (draft "p1") (draft "p1")))
+                                           none))
+            ((some (refusal/proposal (proposal-refusal/proposal-duplicate id)))
+             (= id (str "p1")))
+            (_ false))))
+
+(deftest an-epic-cannot-sit-under-an-epic
+  (assert (match (refusal-of (check-drafts (ref (vec (assoc (draft "p1")
+                                                            :kind kind/epic)))
+                                           (some (id-of "rm-epic"))))
+            ((some (refusal/proposal (proposal-refusal/proposal-incomplete _)))
+             true)
+            (_ false))))
+
+(deftest a-draft-cannot-list-the-same-after-id-twice
+  (let (drafts (vec (assoc (draft "p1")
+                           :after (vec (str "p2") (str "p2")))))
+    (assert (match (refusal-of (check-drafts (ref drafts) none))
+              ((some (refusal/proposal (proposal-refusal/proposal-incomplete
+                                         problem)))
+               (= problem
+                  (str "the proposal p1 lists p2 twice in \"after\"")))
+              (_ false)))))
