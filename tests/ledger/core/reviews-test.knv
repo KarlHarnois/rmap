@@ -1,4 +1,7 @@
-(use support/design-terms design-off-terms)
+(use support/shas first-sha second-sha)
+
+(use support/factories/pull-requests a-pull-request
+                                     a-review)
 
 (use ledger/model ->item-id ->session ->timestamp kind
                   session-kind status)
@@ -6,10 +9,9 @@
 (use ledger/model/sessions ->live-session ->session-end
                            ->session-id end-reason)
 
-(use ledger/model/pull-requests ->head ->pr-number
-                                ->pull-request ->review
-                                ->review-id ->review-request
-                                review-kind verdict)
+(use ledger/model/pull-requests ->head ->review-id
+                                ->review-request review-kind
+                                verdict)
 
 (use ledger/refusal refusal)
 (use ledger/pull-request-refusals pull-request-refusal)
@@ -22,10 +24,6 @@
                          review-end stamped-review)
 
 (use support/items claimed work-item)
-
-(def sha "1111111111111111111111111111111111111111")
-
-(def second-sha "2222222222222222222222222222222222222222")
 
 (defn worker-named (name)
   (->session :name (str name)))
@@ -42,30 +40,16 @@
                     :accepted-dismissals (vec)))
 
 (defn opened ()
-  (some (opened-at sha (vec))))
+  (some (assoc (a-pull-request)
+               :head (->head :sha (str first-sha)))))
 
-(defn opened-at (head reviews)
-  (->pull-request :item (->item-id :value (str "rm-0001"))
-                  :pr-number (->pr-number :value 12)
-                  :head (->head :sha (str head))
-                  :opened-at (->timestamp :value (str "2026-01-02T00:00:00Z"))
-                  :reviews reviews
-                  :review-sessions (vec)
-                  :design-terms (design-off-terms)))
-
-(defn review-at (id reviewer head verdict)
-  (->review :id (->review-id :value id)
-            :item (->item-id :value (str "rm-0001"))
-            :session-id (->session-id :value id)
-            :reviewer (->session :name (str reviewer))
-            :kind review-kind/behavior
-            :head (->head :sha (str head))
-            :verdict verdict
-            :created-at (->timestamp :value (str "2026-01-03T00:00:00Z"))
-            :findings (vec)
-            :accepted-dismissals (vec)
-            :dismissal none
-            :carried none))
+(defn changes-requested-at (head)
+  (assoc (a-pull-request)
+         :head (->head :sha (str head))
+         :reviews (vec (assoc (a-review)
+                              :reviewer (->session :name (str "reviewer"))
+                              :head (->head :sha (str first-sha))
+                              :verdict verdict/changes))))
 
 (defn build (status)
   (claimed (work-item "rm-0001" kind/build status)))
@@ -93,14 +77,14 @@
 (deftest a-review-of-an-open-pull-request-is-approved
   (assert (= (approved-head (ref (build status/in-review))
                             (ref (opened))
-                            (ref (request sha))
+                            (ref (request first-sha))
                             (ref (vec)))
-             (ok (->head :sha (str sha))))))
+             (ok (->head :sha (str first-sha))))))
 
 (deftest a-review-of-a-build-without-a-pull-request-is-refused
   (assert (= (approved-head (ref (build status/in-review))
                             (ref none)
-                            (ref (request sha))
+                            (ref (request first-sha))
                             (ref (vec)))
              (err (refusal/pull-request
                     (pull-request-refusal/pr-not-found (->item-id :value (str "rm-0001"))))))))
@@ -108,7 +92,7 @@
 (deftest a-review-of-a-merged-build-is-refused
   (assert (= (approved-head (ref (build status/merged))
                             (ref (opened))
-                            (ref (request sha))
+                            (ref (request first-sha))
                             (ref (vec)))
              (err (refusal/item-closed (->item-id :value (str "rm-0001")))))))
 
@@ -120,8 +104,8 @@
              (err (refusal/pull-request (pull-request-refusal/invalid-head (str "1111111")))))))
 
 (deftest a-stamped-review-keeps-the-request-and-the-stamp
-  (let (review (stamped-review (ref (request sha))
-                               (->head :sha (str sha))
+  (let (review (stamped-review (ref (request first-sha))
+                               (->head :sha (str first-sha))
                                (stamp)
                                (vec)))
     (assert (= (:value (:id review)) 5))
@@ -190,12 +174,12 @@
                             (ref (vec)))
              (err (refusal/pull-request (pull-request-refusal/head-not-current
                                           (->head :sha (str second-sha))
-                                          (->head :sha (str sha))))))))
+                                          (->head :sha (str first-sha))))))))
 
 (deftest a-review-by-the-items-own-worker-is-refused
   (assert (= (approved-head (ref (build status/in-review))
                             (ref (opened))
-                            (ref (request-from "worker" sha))
+                            (ref (request-from "worker" first-sha))
                             (ref (vec (worker-named "worker"))))
              (err (refusal/pull-request (pull-request-refusal/reviewer-is-worker
                                           (->session :name (str "worker"))))))))
@@ -203,41 +187,32 @@
 (deftest a-session-that-worked-on-another-item-may-review
   (assert (= (approved-head (ref (build status/in-review))
                             (ref (opened))
-                            (ref (request-from "other-item-worker" sha))
+                            (ref (request-from "other-item-worker" first-sha))
                             (ref (vec (worker-named "worker"))))
-             (ok (->head :sha (str sha))))))
+             (ok (->head :sha (str first-sha))))))
 
 (deftest a-reviewer-of-another-head-cannot-review-the-new-head
-  (let (pull-request (some (opened-at
-                             second-sha
-                             (vec
-                               (review-at 1 "reviewer" sha verdict/changes)))))
+  (let (pull-request (some (changes-requested-at second-sha)))
     (assert (= (approved-head (ref (build status/in-review))
                               (ref pull-request)
                               (ref (request-from "reviewer" second-sha))
                               (ref (vec)))
                (err (refusal/pull-request (pull-request-refusal/reviewer-not-fresh
                                             (->session :name (str "reviewer"))
-                                            (->head :sha (str sha))
+                                            (->head :sha (str first-sha))
                                             (->head :sha (str
                                                            second-sha)))))))))
 
 (deftest a-reviewer-can-record-a-second-verdict-on-the-same-head
-  (let (pull-request (some (opened-at
-                             sha
-                             (vec
-                               (review-at 1 "reviewer" sha verdict/changes)))))
+  (let (pull-request (some (changes-requested-at first-sha)))
     (assert (= (approved-head (ref (build status/in-review))
                               (ref pull-request)
-                              (ref (request-from "reviewer" sha))
+                              (ref (request-from "reviewer" first-sha))
                               (ref (vec)))
-               (ok (->head :sha (str sha)))))))
+               (ok (->head :sha (str first-sha)))))))
 
 (deftest a-different-reviewer-can-review-the-new-head
-  (let (pull-request (some (opened-at
-                             second-sha
-                             (vec
-                               (review-at 1 "reviewer" sha verdict/changes)))))
+  (let (pull-request (some (changes-requested-at second-sha)))
     (assert (= (approved-head (ref (build status/in-review))
                               (ref pull-request)
                               (ref (request-from "other" second-sha))
@@ -248,27 +223,24 @@
   (assert (ok? (check-reviewer (ref (vec))
                                (ref (worker-named "reviewer"))
                                (ref (opened))
-                               (ref (some (->head :sha (str sha))))))))
+                               (ref (some (->head :sha (str first-sha))))))))
 
 (deftest a-worker-session-of-the-item-may-not-review
   (assert (= (refusal-of (check-reviewer (ref (vec (worker-named "worker")))
                                          (ref (worker-named "worker"))
                                          (ref (opened))
-                                         (ref (some (->head :sha (str sha))))))
+                                         (ref (some (->head :sha (str first-sha))))))
              (some (refusal/pull-request (pull-request-refusal/reviewer-is-worker
                                            (worker-named "worker")))))))
 
 (deftest a-reviewer-of-another-head-may-not-review
-  (let (pull-request (some (opened-at
-                             second-sha
-                             (vec
-                               (review-at 1 "reviewer" sha verdict/changes)))))
+  (let (pull-request (some (changes-requested-at second-sha)))
     (assert (= (refusal-of (check-reviewer (ref (vec))
                                            (ref (worker-named "reviewer"))
                                            (ref pull-request)
                                            (ref (some (->head :sha (str second-sha))))))
                (some (refusal/pull-request (pull-request-refusal/reviewer-not-fresh
                                              (worker-named "reviewer")
-                                             (->head :sha (str sha))
+                                             (->head :sha (str first-sha))
                                              (->head :sha (str
                                                             second-sha)))))))))
