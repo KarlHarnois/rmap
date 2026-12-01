@@ -1,58 +1,69 @@
 (use json/value copy-of field json->bool json->items
                 json->text null?)
 
-(use cli/help command-help-document help-document)
-(use cli/routes route-name)
-(use cli/commands routes)
+(use cli/help help-document)
 
-(defn global-flag (name)
-  (let (document (help-document)
-        flags (unwrap (json->items (unwrap (field (ref document)
-                                                  "global_flags")))))
-    (unwrap (map-some (find (iter flags)
-                        (fn (spec)
-                          (= (json->text (unwrap (field spec "name")))
-                             (some (str name)))))
-                      copy-of))))
-
-(defn command-summary (name)
-  (let (document (help-document)
-        commands (unwrap (json->items (unwrap (field (ref document)
-                                                     "commands")))))
-    (-> commands iter
-        (find (fn (command)
-                (= (json->text (unwrap (field command "command")))
-                   (some (str name)))))
-        unwrap
-        (field "summary")
-        unwrap json->text unwrap)))
-
-(defn described-names (document)
-  (-> document
+(defn command-names (path)
+  (-> (document-at path)
       (field "commands")
       unwrap json->items unwrap iter
       (map (fn (command)
              (unwrap (json->text (unwrap (field command "command"))))))
       collect))
 
+(defn command-text (name key)
+  (unwrap (json->text (unwrap (field (ref (described-command name)) key)))))
+
+(defn described-command (name)
+  (-> (document-at (the (vec (ref str)) (vec)))
+      (field "commands")
+      unwrap json->items unwrap iter
+      (find (fn (command)
+              (= (json->text (unwrap (field command "command")))
+                 (some (str name)))))
+      unwrap copy-of))
+
+(defn global-flag (name)
+  (-> (document-at (the (vec (ref str)) (vec)))
+      (field "global_flags")
+      unwrap json->items unwrap iter
+      (find (fn (spec)
+              (= (json->text (unwrap (field spec "name")))
+                 (some (str name)))))
+      unwrap copy-of))
+
 (defn environment-variable-names ()
-  (-> (help-document)
+  (-> (document-at (the (vec (ref str)) (vec)))
       (field "environment")
       unwrap json->items unwrap iter
       (map (fn (variable)
              (unwrap (json->text (unwrap (field variable "name"))))))
       collect))
 
-(defn command-document (name)
-  (-> (help-document)
-      (field "commands")
-      unwrap json->items unwrap iter
-      (find (fn (command)
-              (= (json->text (unwrap (field command "command")))
-                 (some (str name)))))
-      unwrap
-      (field "document")
-      unwrap))
+(defn document-at (path)
+  (help-document (ref (collect (map (iter path)
+                                 (fn (word) (str (deref word))))))))
+
+(deftest the-root-help-lists-every-command
+  (let (names (command-names (the (vec (ref str)) (vec))))
+    (assert (contains? names (str "item add")))
+    (assert (contains? names (str "report add")))
+    (assert (contains? names (str "init")))))
+
+(deftest a-group-help-lists-only-its-commands
+  (assert (= (command-names (vec "dep"))
+             (vec (str "dep add") (str "dep rm")))))
+
+(deftest command-help-describes-only-the-given-commands
+  (assert (= (command-names (vec "next"))
+             (vec (str "next")))))
+
+(deftest the-help-lists-the-global-flags
+  (assert (= (len (unwrap (json->items (unwrap (field (document-at (the (vec (ref
+                                                                               str))
+                                                                        (vec)))
+                                                      "global_flags")))))
+             3)))
 
 (deftest a-boolean-flag-keeps-a-text-value-and-says-it-is-boolean
   (let (spec (global-flag "json"))
@@ -64,33 +75,18 @@
 (deftest a-flag-with-a-value-is-not-boolean
   (let (spec (global-flag "db"))
     (assert (= (json->text (unwrap (field (ref spec) "value")))
-               (some (str "<path>"))))
+               (some (str "path"))))
     (assert (= (json->bool (unwrap (field (ref spec) "boolean")))
                (some false)))))
 
 (deftest next-says-a-manager-without-roadmaps-gives-an-empty-list
-  (assert (contains? (as-str (command-summary "next"))
+  (assert (contains? (command-text "next" "details")
                      "A manager with no roadmaps gives an empty list")))
 
 (deftest next-names-each-actor-as-a-role
-  (let (summary (as-str (command-summary "next")))
-    (assert (contains? summary "Each actor names a role"))
-    (assert (not (contains? summary "agent")))
-    (assert (contains? summary
-                       "The controller takes the mechanical steps"))
-    (assert (contains? summary "The manager takes the judgment steps"))
-    (assert (contains? summary "The worker does the work"))
-    (assert (contains? summary "The user is the owner"))
-    (assert (contains? summary
-                       "Until a controller runs, the manager takes controller actions"))))
-
-(deftest command-help-describes-only-the-given-commands
-  (let (next-routes (collect (filter (map (iter (routes)) clone)
-                               (fn (route)
-                                 (= (route-name route) (str "next")))))
-        document (command-help-document next-routes))
-    (assert (= (described-names (ref document))
-               (vec (str "next"))))))
+  (let (details (command-text "next" "details"))
+    (assert (contains? details "controller, manager, worker or user"))
+    (assert (not (contains? details "agent")))))
 
 (deftest help-lists-the-environment-variables-it-reads
   (assert (= (environment-variable-names)
@@ -99,7 +95,11 @@
                   (str "USER")))))
 
 (deftest the-json-help-gives-decision-revise-the-document-shape
-  (assert (some? (field (ref (command-document "decision revise")) "options"))))
+  (assert (some? (field (ref (unwrap (field (ref (described-command
+                                                   "decision revise"))
+                                            "document")))
+                        "options"))))
 
 (deftest the-json-help-gives-other-commands-a-null-document
-  (assert (null? (ref (command-document "item add")))))
+  (assert (null? (ref (unwrap (field (ref (described-command "item add"))
+                                     "document"))))))

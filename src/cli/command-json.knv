@@ -1,0 +1,130 @@
+(module
+  "Describes declared commands as JSON: each command under a path with its summary, details, examples, operands and flags.")
+
+(use json/value array bool->json json object text->json)
+(use cli/command-documents command-document)
+
+(use knave-commandant arg-spec command-spec option-spec
+                      presence value-kind)
+
+(export commands-at option->json)
+
+(type option->json
+  (fn ((ref option-spec)) json))
+
+(defn option->json (option)
+  (object (vec (pair (str "name")
+                     (text->json (as-str (:long option))))
+               (pair (str "summary")
+                     (text->json (as-str (:about option))))
+               (pair (str "required")
+                     (bool->json (required-value? (ref (:value option)))))
+               (pair (str "value")
+                     (text->json (as-str (placeholder-of option))))
+               (pair (str "boolean")
+                     (bool->json (switch-value? (ref (:value option))))))))
+
+(type commands-at
+  (fn ((ref command-spec) (ref (vec string)))
+    (vec json)))
+
+(defn commands-at (root path)
+  (let (found (vec))
+    (add-commands! found
+                   (ref (spec-at root path))
+                   (join path " "))
+    found))
+
+(type spec-at
+  (fn ((ref command-spec) (ref (vec string)))
+    command-spec))
+
+(defn spec-at (root path)
+  (reduce (iter path) (clone root) child-named))
+
+(defn child-named (spec word)
+  (unwrap-or (map-some (find (iter (:subcommands spec))
+                         (fn (child)
+                           (= (as-str (:name child)) (as-str word))))
+                       (fn (child) (clone child)))
+             spec))
+
+(type add-commands!
+  (fn ((mut (vec json))
+       (ref command-spec)
+       string)
+    unit))
+
+(defn add-commands! (found spec name)
+  (if (empty? (:subcommands spec))
+    (push! found (command->json spec name))
+    (for-each (iter (:subcommands spec))
+      (fn (child)
+        (add-commands! found child
+                       (joined-name (ref name)
+                                    (ref (:name child))))))))
+
+(defn joined-name (parent child)
+  (if (empty? parent)
+    (clone child)
+    (str parent " " child)))
+
+(type command->json
+  (fn ((ref command-spec) string) json))
+
+(defn command->json (spec name)
+  (object
+    (vec (pair (str "command")
+               (text->json (as-str name)))
+         (pair (str "summary")
+               (text->json (as-str (:about spec))))
+         (pair (str "document")
+               (unwrap-or (command-document (as-str name)) json/null))
+         (pair (str "details")
+               (details->json (ref (:details spec))))
+         (pair (str "examples")
+               (array (collect (map (iter (:examples spec))
+                                 (fn (line) (text->json (as-str line)))))))
+         (pair (str "operands")
+               (array (collect (map (iter (:args spec)) arg->json))))
+         (pair (str "flags")
+               (array (collect (map (iter (:options spec)) option->json)))))))
+
+(defn details->json (details)
+  (match details
+    ((some text) (text->json (as-str text)))
+    (none json/null)))
+
+(type arg->json
+  (fn ((ref arg-spec)) json))
+
+(defn arg->json (arg)
+  (text->json (as-str (:name arg))))
+
+(type required-value?
+  (fn ((ref value-kind)) bool))
+
+(defn required-value? (kind)
+  (match kind
+    ((value-kind/one slot)
+     (= (:presence slot) presence/required))
+    (_ false)))
+
+(type switch-value?
+  (fn ((ref value-kind)) bool))
+
+(defn switch-value? (kind)
+  (match kind
+    ((value-kind/switch _) true)
+    (_ false)))
+
+(type placeholder-of
+  (fn ((ref option-spec)) string))
+
+(defn placeholder-of (option)
+  (match (:value option)
+    ((value-kind/one slot)
+     (unwrap-or (clone (:value-name slot))
+                (upper-case (as-str (:long option)))))
+    ((value-kind/many slot) (clone (:placeholder slot)))
+    (_ (str ""))))

@@ -1,83 +1,45 @@
-(use ledger/api ruling-request)
-(use ledger/model ->item-id)
-(use ledger/model/rulings ->ruling-id)
-(use ledger/core/rulings ruling-visibility)
-(use cli/arguments ->arguments arguments)
+(use ledger/api ->item-id request ruling-request
+                ruling-visibility)
 
-(use cli/ruling-requests ruling-add-request
-                         ruling-list-request
-                         ruling-show-request
-                         settled-request)
+(use support/command-lines refusal-of request-of)
 
-(type arguments-with
-  (fn ((ref (vec (pair (ref str) (ref str)))))
-    arguments))
-
-(defn arguments-with (flags)
-  (->arguments :words (vec)
-               :flags (collect (map (iter flags)
-                                 (fn (entry)
-                                   (let-match ((pair key value) (deref entry))
-                                     (pair (str key) (str value))))))
-               :switches (vec)))
-
-(defn switched (switches)
-  (->arguments :words (vec)
-               :flags (vec)
-               :switches (collect (map (iter switches) str))))
+(defn ruling-of (words)
+  (match (request-of words)
+    ((some (request/ruling ruling)) (some ruling))
+    (_ none)))
 
 (deftest a-ruling-add-reads-its-fields
-  (match (unwrap-ok (ruling-add-request
-                      (ref (arguments-with (vec (pair "item" "rm-0001")
-                                                (pair "question" "Which store?")
-                                                (pair "choice" "Postgres")
-                                                (pair "reason" "It runs")
-                                                (pair "supersedes"
-                                                      "rm-0002"))))))
-    ((ruling-request/add item question choice reason supersedes)
-     (assert (= item (->item-id :value (str "rm-0001"))))
-     (assert (= question (str "Which store?")))
-     (assert (= choice (str "Postgres")))
-     (assert (= reason (str "It runs")))
-     (assert (= supersedes (some (str "rm-0002")))))
-    (_ (assert false))))
+  (assert (= (ruling-of (vec "ruling" "add" "--item"
+                             "rm-0001" "--question" "q"
+                             "--choice" "c" "--reason" "r"
+                             "--supersedes" "rm-r001"))
+             (some (ruling-request/add (->item-id :value (str "rm-0001"))
+                                       (str "q")
+                                       (str "c")
+                                       (str "r")
+                                       (some (str "rm-r001")))))))
 
 (deftest a-ruling-add-needs-its-question
-  (assert (= (unwrap-err (ruling-add-request (ref (arguments-with (vec (pair
-                                                                         "item"
-                                                                         "rm-0001"))))))
-             (str "--question is required"))))
+  (assert (some? (refusal-of (vec "ruling" "add" "--item"
+                                  "rm-0001" "--choice" "c"
+                                  "--reason" "r")))))
 
 (deftest the-ruling-list-defaults-to-live-rulings
-  (match (unwrap-ok (ruling-list-request (ref (arguments-with (vec)))))
-    ((ruling-request/list roadmap item visibility)
-     (assert (= visibility ruling-visibility/live))
-     (assert (none? roadmap))
-     (assert (none? item)))
-    (_ (assert false))))
+  (assert (= (ruling-of (vec "ruling" "list"))
+             (some (ruling-request/list none none ruling-visibility/live)))))
 
 (deftest the-ruling-list-reads-all-and-narrows
-  (match (unwrap-ok (ruling-list-request
-                      (ref (arguments-with (vec (pair "roadmap" "road")
-                                                (pair "item" "rm-0001"))))))
-    ((ruling-request/list roadmap item _)
-     (assert (= roadmap (some (str "road"))))
-     (assert (= item
-                (some (->item-id :value (str "rm-0001"))))))
-    (_ (assert false)))
-  (match (unwrap-ok (ruling-list-request (ref (switched (vec "all")))))
-    ((ruling-request/list _ _ visibility)
-     (assert (= visibility ruling-visibility/all)))
-    (_ (assert false))))
+  (assert
+    (= (ruling-of (vec "ruling" "list" "--all" "--roadmap"
+                       "road" "--item" "rm-0001"))
+       (some (ruling-request/list (some (str "road"))
+                                  (some (->item-id :value (str "rm-0001")))
+                                  ruling-visibility/all)))))
 
 (deftest a-ruling-show-names-one-ruling
-  (match (ruling-show-request (str "rm-0001"))
-    ((ruling-request/show id) (assert (= id (str "rm-0001"))))
-    (_ (assert false))))
+  (assert (= (ruling-of (vec "ruling" "show" "rm-r001"))
+             (some (ruling-request/show (str "rm-r001"))))))
 
 (deftest settled-reads-its-roadmap
-  (match (unwrap-ok (settled-request (ref (arguments-with
-                                            (vec (pair "roadmap" "road"))))))
-    ((ruling-request/settled roadmap)
-     (assert (= roadmap (some (str "road")))))
-    (_ (assert false))))
+  (assert (= (ruling-of (vec "settled" "--roadmap" "road"))
+             (some (ruling-request/settled (some (str "road")))))))

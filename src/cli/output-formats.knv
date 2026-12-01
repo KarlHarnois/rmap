@@ -1,17 +1,75 @@
 (module
-  "Picks the output format: text for people, JSON when the call or the environment asks for it.")
+  "Picks the output format: text for people, or JSON when --json is given or RMAP_JSON is on, and --no-json turns it off. Before the command line parses, the last of the two flags in the raw words wins over the variable; after, the parsed switch decides.")
 
-(use cli/flag-specs json-flag)
+(use knave-commandant switch-state)
+(use cli/command-line/rmap-cli rmap)
 
-(export output-format output-format-of)
+(export output-format output-format-in output-format-of)
 
-(def json-variable-value "1")
+(def json-flag "--json")
+
+(def no-json-flag "--no-json")
+
+(def options-end "--")
+
+(def off-values (vec "0" "false" "no" "off"))
 
 (defenum output-format
   text
   json)
 
+(defenum flag-scan
+  (open (option string))
+  (closed (option string)))
+
 (defn output-format-of (args json-variable)
-  (if (or (contains? args (str "--" json-flag))
-          (= json-variable (some (str json-variable-value))))
+  (match (last-format-flag args)
+    ((some flag) (flag-format flag))
+    (none (variable-format json-variable))))
+
+(type output-format-in
+  (fn ((ref rmap)) output-format))
+
+(defn output-format-in (line)
+  (match (:json line)
+    (switch-state/on output-format/json)
+    (switch-state/off output-format/text)))
+
+(defn last-format-flag (args)
+  (flag-found (reduce (iter args) (flag-scan/open none) scanned)))
+
+(defn scanned (scan word)
+  (match scan
+    ((flag-scan/open found) (scanned-open found word))
+    ((flag-scan/closed found) (flag-scan/closed found))))
+
+(defn scanned-open (found word)
+  (cond
+    ((= (as-str word) options-end) (flag-scan/closed found))
+    ((format-flag? word) (flag-scan/open (some (clone word))))
+    (else (flag-scan/open found))))
+
+(defn flag-found (scan)
+  (match scan
+    ((flag-scan/open found) found)
+    ((flag-scan/closed found) found)))
+
+(defn format-flag? (word)
+  (or (= (as-str word) json-flag)
+      (= (as-str word) no-json-flag)))
+
+(defn flag-format (flag)
+  (if (= (as-str flag) json-flag)
     output-format/json output-format/text))
+
+(defn variable-format (json-variable)
+  (if (variable-on? json-variable)
+    output-format/json output-format/text))
+
+(defn variable-on? (value)
+  (match value
+    ((some written) (not (off-value? (as-str written))))
+    (none false)))
+
+(defn off-value? (text)
+  (contains? off-values (as-str (lower-case text))))

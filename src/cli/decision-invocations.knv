@@ -1,77 +1,71 @@
 (module
-  "Maps a decision route and its arguments to the invocation the CLI runs.")
+  "Turns a parsed decision command into the invocation the CLI runs.")
 
-(use ledger/api request)
-(use cli/arguments operand)
+(use ledger/api decision-request request)
+(use cli/invocation invocation)
+(use cli/document-sources path->document-source)
+(use cli/ledger-calls call-context document-call-of)
+(use cli/ledger-invocations on-ledger requested-on-ledger)
 
 (use cli/decision-requests decision-accept-request
-                           decision-ask-request
                            decision-block-request
                            decision-deprecate-request
                            decision-list-request
                            decision-reject-request
-                           decision-show-request
                            decision-unblock-request
-                           proposal-pending
-                           revision-pending)
-
-(use cli/route-ledger decision-ledger-invocation on-document
-                      on-ledger)
+                           proposal-pending revision-pending
+                           text->decision-id)
 
 (use cli/read-requests decision-read-request)
 (use cli/notice-requests decision-notice-request)
-(use cli/routes subcommand)
 
-(export decision-invocation-of)
+(use cli/command-line/decision-commands decision-group
+                                        decision-group-command)
 
-(defn decision-invocation-of (route arguments)
-  (match (:subcommand route)
-    (subcommand/decision-propose (on-document arguments
-                                              (proposal-pending arguments)))
-    (subcommand/decision-revise
-      (on-document arguments
-                   (revision-pending arguments (operand arguments route 0))))
-    (subcommand/decision-show (decision-ledger-invocation
-                                arguments
-                                (ok (decision-show-request
-                                      (operand arguments route 0)))))
-    (subcommand/decision-read
-      (on-ledger arguments
-                 (map-ok (decision-read-request arguments
-                                                (operand arguments route 0))
-                         (fn (read) (request/read read)))))
-    (subcommand/decision-notify
-      (on-ledger arguments
-                 (map-ok (decision-notice-request arguments
-                                                  (operand arguments route 0))
-                         (fn (notice) (request/notice notice)))))
-    (subcommand/decision-list (decision-ledger-invocation arguments
-                                                          (decision-list-request
-                                                            arguments)))
-    (subcommand/decision-ask (decision-ledger-invocation
-                               arguments
-                               (ok (decision-ask-request
-                                     (operand arguments route 0)))))
-    (subcommand/decision-accept (decision-ledger-invocation
-                                  arguments
-                                  (decision-accept-request
-                                    arguments
-                                    (operand arguments route 0))))
-    (subcommand/decision-reject (decision-ledger-invocation
-                                  arguments
-                                  (decision-reject-request
-                                    arguments
-                                    (operand arguments route 0))))
-    (subcommand/decision-deprecate (decision-ledger-invocation
-                                     arguments
-                                     (decision-deprecate-request
-                                       arguments
-                                       (operand arguments route 0))))
-    (subcommand/decision-block (decision-ledger-invocation
-                                 arguments
-                                 (ok (decision-block-request arguments route))))
-    (subcommand/decision-unblock (decision-ledger-invocation arguments
-                                                             (ok (decision-unblock-request
-                                                                   arguments
-                                                                   route))))
-    (_ (err (str "not a decision command")))))
+(export decision-invocation)
+
+(type decision-invocation
+  (fn ((ref call-context) (ref decision-group))
+    (result invocation string)))
+
+(defn decision-invocation (context group)
+  (match (:command group)
+    ((decision-group-command/decision-propose-args args)
+     (let (source (path->document-source (clone (:file args))))
+       (ok (invocation/on-document
+             (document-call-of context source (proposal-pending args))))))
+    ((decision-group-command/decision-revise-args args)
+     (let (source (path->document-source (clone (:file args))))
+       (ok (invocation/on-document
+             (document-call-of context source (revision-pending args))))))
+    ((decision-group-command/decision-show-args args)
+     (on-decision context
+                  (decision-request/show (text->decision-id (clone (:id
+                                                                     args))))))
+    ((decision-group-command/decision-read-args args)
+     (on-ledger context
+                (request/read (decision-read-request args))))
+    ((decision-group-command/decision-notify-args args)
+     (on-ledger context
+                (request/notice (decision-notice-request args))))
+    ((decision-group-command/decision-list-args args)
+     (requested-on-ledger context
+                          (map-ok (decision-list-request args)
+                            (fn (listing) (request/decision listing)))))
+    ((decision-group-command/decision-ask-args args)
+     (on-decision context
+                  (decision-request/ask (text->decision-id (clone (:id
+                                                                    args))))))
+    ((decision-group-command/decision-accept-args args)
+     (on-decision context (decision-accept-request args)))
+    ((decision-group-command/decision-reject-args args)
+     (on-decision context (decision-reject-request args)))
+    ((decision-group-command/decision-deprecate-args args)
+     (on-decision context (decision-deprecate-request args)))
+    ((decision-group-command/decision-block-args args)
+     (on-decision context (decision-block-request args)))
+    ((decision-group-command/decision-unblock-args args)
+     (on-decision context (decision-unblock-request args)))))
+
+(defn on-decision (context decision)
+  (on-ledger context (request/decision decision)))

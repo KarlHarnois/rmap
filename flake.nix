@@ -35,6 +35,14 @@
           hash = "sha256-10RYPOSnMQE826i4NGTInQwSPQ+9rgxtIOBtu3GXOL4=";
         };
 
+        knaveCommandantRevision = "20237b1e9e0c4feb1d1c86626fcc72786e1818f8";
+
+        knaveCommandantSource = pkgs.fetchgit {
+          url = "https://github.com/KarlHarnois/knave-commandant";
+          rev = knaveCommandantRevision;
+          hash = "sha256-b+jm9MoN5trVxPsupTwk5YQK4pR4D1XrMhGPtayFMPQ=";
+        };
+
         vendoredCrates = pkgs.rustPlatform.importCargoLock {
           lockFile = ./Cargo.lock;
         };
@@ -43,7 +51,7 @@
           pname = "rmap";
           version = "0.1.0";
           src = ./.;
-          nativeBuildInputs = [ knave pkgs.cargo pkgs.rustc pkgs.rustfmt ];
+          nativeBuildInputs = [ knave pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.installShellFiles ];
           buildPhase = ''
             export HOME=$TMPDIR
             export CARGO_HOME=$TMPDIR/cargo
@@ -61,10 +69,12 @@
             export XDG_CACHE_HOME=$TMPDIR/xdg-cache
             mkdir -p "$XDG_CACHE_HOME/knave/git"
             cp -r "${ledelintSource}" "$XDG_CACHE_HOME/knave/git/${ledelintRevision}"
+            cp -r "${knaveCommandantSource}" "$XDG_CACHE_HOME/knave/git/${knaveCommandantRevision}"
             knave build
           '';
           installPhase = ''
             install -Dm755 target/knave/rmap/rmap $out/bin/rmap
+            installShellCompletion --cmd rmap --bash <(COMPLETE=bash $out/bin/rmap)
           '';
         };
       in

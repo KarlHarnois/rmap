@@ -1,101 +1,143 @@
 (module
-  "Builds each ledger request from the command line.")
+  "Builds the ledger requests of the roadmap, planning and item flow commands from their typed command lines.")
 
 (use ledger/api ->advancement ->claim-request
                 ->graph-request ->item-id ->log-query
-                ->session ->verify-request batch-size-of
-                case-named claim-request graph-format
+                ->session batch-size-of graph-format
                 graph-format-names graph-level
-                graph-level-names graph-request history
-                kind-change request status-names)
+                graph-level-names history kind-change
+                request status-names)
 
+(use knave-commandant switch-state)
+(use cli/choices choice-of optional-choice-of)
 (use cli/item-flags item-edit-of new-item-of)
 (use cli/decision-requests text->decision-id)
+(use cli/command-line/roadmap-commands new-args)
+(use cli/command-line/ledger-commands log-args)
 
-(use cli/flags optional-choice optional-number optional-text
-               required-text switch-on?)
+(use cli/command-line/planning-commands graph-args
+                                        ready-args)
+
+(use cli/command-line/item-content-commands item-add-args
+                                            item-edit-args)
+
+(use cli/command-line/item-flow-commands item-advance-args
+                                         item-claim-args
+                                         item-drop-args)
 
 (export add-item-request advance-request claim-request
         drop-request edit-item-request graph-request
         log-request new-roadmap-request ready-request
         text->id)
 
-(defn new-roadmap-request (arguments name)
-  (let-try (manager (required-text arguments "manager"))
-    (ok (request/new-roadmap name (->session :name manager)))))
+(def build-kind "build")
 
-(defn ready-request (arguments)
-  (let-try (limit (optional-number arguments "limit"))
-    (match limit
-      ((some count) (batch-request arguments count))
-      (none (ok (request/ready (optional-text arguments "roadmap")))))))
+(type new-roadmap-request
+  (fn ((ref new-args)) request))
 
-(defn log-request (arguments)
-  (let-try (since (optional-number arguments "since"))
-    (ok (request/log (->log-query
-                       :item (map-some (optional-text arguments "item")
-                                       text->id)
-                       :decision (map-some (optional-text arguments "decision")
-                                           text->decision-id)
-                       :after-id (unwrap-or since 0))))))
+(defn new-roadmap-request (args)
+  (request/new-roadmap (clone (:name args))
+                       (->session :name (clone (:manager args)))))
 
-(defn add-item-request (arguments)
-  (let-try (roadmap (required-text arguments "roadmap")
-            draft (new-item-of arguments))
-    (ok (request/add-item roadmap draft))))
+(type ready-request
+  (fn ((ref ready-args))
+    (result request string)))
 
-(defn edit-item-request (arguments id)
-  (map-ok (item-edit-of arguments)
-    (fn (edit)
-      (request/edit-item (text->id id) edit))))
+(defn ready-request (args)
+  (match (clone (:limit args))
+    ((some count) (batch-request (clone (:roadmap args)) count))
+    (none (ok (request/ready (clone (:roadmap args)))))))
 
-(defn graph-request (arguments)
-  (let-try (format (optional-choice arguments "format" graph-format-names)
-            level (optional-choice arguments "level" graph-level-names))
+(type log-request
+  (fn ((ref log-args)) request))
+
+(defn log-request (args)
+  (request/log (->log-query :item (map-some (clone (:item args)) text->id)
+                            :decision (map-some (clone (:decision args))
+                                                text->decision-id)
+                            :after-id (unwrap-or (clone (:since args)) 0))))
+
+(type add-item-request
+  (fn ((ref item-add-args))
+    (result request string)))
+
+(defn add-item-request (args)
+  (let (roadmap (clone (:roadmap args)))
+    (map-ok (new-item-of args)
+      (fn (draft) (request/add-item roadmap draft)))))
+
+(type edit-item-request
+  (fn ((ref item-edit-args))
+    (result request string)))
+
+(defn edit-item-request (args)
+  (let (id (text->id (clone (:id args))))
+    (map-ok (item-edit-of args)
+      (fn (edit) (request/edit-item id edit)))))
+
+(type graph-request
+  (fn ((ref graph-args))
+    (result request string)))
+
+(defn graph-request (args)
+  (let-try (format (optional-choice-of graph-format-names
+                                       "--format"
+                                       (clone (:format args)))
+            level (optional-choice-of graph-level-names
+                                      "--level"
+                                      (clone (:level args))))
     (ok (request/graph (->graph-request
-                         :roadmap (optional-text arguments "roadmap")
-                         :history (history-of arguments)
+                         :roadmap (clone (:roadmap args))
+                         :history (history-of (clone (:all args)))
                          :level (unwrap-or level graph-level/item)
                          :format (unwrap-or format graph-format/mermaid))))))
 
-(defn claim-request (arguments id)
-  (let-try (session (required-text arguments "session"))
-    (ok (request/claim (text->id id)
-                       (->claim-request
-                         :session (->session :name session)
-                         :branch (optional-text arguments "branch")
-                         :base (optional-text arguments "base"))))))
+(type claim-request
+  (fn ((ref item-claim-args)) request))
 
-(defn drop-request (arguments id)
-  (let-try (reason (required-text arguments "reason"))
-    (ok (request/drop (text->id id) reason))))
+(defn claim-request (args)
+  (request/claim (text->id (clone (:id args)))
+                 (->claim-request :session (->session :name (clone (:session
+                                                                     args)))
+                                  :branch (clone (:branch args))
+                                  :base (clone (:base args)))))
 
-(defn advance-request (arguments id status-text)
-  (let-try (target (ok-or (case-named status-names (as-str status-text))
-                          (str "unknown status: " status-text))
-            change (kind-change-of arguments))
-    (ok (request/advance (text->id id)
+(type drop-request
+  (fn ((ref item-drop-args)) request))
+
+(defn drop-request (args)
+  (request/drop (text->id (clone (:id args)))
+                (clone (:reason args))))
+
+(type advance-request
+  (fn ((ref item-advance-args))
+    (result request string)))
+
+(defn advance-request (args)
+  (let-try (target (choice-of status-names "status" (clone (:status args)))
+            change (kind-change-of (clone (:kind args))))
+    (ok (request/advance (text->id (clone (:id args)))
                          (->advancement :to target :kind-change change)))))
 
 (defn text->id (text) (->item-id :value text))
 
-(defn batch-request (arguments count)
+(defn batch-request (roadmap count)
   (let-try (size (ok-or (batch-size-of count)
                         (str "--limit takes a whole number of at least 1, got "
                              count)))
-    (ok (request/ready-batch (optional-text arguments "roadmap")
-                             size))))
+    (ok (request/ready-batch roadmap size))))
 
-(defn history-of (arguments)
-  (if (switch-on? arguments "all")
-    history/with-merged history/without-merged))
+(defn history-of (all)
+  (match all
+    (switch-state/on history/with-merged)
+    (switch-state/off history/without-merged)))
 
-(defn kind-change-of (arguments)
-  (match (optional-text arguments "kind")
-    ((some kind) (build-change (as-str kind)))
+(defn kind-change-of (kind)
+  (match kind
+    ((some named) (build-change named))
     (none (ok kind-change/keep-kind))))
 
 (defn build-change (kind)
-  (if (= kind "build")
+  (if (= (as-str kind) build-kind)
     (ok kind-change/become-build)
     (err (str "--kind takes only build, got " kind))))

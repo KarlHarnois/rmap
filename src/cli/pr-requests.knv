@@ -5,77 +5,88 @@
                 ->item-id ->review-id ->review-request
                 ->review-start-request ->session
                 pr-operation review-kind-names
-                verdict-names)
+                review-request verdict-names)
 
-(use cli/arguments operand)
-(use cli/routes pr-command)
+(use cli/choices choice-of optional-choice-of)
 
-(use cli/flags number-values optional-choice required-choice
-               required-number required-text)
+(use cli/command-line/pr-commands pr-carry-args
+                                  pr-dismiss-args
+                                  pr-head-args pr-show-args)
 
-(export pr-operation-of review-request-of
-        start-review-operation-of)
+(use cli/command-line/pr-review-commands pr-review-args
+                                         review-start-args)
 
-(defn pr-operation-of (arguments route command)
-  (let (item (->item-id :value (operand arguments route 0)))
-    (match command
-      (review (map-ok (review-request arguments item)
-                (fn (request) (pr-operation/review request))))
-      (dismiss (map-ok (dismissal-request arguments item)
-                 (fn (request) (pr-operation/dismiss request))))
-      (head (ok (pr-operation/record-head item (operand arguments route 1))))
-      (carry (carry-request arguments item))
-      (show (ok (pr-operation/show item))))))
+(export carry-operation dismiss-operation head-operation
+        review-request-of show-operation
+        start-review-operation)
 
-(defn start-review-operation-of (arguments route)
-  (start-review-request arguments
-                        (->item-id :value (operand arguments route 0))))
+(type start-review-operation
+  (fn ((ref review-start-args))
+    (result pr-operation string)))
 
-(defn review-request-of (arguments route)
-  (review-request arguments
-                  (->item-id :value (operand arguments route 0))))
-
-(defn start-review-request (arguments item)
-  (let-try (reviewer (required-text arguments "session")
-            kind (optional-choice arguments "kind" review-kind-names))
+(defn start-review-operation (args)
+  (let-try (kind (optional-choice-of review-kind-names
+                                     "--kind"
+                                     (clone (:kind args))))
     (ok (pr-operation/start-review (->review-start-request
-                                     :item item
-                                     :reviewer (->session :name reviewer)
+                                     :item (text->item-id (clone (:item args)))
+                                     :reviewer (->session :name (clone (:session
+                                                                         args)))
                                      :kind kind)))))
 
-(defn review-request (arguments item)
-  (let-try (verdict (required-choice arguments "verdict" verdict-names)
-            kind (required-choice arguments "kind" review-kind-names)
-            head (required-text arguments "head")
-            reviewer (required-text arguments "reviewer")
-            accepted (number-values arguments "accepts-dismissal"))
-    (ok (->review-request :item item
-                          :reviewer (->session :name reviewer)
+(type review-request-of
+  (fn ((ref pr-review-args))
+    (result review-request string)))
+
+(defn review-request-of (args)
+  (let-try (verdict (choice-of verdict-names "--verdict"
+                               (clone (:verdict args)))
+            kind (choice-of review-kind-names "--kind" (clone (:kind args))))
+    (ok (->review-request :item (text->item-id (clone (:item args)))
+                          :reviewer (->session :name (clone (:reviewer args)))
                           :kind kind
-                          :head head
+                          :head (clone (:head args))
                           :verdict verdict
                           :findings (vec)
-                          :accepted-dismissals (review-ids accepted)))))
+                          :accepted-dismissals (review-ids (ref (:accepts-dismissal
+                                                                  args)))))))
 
-(defn dismissal-request (arguments item)
-  (let-try (review (required-number arguments "review")
-            reason (required-text arguments "reason")
-            by (required-text arguments "by"))
-    (ok (->dismissal-request :item item
-                             :review (->review-id :value review)
-                             :reason reason
-                             :by (->session :name by)))))
+(type dismiss-operation
+  (fn ((ref pr-dismiss-args)) pr-operation))
+
+(defn dismiss-operation (args)
+  (pr-operation/dismiss (->dismissal-request :item (text->item-id (clone (:item args)))
+                                             :review (->review-id :value (:review
+                                                                           args))
+                                             :reason (clone (:reason args))
+                                             :by (->session :name (clone (:by args))))))
+
+(type head-operation
+  (fn ((ref pr-head-args)) pr-operation))
+
+(defn head-operation (args)
+  (pr-operation/record-head (text->item-id (clone (:item args)))
+                            (clone (:sha args))))
+
+(type carry-operation
+  (fn ((ref pr-carry-args)) pr-operation))
+
+(defn carry-operation (args)
+  (pr-operation/carry (->carry-request :item (text->item-id (clone (:item
+                                                                     args)))
+                                       :from (clone (:from args))
+                                       :to (clone (:to args))
+                                       :reason (clone (:reason args)))))
+
+(type show-operation
+  (fn ((ref pr-show-args)) pr-operation))
+
+(defn show-operation (args)
+  (pr-operation/show (text->item-id (clone (:item args)))))
 
 (defn review-ids (numbers)
   (collect (map (iter numbers)
              (fn (number)
                (->review-id :value (deref number))))))
 
-(defn carry-request (arguments item)
-  (let-try (from (required-text arguments "from")
-            to (required-text arguments "to")
-            reason (required-text arguments "reason"))
-    (ok (pr-operation/carry (->carry-request :item item
-                                             :from from
-                                             :to to
-                                             :reason reason)))))
+(defn text->item-id (text) (->item-id :value text))

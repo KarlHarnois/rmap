@@ -1,43 +1,138 @@
 (module
-  "Builds the invocations for report, review, pull request and session operations, and the call that waits on a review's findings document.")
+  "Turns a parsed dep, proposal, report, review, pull request or session command into the invocation the CLI runs.")
 
-(use ledger/api request)
-
-(use cli/pr-requests pr-operation-of review-request-of
-                     start-review-operation-of)
-
-(use cli/document-sources optional-document-source-of)
-(use cli/findings-document-call findings-document-call-of)
+(use ledger/api pr-operation request)
 (use cli/invocation invocation)
+(use cli/document-sources path->document-source)
+(use cli/findings-document-call findings-document-call-of)
+(use cli/ledger-calls call-context)
+(use cli/ledger-invocations on-ledger requested-on-ledger)
+(use cli/proposal-document-call proposal-add-document-call)
 (use cli/report-requests report-operation-of)
-(use cli/route-ledger on-ledger)
+(use cli/requests text->id)
 (use cli/session-requests session-end-request)
 
-(export pr-invocation report-invocation
-        review-start-invocation session-invocation)
+(use cli/pr-requests carry-operation dismiss-operation
+                     head-operation review-request-of
+                     show-operation start-review-operation)
 
-(defn report-invocation (arguments route command)
-  (on-ledger arguments
-             (map-ok (report-operation-of arguments route command)
-               (fn (operation) (request/report operation)))))
+(use cli/command-line/dep-commands dep-group
+                                   dep-group-command)
 
-(defn review-start-invocation (arguments route)
-  (on-ledger arguments
-             (map-ok (start-review-operation-of arguments route)
-               (fn (operation) (request/pull-request operation)))))
+(use cli/command-line/proposal-commands proposal-group
+                                        proposal-group-command)
 
-(defn pr-invocation (arguments route command)
-  (match (optional-document-source-of arguments "findings")
-    ((some source) (findings-invocation arguments route source))
-    (none (on-ledger arguments
-                     (map-ok (pr-operation-of arguments route command)
-                       (fn (operation) (request/pull-request operation)))))))
+(use cli/command-line/report-commands report-group)
+(use cli/command-line/pr-commands pr-group pr-group-command)
 
-(defn session-invocation (arguments route _command)
-  (on-ledger arguments (session-end-request arguments route)))
+(use cli/command-line/pr-review-commands pr-review-args
+                                         review-group
+                                         review-group-command)
 
-(defn findings-invocation (arguments route source)
-  (map-ok (review-request-of arguments route)
+(use cli/command-line/session-commands session-group
+                                       session-group-command)
+
+(export dep-invocation pr-invocation proposal-invocation
+        report-invocation review-invocation
+        session-invocation)
+
+(type dep-invocation
+  (fn ((ref call-context) (ref dep-group))
+    (result invocation string)))
+
+(defn dep-invocation (context group)
+  (match (:command group)
+    ((dep-group-command/dep-add-args args)
+     (on-ledger context
+                (request/add-dep (text->id (clone (:item args)))
+                                 (text->id (clone (:on args))))))
+    ((dep-group-command/dep-rm-args args)
+     (on-ledger context
+                (request/remove-dep (text->id (clone (:item args)))
+                                    (text->id (clone (:on args))))))))
+
+(type proposal-invocation
+  (fn ((ref call-context) (ref proposal-group))
+    (result invocation string)))
+
+(defn proposal-invocation (context group)
+  (match (:command group)
+    ((proposal-group-command/proposal-add-args args)
+     (ok (invocation/on-proposal-document (proposal-add-document-call context
+                                                                      args))))
+    ((proposal-group-command/proposal-list-args args)
+     (on-ledger context
+                (request/proposal-list (text->id (clone (:source args))))))))
+
+(type report-invocation
+  (fn ((ref call-context) (ref report-group))
+    (result invocation string)))
+
+(defn report-invocation (context group)
+  (requested-on-ledger context
+                       (map-ok (report-operation-of group)
+                         (fn (operation) (request/report operation)))))
+
+(type review-invocation
+  (fn ((ref call-context) (ref review-group))
+    (result invocation string)))
+
+(defn review-invocation (context group)
+  (match (:command group)
+    ((review-group-command/review-start-args args)
+     (requested-on-pr context (start-review-operation args)))))
+
+(type pr-invocation
+  (fn ((ref call-context) (ref pr-group))
+    (result invocation string)))
+
+(defn pr-invocation (context group)
+  (match (:command group)
+    ((pr-group-command/pr-review-args args)
+     (review-invocation-of context args))
+    ((pr-group-command/pr-dismiss-args args)
+     (on-pr context (dismiss-operation args)))
+    ((pr-group-command/pr-head-args args)
+     (on-pr context (head-operation args)))
+    ((pr-group-command/pr-carry-args args)
+     (on-pr context (carry-operation args)))
+    ((pr-group-command/pr-show-args args)
+     (on-pr context (show-operation args)))))
+
+(type session-invocation
+  (fn ((ref call-context) (ref session-group))
+    (result invocation string)))
+
+(defn session-invocation (context group)
+  (match (:command group)
+    ((session-group-command/session-end-args args)
+     (requested-on-ledger context (session-end-request args)))))
+
+(type review-invocation-of
+  (fn ((ref call-context) (ref pr-review-args))
+    (result invocation string)))
+
+(defn review-invocation-of (context args)
+  (match (clone (:findings args))
+    ((some path) (findings-invocation context args path))
+    (none (requested-on-ledger context
+                               (map-ok (review-request-of args)
+                                 (fn (review)
+                                   (request/pull-request (pr-operation/review
+                                                           review))))))))
+
+(defn findings-invocation (context args path)
+  (map-ok (review-request-of args)
     (fn (review)
-      (invocation/on-findings-document
-        (findings-document-call-of arguments source review)))))
+      (invocation/on-findings-document (findings-document-call-of context
+                                                                  (path->document-source
+                                                                    path)
+                                                                  review)))))
+
+(defn on-pr (context operation)
+  (on-ledger context (request/pull-request operation)))
+
+(defn requested-on-pr (context requested)
+  (requested-on-ledger context
+                       (map-ok requested
+                         (fn (operation) (request/pull-request operation)))))
