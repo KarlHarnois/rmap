@@ -35,12 +35,12 @@
           hash = "sha256-10RYPOSnMQE826i4NGTInQwSPQ+9rgxtIOBtu3GXOL4=";
         };
 
-        knaveCommandantRevision = "fc077b5ff2e1da7b5fd8a7fbf6bb300704585cd6";
+        knaveCommandantRevision = "20237b1e9e0c4feb1d1c86626fcc72786e1818f8";
 
         knaveCommandantSource = pkgs.fetchgit {
           url = "https://github.com/KarlHarnois/knave-commandant";
           rev = knaveCommandantRevision;
-          hash = "sha256-jffRaml5F8olXQEwqCmxqbqoFyBkX1nnqjTzYHLbvsY=";
+          hash = "sha256-b+jm9MoN5trVxPsupTwk5YQK4pR4D1XrMhGPtayFMPQ=";
         };
 
         vendoredCrates = pkgs.rustPlatform.importCargoLock {
