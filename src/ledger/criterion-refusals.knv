@@ -1,0 +1,104 @@
+(module
+  "Names each refusal about a criterion verdict, and gives it a sentence and the values it names for the user.")
+
+(use json/value array int->json json object text->json)
+(use ledger/model item-id session)
+(use ledger/model/criteria criterion-gap criterion-result)
+(use ledger/model/pull-requests head)
+(use ledger/names case-name criterion-result-names)
+
+(use ledger/refusal-explanations ->refusal-field explained
+                                 number-field session-field
+                                 text-field)
+
+(export criterion-refusal criterion-refusal->explanation)
+
+(defenum criterion-refusal
+  (criteria-unmet (vec criterion-gap))
+  (verifier-not-reviewer session)
+  (verifier-is-worker session)
+  (verifier-is-manager session)
+  (criterion-not-found item-id int)
+  verdict-head-required
+  (verdict-head-not-current head head))
+
+(defn criterion-refusal->explanation (refused)
+  (match refused
+    ((criteria-unmet gaps)
+     (explained (criteria-unmet-message gaps)
+                (vec (->refusal-field :key (str "criteria")
+                                      :value (array (collect (map (iter gaps)
+                                                                  criterion-gap->json)))))))
+    ((verifier-not-reviewer reviewer)
+     (explained (str "the verifier "
+                     (:name reviewer)
+                     " has no live review session for this item")
+                (vec (session-field "verifier" reviewer))))
+    ((verifier-is-worker reviewer)
+     (explained (str "the verifier "
+                     (:name reviewer)
+                     " is a work or fix session of the item, live or ended")
+                (vec (session-field "verifier" reviewer))))
+    ((verifier-is-manager reviewer)
+     (explained (str "the verifier "
+                     (:name reviewer)
+                     " is the roadmap's manager session")
+                (vec (session-field "verifier" reviewer))))
+    ((criterion-not-found id position)
+     (explained (str "the item "
+                     (:value id)
+                     " has no acceptance criterion at position "
+                     position)
+                (vec (text-field "item" (as-str (:value id)))
+                     (number-field "position" position))))
+    (verdict-head-required (explained (str "a criterion verdict on a build needs --head")
+                                      (vec)))
+    ((verdict-head-not-current current named)
+     (explained (str "a criterion verdict must be on the pull request's current head "
+                     (:sha current)
+                     ", got "
+                     (:sha named))
+                (vec (text-field "current_head" (as-str (:sha current)))
+                     (text-field "head" (as-str (:sha named))))))))
+
+(defn criteria-unmet-message (gaps)
+  (str "a build needs a met verdict on its current head for every acceptance criterion: "
+       (join (collect (map (iter gaps) gap-sentence))
+             "; ")))
+
+(type gap-sentence
+  (fn ((ref criterion-gap)) string))
+
+(defn gap-sentence (gap)
+  (str "criterion "
+       (:position gap)
+       " \""
+       (:text gap)
+       "\" "
+       (gap-state (:verdict gap))))
+
+(defn gap-state (verdict)
+  (match verdict
+    ((some _) (str "failed"))
+    (none (str "has no verdict on the current head"))))
+
+(type criterion-gap->json
+  (fn ((ref criterion-gap)) json))
+
+(defn criterion-gap->json (gap)
+  (object (vec (pair (str "position")
+                     (int->json (:position gap)))
+               (pair (str "text")
+                     (text->json (as-str (:text gap))))
+               (pair (str "verdict")
+                     (verdict->json (ref (:verdict gap)))))))
+
+(type verdict->json
+  (fn ((ref (option criterion-result)))
+    json))
+
+(defn verdict->json (verdict)
+  (match verdict
+    ((some present)
+     (text->json (case-name criterion-result-names present)))
+    (none json/null)))
