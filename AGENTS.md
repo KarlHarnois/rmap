@@ -8,4 +8,6 @@
 
 **Give each source file at most one unit test file, at the same path under `tests/` with a `-test` suffix.** `src/ledger/operations/deps.knv` is tested in `tests/ledger/operations/deps-test.knv`. NEVER create a unit test file named after a feature or a behavior. Put tests that run the built binary in `tests/e2e/`.
 
+**Build a `pull-request` or a `review` record in a test only through a factory in `tests/support/factories/`.** Change a field with `assoc` on the factory's result. If a new field joins either record, add the field to its factory.
+
 **Run `knave check`, `knave fmt --check`, `knave lint`, `knave lint` on each `tasks/*.knv`, `knave task ledelint` and `knave test` before you push.**
