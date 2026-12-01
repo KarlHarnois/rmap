@@ -9,6 +9,8 @@
 - If a new pull request field belongs in the opening sentence of `src/cli/pr-text.knv`, add it to that sentence for text. Add its JSON to the field list.
 - If a new dismissal field belongs in the "Dismissed reviews" table, add it to `dismissal-cells` in `src/cli/dismissal-text.knv` for text. Add its JSON to `src/cli/review-dismissal-fields.knv`.
 
+**If a refusal family has a table in `src/ledger/*-refusal-codes.knv`, add a new refusal of that family in four places.** Add one case to the family's enum. Add one arm to its `->explanation` function with the sentence and the fields its JSON error carries. Add one arm to its `-code-text` function and one row to its table. NEVER build a refusal's JSON fields in `src/cli/`, since the CLI prints the fields its explanation gives.
+
 **A file that reaches 150 lines has more than one responsibility or leaks its internal details to its callers, so treat it as a design problem, not a space problem.** Step back, then extract each responsibility that does not belong into its own module, or hide the leaked details behind its interface.
 
 **Give each source file at most one unit test file, at the same path under `tests/` with a `-test` suffix.** `src/ledger/operations/deps.knv` is tested in `tests/ledger/operations/deps-test.knv`. NEVER create a unit test file named after a feature or a behavior. Put tests that run the built binary in `tests/e2e/`.
