@@ -1,0 +1,110 @@
+(module
+  "Turns a record into a JSON object and into rows of a text table from one list of output fields. A field shows in JSON, in text or in both.")
+
+(use json/value json object)
+(use cli/tables table)
+
+(export ->json-part ->text-part json-part output-field
+        record->json records-table text-part)
+
+(defenum (output-field record)
+  (both (json-part record) (text-part record))
+  (json-only (json-part record))
+  (text-only (text-part record)))
+
+(defstruct (json-part record)
+  :key string
+  :value (fn ((ref record)) json))
+
+(defstruct (text-part record)
+  :header string
+  :cell (fn ((ref record)) string))
+
+(type record->json
+  (where (record)
+    (fn ((ref (vec (output-field record)))
+         (ref record))
+      json)))
+
+(defn record->json (fields record)
+  (object (collect (map (iter (present-parts fields json-part-of))
+                     (fn (part) (json-entry part record))))))
+
+(type records-table
+  (where (record)
+    (fn ((ref (vec (output-field record)))
+         (ref (vec record)))
+      string)))
+
+(defn records-table (fields records)
+  (let (rows (vec (headers fields)))
+    (for-each (iter records)
+      (fn (record)
+        (push! rows (cells fields record))))
+    (table rows)))
+
+(type json-entry
+  (where (record)
+    (fn ((ref (json-part record)) (ref record))
+      (pair string json))))
+
+(defn json-entry (part record)
+  (pair (clone (:key part))
+        ((:value part) record)))
+
+(type headers
+  (where (record)
+    (fn ((ref (vec (output-field record))))
+      (vec string))))
+
+(defn headers (fields)
+  (collect (map (iter (present-parts fields text-part-of))
+             (fn (part) (clone (:header part))))))
+
+(type cells
+  (where (record)
+    (fn ((ref (vec (output-field record)))
+         (ref record))
+      (vec string))))
+
+(defn cells (fields record)
+  (collect (map (iter (present-parts fields text-part-of))
+             (fn (part) ((:cell part) record)))))
+
+(type present-parts
+  (where (record part)
+    (fn ((ref (vec (output-field record)))
+         (fn ((ref (output-field record)))
+           (option (ref part))))
+      (vec (ref part)))))
+
+(defn present-parts (fields part-of)
+  (let (parts (vec))
+    (for-each (iter fields)
+      (fn (field)
+        (match (part-of field)
+          ((some part) (push! parts part))
+          (none (do)))))
+    parts))
+
+(type json-part-of
+  (where (record)
+    (fn ((ref (output-field record)))
+      (option (ref (json-part record))))))
+
+(defn json-part-of (field)
+  (match field
+    ((both part _) (some part))
+    ((json-only part) (some part))
+    ((text-only _) none)))
+
+(type text-part-of
+  (where (record)
+    (fn ((ref (output-field record)))
+      (option (ref (text-part record))))))
+
+(defn text-part-of (field)
+  (match field
+    ((both _ part) (some part))
+    ((json-only _) none)
+    ((text-only part) (some part))))
