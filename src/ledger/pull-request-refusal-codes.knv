@@ -1,150 +1,90 @@
 (module
-  "Names the stable code of each pull request refusal, describes it in a sentence and catalogs them.")
+  "Names the stable code of each pull request refusal, a carry refusal by its own code, and reads its sentence and the catalog from one table.")
 
 (use ledger/pull-request-refusals pull-request-refusal)
 (use ledger/refusal-description described)
-
-(use ledger/carry-refusal-codes carry-code-of
-                                carry-description
-                                carry-refusal-code)
+(use ledger/carry-refusal-codes carry-code-text)
 
 (export pull-request-catalog pull-request-code-of
         pull-request-description pull-request-refusal-code)
 
-(defenum pull-request-refusal-code
-  pr-required
-  head-required
-  pr-not-allowed
-  pr-number-taken
-  pr-not-found
-  invalid-head
-  head-not-current
-  head-unchanged
-  reviewer-is-worker
-  reviewer-not-fresh
-  review-not-in-review
-  review-already-live
-  review-session-required
-  blank-finding
-  finding-line-without-file
-  invalid-finding-line
-  approve-with-blocking-finding
-  changes-without-blocking-finding
-  review-kind-mismatch
-  not-approved
-  (carry carry-refusal-code))
+(def pull-request-table
+  (vec (described "pr-required"
+                  "A done report on a build, or a fixed report on a build with no pull request yet, needs --pr and --head.")
+       (described "head-required"
+                  "A fixed report on a build needs --head.")
+       (described "pr-not-allowed"
+                  "Only a done or fixed report on a build takes --pr or --head, and --pr only when the build has no pull request yet.")
+       (described "pr-number-taken"
+                  "Another item already has a pull request with that number.")
+       (described "pr-not-found" "The item has no pull request.")
+       (described "invalid-head"
+                  "A head is a full 40-character commit SHA in lowercase hex.")
+       (described "head-not-current"
+                  "A review names a head other than the pull request's current head in the ledger.")
+       (described "head-unchanged"
+                  "pr head names the head the pull request is already at.")
+       (described
+         "reviewer-is-worker"
+         "The reviewer is a work or fix session of the item, live or ended.")
+       (described "reviewer-not-fresh"
+                  "The reviewer already reviewed another head of the same pull request. A new head needs a new reviewer. The error names the reviewer, the head it reviewed and the head it tried.")
+       (described "review-not-in-review"
+                  "A review can start only while the item is in_review.")
+       (described "review-already-live"
+                  "The item already has a live review session.")
+       (described "review-session-required"
+                  "The reviewer has no live review session for this item. Start one with review start.")
+       (described "review-kind-mismatch"
+                  "The reviewer started its review session with one --kind and records its verdict with the other. The error names the reviewer, the started_kind and the recorded_kind.")
+       (described "blank-finding"
+                  "A finding in the findings document of pr review has blank text. The error names the finding by its place in the document.")
+       (described "finding-line-without-file"
+                  "A finding in the findings document of pr review gives a line and no file. The error names the finding by its place in the document.")
+       (described "invalid-finding-line"
+                  "A finding in the findings document of pr review gives a line below 1. The error names the finding by its place in the document.")
+       (described "approve-with-blocking-finding"
+                  "An approve holds a blocking finding.")
+       (described "changes-without-blocking-finding"
+                  "A changes verdict holds no blocking finding. A behavior review may leave it out only when its review session's latest verdict on some criterion is failed on the head. A design review always needs one.")
+       (described "not-approved"
+                  "Among each reviewer's latest verdict on the pull request's head, none approves or one asks for changes. The error lists the head, approved_by, changes_requested and stale_heads.")))
+
+(defstruct pull-request-refusal-code
+  :text string)
 
 (defn pull-request-code-of (refused)
-  (match refused
-    (pull-request-refusal/pr-required pull-request-refusal-code/pr-required)
-    (pull-request-refusal/head-required pull-request-refusal-code/head-required)
-    (pull-request-refusal/pr-not-allowed
-      pull-request-refusal-code/pr-not-allowed)
-    ((pull-request-refusal/pr-number-taken _)
-     pull-request-refusal-code/pr-number-taken)
-    ((pull-request-refusal/pr-not-found _)
-     pull-request-refusal-code/pr-not-found)
-    ((pull-request-refusal/invalid-head _)
-     pull-request-refusal-code/invalid-head)
-    ((pull-request-refusal/head-not-current _ _)
-     pull-request-refusal-code/head-not-current)
-    ((pull-request-refusal/head-unchanged _)
-     pull-request-refusal-code/head-unchanged)
-    ((pull-request-refusal/reviewer-is-worker _)
-     pull-request-refusal-code/reviewer-is-worker)
-    ((pull-request-refusal/reviewer-not-fresh _ _ _)
-     pull-request-refusal-code/reviewer-not-fresh)
-    ((pull-request-refusal/review-not-in-review _ _)
-     pull-request-refusal-code/review-not-in-review)
-    ((pull-request-refusal/review-already-live _)
-     pull-request-refusal-code/review-already-live)
-    ((pull-request-refusal/review-session-required _)
-     pull-request-refusal-code/review-session-required)
-    ((pull-request-refusal/blank-finding _)
-     pull-request-refusal-code/blank-finding)
-    ((pull-request-refusal/finding-line-without-file _)
-     pull-request-refusal-code/finding-line-without-file)
-    ((pull-request-refusal/invalid-finding-line _ _)
-     pull-request-refusal-code/invalid-finding-line)
-    (pull-request-refusal/approve-with-blocking-finding
-      pull-request-refusal-code/approve-with-blocking-finding)
-    ((pull-request-refusal/changes-without-blocking-finding _)
-     pull-request-refusal-code/changes-without-blocking-finding)
-    ((pull-request-refusal/review-kind-mismatch _ _ _)
-     pull-request-refusal-code/review-kind-mismatch)
-    ((pull-request-refusal/not-approved _)
-     pull-request-refusal-code/not-approved)
-    ((pull-request-refusal/carry refused)
-     (pull-request-refusal-code/carry (carry-code-of refused)))))
+  (->pull-request-refusal-code :text (str (pull-request-code-text refused))))
 
-(defn pull-request-catalog ()
-  (collect (map (iter (vec
-                        pull-request-refusal-code/pr-required
-                        pull-request-refusal-code/head-required
-                        pull-request-refusal-code/pr-not-allowed
-                        pull-request-refusal-code/pr-number-taken
-                        pull-request-refusal-code/pr-not-found
-                        pull-request-refusal-code/invalid-head
-                        pull-request-refusal-code/head-not-current
-                        pull-request-refusal-code/head-unchanged
-                        pull-request-refusal-code/reviewer-is-worker
-                        pull-request-refusal-code/reviewer-not-fresh
-                        pull-request-refusal-code/review-not-in-review
-                        pull-request-refusal-code/review-already-live
-                        pull-request-refusal-code/review-session-required
-                        pull-request-refusal-code/review-kind-mismatch
-                        pull-request-refusal-code/blank-finding
-                        pull-request-refusal-code/finding-line-without-file
-                        pull-request-refusal-code/invalid-finding-line
-                        pull-request-refusal-code/approve-with-blocking-finding
-                        pull-request-refusal-code/changes-without-blocking-finding
-                        pull-request-refusal-code/not-approved))
-                (fn (code)
-                  (pull-request-description (deref code))))))
+(defn pull-request-catalog () (clone pull-request-table))
 
 (defn pull-request-description (code)
-  (match code
-    (pr-required (described "pr-required"
-                            "A done report on a build, or a fixed report on a build with no pull request yet, needs --pr and --head."))
-    (head-required (described "head-required"
-                              "A fixed report on a build needs --head."))
-    (pr-not-allowed (described "pr-not-allowed"
-                               "Only a done or fixed report on a build takes --pr or --head, and --pr only when the build has no pull request yet."))
-    (pr-number-taken (described "pr-number-taken"
-                                "Another item already has a pull request with that number."))
-    (pr-not-found (described "pr-not-found" "The item has no pull request."))
-    (invalid-head (described "invalid-head"
-                             "A head is a full 40-character commit SHA in lowercase hex."))
-    (head-not-current (described "head-not-current"
-                                 "A review names a head other than the pull request's current head in the ledger."))
-    (head-unchanged (described
-                      "head-unchanged"
-                      "pr head names the head the pull request is already at."))
-    (reviewer-is-worker (described "reviewer-is-worker"
-                                   "The reviewer is a work or fix session of the item, live or ended."))
-    (reviewer-not-fresh (described "reviewer-not-fresh"
-                                   "The reviewer already reviewed another head of the same pull request. A new head needs a new reviewer. The error names the reviewer, the head it reviewed and the head it tried."))
-    (review-not-in-review (described "review-not-in-review"
-                                     "A review can start only while the item is in_review."))
-    (review-already-live (described
-                           "review-already-live"
-                           "The item already has a live review session."))
-    (review-session-required (described "review-session-required"
-                                        "The reviewer has no live review session for this item. Start one with review start."))
-    (blank-finding (described "blank-finding"
-                              "A finding in the findings document of pr review has blank text. The error names the finding by its place in the document."))
-    (finding-line-without-file (described "finding-line-without-file"
-                                          "A finding in the findings document of pr review gives a line and no file. The error names the finding by its place in the document."))
-    (invalid-finding-line (described "invalid-finding-line"
-                                     "A finding in the findings document of pr review gives a line below 1. The error names the finding by its place in the document."))
-    (approve-with-blocking-finding (described
-                                     "approve-with-blocking-finding"
-                                     "An approve holds a blocking finding."))
-    (changes-without-blocking-finding (described
-                                        "changes-without-blocking-finding"
-                                        "A changes verdict holds no blocking finding. A behavior review may leave it out only when its review session's latest verdict on some criterion is failed on the head. A design review always needs one."))
-    (review-kind-mismatch (described "review-kind-mismatch"
-                                     "The reviewer started its review session with one --kind and records its verdict with the other. The error names the reviewer, the started_kind and the recorded_kind."))
-    (not-approved (described "not-approved"
-                             "Among each reviewer's latest verdict on the pull request's head, none approves or one asks for changes. The error lists the head, approved_by, changes_requested and stale_heads."))
-    ((carry refused) (carry-description refused))))
+  (match (find pull-request-table
+           (fn (row) (= (:code row) (:text code))))
+    ((some row) (clone row))
+    (none (described (:text code) ""))))
+
+(defn pull-request-code-text (refused)
+  (match refused
+    (pr-required "pr-required")
+    (head-required "head-required")
+    (pr-not-allowed "pr-not-allowed")
+    ((pr-number-taken _) "pr-number-taken")
+    ((pr-not-found _) "pr-not-found")
+    ((invalid-head _) "invalid-head")
+    ((head-not-current _ _) "head-not-current")
+    ((head-unchanged _) "head-unchanged")
+    ((reviewer-is-worker _) "reviewer-is-worker")
+    ((reviewer-not-fresh _ _ _) "reviewer-not-fresh")
+    ((review-not-in-review _ _) "review-not-in-review")
+    ((review-already-live _) "review-already-live")
+    ((review-session-required _) "review-session-required")
+    ((blank-finding _) "blank-finding")
+    ((finding-line-without-file _) "finding-line-without-file")
+    ((invalid-finding-line _ _) "invalid-finding-line")
+    (approve-with-blocking-finding "approve-with-blocking-finding")
+    ((changes-without-blocking-finding _)
+     "changes-without-blocking-finding")
+    ((review-kind-mismatch _ _ _) "review-kind-mismatch")
+    ((not-approved _) "not-approved")
+    ((carry refused) (carry-code-text refused))))
