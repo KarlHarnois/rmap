@@ -1,16 +1,20 @@
 (module
-  "Names each refusal about a build's pull request and its reviews, and gives it a sentence for the user.")
+  "Names each refusal about a build's pull request and its reviews, and gives it a sentence and the values it names for the user.")
 
 (use ledger/model item-id session status)
-(use ledger/approval-refusal-messages not-approved-message)
+(use ledger/not-approved-explanation not-approved-explanation)
 (use ledger/model/items review-kind)
 (use ledger/model/pull-requests approval head pr-number)
 (use ledger/names case-name review-kind-names status-names)
 
 (use ledger/carry-refusals carry-refusal
-                           carry-refusal->message)
+                           carry-refusal->explanation)
 
-(export pull-request-refusal pull-request-refusal->message)
+(use ledger/refusal-explanations explained number-field
+                                 session-field text-field)
+
+(export pull-request-refusal
+        pull-request-refusal->explanation)
 
 (defenum pull-request-refusal
   pr-required
@@ -35,73 +39,99 @@
   (not-approved approval)
   (carry carry-refusal))
 
-(defn pull-request-refusal->message (refused)
+(defn pull-request-refusal->explanation (refused)
   (match refused
-    (pr-required (str "a done report on a build needs --pr and --head, and so does a fixed report on a build with no pull request yet"))
-    (head-required (str "a fixed report on a build needs --head"))
-    (pr-not-allowed (str "only a done or fixed report on a build takes --pr or --head, and --pr only when the build has no pull request yet"))
+    (pr-required (explained (str "a done report on a build needs --pr and --head, and so does a fixed report on a build with no pull request yet")
+                            (vec)))
+    (head-required (explained (str "a fixed report on a build needs --head")
+                              (vec)))
+    (pr-not-allowed (explained (str "only a done or fixed report on a build takes --pr or --head, and --pr only when the build has no pull request yet")
+                               (vec)))
     ((pr-number-taken number)
-     (str "the pull request #"
-          (:value number)
-          " already belongs to another item"))
+     (explained (str "the pull request #"
+                     (:value number)
+                     " already belongs to another item")
+                (vec)))
     ((pr-not-found id)
-     (str "the item " (:value id) " has no pull request"))
+     (explained (str "the item " (:value id) " has no pull request")
+                (vec)))
     ((invalid-head text)
-     (str "a head is a full 40-character commit SHA, got " text))
+     (explained (str "a head is a full 40-character commit SHA, got " text)
+                (vec)))
     ((head-not-current named current)
-     (str "a review must be at the pull request's current head "
-          (:sha current)
-          ", got "
-          (:sha named)))
+     (explained (str "a review must be at the pull request's current head "
+                     (:sha current)
+                     ", got "
+                     (:sha named))
+                (vec)))
     ((head-unchanged current)
-     (str "the pull request is already at the head "
-          (:sha current)))
+     (explained (str "the pull request is already at the head "
+                     (:sha current))
+                (vec)))
     ((reviewer-is-worker reviewer)
-     (str "the reviewer "
-          (:name reviewer)
-          " is a work or fix session of the item, live or ended"))
+     (explained (str "the reviewer "
+                     (:name reviewer)
+                     " is a work or fix session of the item, live or ended")
+                (vec (session-field "reviewer" reviewer))))
     ((review-not-in-review id current)
-     (str "a review can start only while "
-          (:value id)
-          " is in_review, and it is "
-          (case-name status-names current)))
+     (explained (str "a review can start only while "
+                     (:value id)
+                     " is in_review, and it is "
+                     (case-name status-names current))
+                (vec)))
     ((review-already-live reviewer)
-     (str "the item already has a live review session, "
-          (:name reviewer)))
+     (explained (str "the item already has a live review session, "
+                     (:name reviewer))
+                (vec)))
     ((review-session-required reviewer)
-     (str "the reviewer "
-          (:name reviewer)
-          " has no live review session for this item"))
+     (explained (str "the reviewer "
+                     (:name reviewer)
+                     " has no live review session for this item")
+                (vec)))
     ((review-kind-mismatch reviewer started recorded)
-     (str "the reviewer "
-          (:name reviewer)
-          " started a "
-          (case-name review-kind-names started)
-          " review, so it cannot record a "
-          (case-name review-kind-names recorded)
-          " review"))
+     (explained (str "the reviewer "
+                     (:name reviewer)
+                     " started a "
+                     (case-name review-kind-names started)
+                     " review, so it cannot record a "
+                     (case-name review-kind-names recorded)
+                     " review")
+                (vec (session-field "reviewer" reviewer)
+                     (text-field "started_kind"
+                                 (case-name review-kind-names started))
+                     (text-field "recorded_kind"
+                                 (case-name review-kind-names recorded)))))
     ((reviewer-not-fresh reviewer reviewed tried)
-     (str "the reviewer "
-          (:name reviewer)
-          " already reviewed the head "
-          (:sha reviewed)
-          " of this pull request, so it cannot review the head "
-          (:sha tried)))
+     (explained (str "the reviewer "
+                     (:name reviewer)
+                     " already reviewed the head "
+                     (:sha reviewed)
+                     " of this pull request, so it cannot review the head "
+                     (:sha tried))
+                (vec (session-field "reviewer" reviewer)
+                     (text-field "reviewed_head" (as-str (:sha reviewed)))
+                     (text-field "tried_head" (as-str (:sha tried))))))
     ((blank-finding number)
-     (str "the finding " number
-          " of the findings document has blank text"))
+     (explained (str "the finding " number
+                     " of the findings document has blank text")
+                (vec (number-field "finding" number))))
     ((finding-line-without-file number)
-     (str "the finding " number
-          " of the findings document gives a line and no file"))
+     (explained (str "the finding " number
+                     " of the findings document gives a line and no file")
+                (vec (number-field "finding" number))))
     ((invalid-finding-line number line)
-     (str "the finding " number
-          " of the findings document gives the line " line
-          ", and a line starts at 1"))
-    (approve-with-blocking-finding (str "an approve cannot hold a blocking finding"))
+     (explained (str "the finding " number
+                     " of the findings document gives the line "
+                     line ", and a line starts at 1")
+                (vec (number-field "finding" number)
+                     (number-field "line" line))))
+    (approve-with-blocking-finding (explained (str "an approve cannot hold a blocking finding")
+                                              (vec)))
     ((changes-without-blocking-finding kind)
-     (changes-without-blocking-message kind))
-    ((not-approved approval) (not-approved-message approval))
-    ((carry refused) (carry-refusal->message refused))))
+     (explained (changes-without-blocking-message kind) (vec)))
+    ((not-approved approval)
+     (not-approved-explanation approval))
+    ((carry refused) (carry-refusal->explanation refused))))
 
 (defn changes-without-blocking-message (kind)
   (str "a changes verdict on a "
