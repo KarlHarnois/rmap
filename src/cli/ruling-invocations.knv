@@ -1,45 +1,49 @@
 (module
-  "Maps a ruling route and its arguments to the invocation the CLI runs.")
+  "Turns a parsed ruling command into the invocation the CLI runs.")
 
-(use ledger/api request)
-(use cli/arguments operand)
+(use ledger/api request ruling-request)
 (use cli/invocation invocation)
-(use cli/ledger-calls ledger-call-of)
-(use cli/routes subcommand)
+(use cli/ledger-calls call-context)
+(use cli/ledger-invocations on-ledger)
 (use cli/read-requests ruling-read-request)
 (use cli/notice-requests ruling-notice-request)
 
 (use cli/ruling-requests ruling-add-request
                          ruling-list-request
-                         ruling-show-request
                          settled-request)
 
-(export ruling-invocation-of)
+(use cli/command-line/ruling-commands ruling-group
+                                      ruling-group-command)
 
-(defn ruling-invocation-of (route arguments)
-  (match (:subcommand route)
-    (subcommand/ruling-add (on-ruling arguments (ruling-add-request arguments)))
-    (subcommand/ruling-list (on-ruling arguments
-                                       (ruling-list-request arguments)))
-    (subcommand/ruling-show (on-ruling arguments
-                                       (ok (ruling-show-request
-                                             (operand arguments route 0)))))
-    (subcommand/ruling-read
-      (map-ok (ruling-read-request arguments (operand arguments route 0))
-        (fn (read)
-          (invocation/on-ledger (ledger-call-of arguments
-                                                (request/read read))))))
-    (subcommand/ruling-notify
-      (map-ok (ruling-notice-request arguments
-                                     (operand arguments route 0))
-              (fn (notice)
-                (invocation/on-ledger
-                  (ledger-call-of arguments (request/notice notice))))))
-    (subcommand/settled (on-ruling arguments (settled-request arguments)))
-    (_ (err (str "not a ruling command")))))
+(use cli/command-line/ledger-commands settled-args)
 
-(defn on-ruling (arguments requested)
-  (map-ok requested
-    (fn (ruling)
-      (invocation/on-ledger (ledger-call-of arguments
-                                            (request/ruling ruling))))))
+(export ruling-invocation settled-invocation)
+
+(type ruling-invocation
+  (fn ((ref call-context) ruling-group)
+    (result invocation string)))
+
+(defn ruling-invocation (context group)
+  (match (:command group)
+    ((ruling-group-command/ruling-add-args args)
+     (on-ruling context (ruling-add-request args)))
+    ((ruling-group-command/ruling-list-args args)
+     (on-ruling context (ruling-list-request args)))
+    ((ruling-group-command/ruling-show-args args)
+     (on-ruling context (ruling-request/show (:id args))))
+    ((ruling-group-command/ruling-read-args args)
+     (on-ledger context
+                (request/read (ruling-read-request args))))
+    ((ruling-group-command/ruling-notify-args args)
+     (on-ledger context
+                (request/notice (ruling-notice-request args))))))
+
+(type settled-invocation
+  (fn ((ref call-context) settled-args)
+    (result invocation string)))
+
+(defn settled-invocation (context args)
+  (on-ruling context (settled-request args)))
+
+(defn on-ruling (context ruling)
+  (on-ledger context (request/ruling ruling)))

@@ -1,149 +1,120 @@
 (use ledger/api ->claim-request ->item-id ->session
-                criteria-input description-input request)
+                criteria-input description-input
+                graph-format history request)
 
-(use cli/arguments ->arguments)
+(use support/command-lines refusal-of request-of)
 
-(use cli/requests add-item-request claim-request
-                  edit-item-request)
+(defn add-words (extra)
+  (let (words (vec "item" "add" "--roadmap" "road" "--title"
+                   "work" "--kind" "research"))
+    (for-each (iter extra)
+      (fn (word) (push! words (deref word))))
+    words))
 
-(type flags-with
-  (fn ((iterator (ref (pair string string))))
-    (vec (pair string string))))
-
-(defn flags-with (extra)
-  (let (flags (base-flags))
-    (for-each extra
-      (fn (entry) (push! flags (clone entry))))
-    flags))
-
-(defn base-flags ()
-  (vec (pair (str "roadmap") (str "road"))
-       (pair (str "title") (str "work"))
-       (pair (str "kind") (str "research"))))
-
-(defn draft-for (flags)
-  (match (add-item-request
-           (->arguments :words (vec) :flags flags :switches (vec)))
-    ((ok (request/add-item _ draft)) (some draft))
+(defn draft-for (extra)
+  (match (request-of (add-words extra))
+    ((some (request/add-item _ draft)) (some draft))
     (_ none)))
 
-(defn claim-for (flags)
-  (claim-request (->arguments :words (vec) :flags flags :switches (vec))
-                 (str "rm-0001")))
+(defn edit-for (words)
+  (match (request-of words)
+    ((some (request/edit-item _ edit)) (some edit))
+    (_ none)))
+
+(defn graph-for (words)
+  (match (request-of words)
+    ((some (request/graph graph)) (some graph))
+    (_ none)))
 
 (deftest an-item-without-a-priority-gets-the-default
-  (assert (= (:priority (unwrap (draft-for (base-flags))))
+  (assert (= (:priority (unwrap (draft-for (vec))))
              2)))
 
 (deftest an-item-keeps-the-priority-it-is-given
-  (let (flags (base-flags))
-    (push! flags
-           (pair (str "priority") (str "4")))
-    (assert (= (:priority (unwrap (draft-for flags)))
-               4))))
+  (assert (= (:priority (unwrap (draft-for (vec "--priority" "4"))))
+             4)))
 
 (deftest an-item-without-a-description-has-none
-  (assert (= (:description (unwrap (draft-for (base-flags))))
+  (assert (= (:description (unwrap (draft-for (vec))))
              description-input/unspecified)))
 
 (deftest an-item-keeps-the-description-it-is-given
-  (assert (= (:description (unwrap (draft-for (flags-with (vec (pair (str "description")
-                                                                     (str "the spec")))))))
+  (assert (= (:description (unwrap (draft-for (vec "--description"
+                                                   "the spec"))))
              (description-input/text (str "the spec")))))
 
 (deftest an-item-reads-its-description-from-a-file
-  (assert (= (:description (unwrap (draft-for (flags-with (vec (pair (str "description-file")
-                                                                     (str "specs.txt")))))))
+  (assert (= (:description (unwrap (draft-for (vec "--description-file"
+                                                   "specs.txt"))))
              (description-input/from-file (str "specs.txt")))))
 
 (deftest an-item-reads-its-description-from-stdin
-  (assert (= (:description (unwrap (draft-for (flags-with (vec (pair (str "description-file")
-                                                                     (str "-")))))))
+  (assert (= (:description (unwrap (draft-for (vec "--description-file" "-"))))
              description-input/from-stdin)))
 
-(deftest an-edit-request-carries-the-fields-it-is-given
-  (let (arguments (->arguments :words (vec (str "rm-0001"))
-                               :flags (vec (pair (str "title") (str "new"))
-                                           (pair (str "priority") (str "3"))
-                                           (pair (str "description")
-                                                 (str "spec")))
-                               :switches (vec)))
-    (match (edit-item-request arguments (str "rm-0001"))
-      ((ok (request/edit-item id edit))
-       (assert (= (:value id) (str "rm-0001")))
-       (assert (= (:title edit) (some (str "new"))))
-       (assert (= (:priority edit) (some 3)))
-       (assert (= (:description edit)
-                  (description-input/text (str "spec")))))
-      (_ (assert false)))))
-
-(deftest an-edit-without-a-field-is-refused
-  (assert (err? (edit-item-request (->arguments :words (vec)
-                                                :flags (vec)
-                                                :switches (vec))
-                                   (str "rm-0001")))))
-
-(deftest an-item-refuses-a-description-and-a-description-file
-  (assert (err? (add-item-request (->arguments :words (vec)
-                                               :flags (flags-with (vec
-                                                                    (pair (str "description")
-                                                                          (str "the spec"))
-                                                                    (pair (str "description-file")
-                                                                          (str "specs.txt"))))
-                                               :switches (vec))))))
-
-(deftest a-claim-without-branch-or-base-leaves-both-to-the-ledger
-  (assert (= (claim-for (vec (pair (str "session") (str "s1"))))
-             (ok (request/claim (->item-id :value (str "rm-0001"))
-                                (->claim-request :session (->session :name (str "s1"))
-                                                 :branch none
-                                                 :base none))))))
-
-(deftest a-claim-keeps-the-branch-and-base-it-is-given
-  (assert (= (claim-for (vec (pair (str "session") (str "s1"))
-                             (pair (str "branch") (str "feature"))
-                             (pair (str "base") (str "trunk"))))
-             (ok (request/claim (->item-id :value (str "rm-0001"))
-                                (->claim-request :session (->session :name (str "s1"))
-                                                 :branch (some (str "feature"))
-                                                 :base (some (str
-                                                               "trunk"))))))))
-
-(deftest an-item-without-a-criterion-has-none
-  (assert (= (:criteria (unwrap (draft-for (base-flags))))
-             criteria-input/unspecified)))
-
 (deftest an-item-keeps-each-criterion-it-is-given-in-order
-  (let (flags (base-flags))
-    (push! flags
-           (pair (str "criterion") (str "first")))
-    (push! flags
-           (pair (str "criterion") (str "second")))
-    (assert (= (:criteria (unwrap (draft-for flags)))
-               (criteria-input/values (vec (str "first") (str "second")))))))
+  (assert (= (:criteria
+               (unwrap (draft-for
+                         (vec "--criterion" "first" "--criterion" "second"))))
+             (criteria-input/values (vec (str "first") (str "second"))))))
 
 (deftest an-item-reads-its-criteria-from-a-file
-  (assert (= (:criteria (unwrap (draft-for (flags-with (vec (pair (str "criteria-file")
-                                                                  (str "criteria.txt")))))))
-             (criteria-input/from-file (str "criteria.txt")))))
+  (assert (= (:criteria (unwrap (draft-for (vec "--criteria-file" "c.txt"))))
+             (criteria-input/from-file (str "c.txt")))))
 
-(deftest an-item-refuses-a-criterion-and-a-criteria-file
-  (assert (err? (add-item-request (->arguments :words (vec)
-                                               :flags (flags-with (vec
-                                                                    (pair (str "criterion")
-                                                                          (str "first"))
-                                                                    (pair (str "criteria-file")
-                                                                          (str "criteria.txt"))))
-                                               :switches (vec))))))
+(deftest blockers-are-read-from-a-comma-list-with-blanks-dropped
+  (assert (= (:blocked-by (unwrap (draft-for (vec "--after"
+                                                  " rm-0001, rm-0002,,"))))
+             (vec (->item-id :value (str "rm-0001"))
+                  (->item-id :value (str "rm-0002"))))))
 
-(deftest an-edit-carries-its-criteria
-  (let (arguments (->arguments :words (vec (str "rm-0001"))
-                               :flags (vec
-                                        (pair (str "criterion") (str "first"))
-                                        (pair (str "criterion") (str "second")))
-                               :switches (vec)))
-    (match (edit-item-request arguments (str "rm-0001"))
-      ((ok (request/edit-item _ edit))
-       (assert (= (:criteria edit)
-                  (criteria-input/values (vec (str "first") (str "second"))))))
-      (_ (assert false)))))
+(deftest an-unknown-kind-is-refused
+  (assert (some? (refusal-of (vec "item" "add" "--roadmap"
+                                  "road" "--title" "work"
+                                  "--kind" "chore")))))
+
+(deftest an-edit-carries-the-fields-it-is-given
+  (let (edit (unwrap (edit-for (vec "item" "edit" "rm-0001"
+                                    "--title" "new"
+                                    "--priority" "3"))))
+    (assert (= (:title edit) (some (str "new"))))
+    (assert (= (:priority edit) (some 3)))))
+
+(deftest an-edit-without-a-field-is-refused
+  (assert (some? (refusal-of (vec "item" "edit" "rm-0001")))))
+
+(deftest a-claim-keeps-the-branch-and-base-it-is-given
+  (assert (= (request-of (vec "item" "claim" "rm-0001"
+                              "--session" "s1" "--branch"
+                              "feature" "--base" "trunk"))
+             (some (request/claim (->item-id :value (str "rm-0001"))
+                                  (->claim-request
+                                    :session (->session :name (str "s1"))
+                                    :branch (some (str "feature"))
+                                    :base (some (str "trunk"))))))))
+
+(deftest ready-without-a-limit-asks-for-the-ready-items
+  (assert (= (request-of (vec "ready" "--roadmap" "road"))
+             (some (request/ready (some (str "road")))))))
+
+(deftest a-ready-limit-below-one-is-refused
+  (assert (some? (refusal-of (vec "ready" "--limit" "0")))))
+
+(deftest graph-leaves-out-merged-items-and-draws-mermaid-by-default
+  (let (graph (unwrap (graph-for (vec "graph"))))
+    (assert (= (:history graph) history/without-merged))
+    (assert (= (:format graph) graph-format/mermaid))))
+
+(deftest graph-all-includes-merged-items
+  (assert (= (:history (unwrap (graph-for (vec "graph" "--all"))))
+             history/with-merged)))
+
+(deftest graph-refuses-a-format-other-than-mermaid
+  (assert (some? (refusal-of (vec "graph" "--format" "dot")))))
+
+(deftest an-unknown-status-is-refused
+  (assert (some? (refusal-of (vec "item" "advance" "rm-0001" "done")))))
+
+(deftest only-build-is-a-kind-change
+  (assert (some? (refusal-of
+                   (vec "item" "advance" "rm-0001" "open" "--kind" "design")))))

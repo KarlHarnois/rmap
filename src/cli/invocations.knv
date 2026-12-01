@@ -1,41 +1,91 @@
 (module
-  "Parses the command line into an invocation: help, help for some commands, or a call to the ledger.")
+  "Turns the parsed command line into the invocation the CLI runs.")
 
+(use ledger/api request)
 (use cli/invocation invocation)
-(use cli/route-invocations invocation-of)
-(use cli/boolean-flags boolean-flag-names)
-(use cli/arguments split-arguments)
+(use cli/ledger-calls ->call-context call-context)
+(use cli/ledger-invocations on-ledger requested-on-ledger)
+(use cli/item-invocations item-invocation)
+(use cli/decision-invocations decision-invocation)
 
-(use cli/route-matching check-flags-without-command
-                        check-shape help-routes-of route-of)
+(use cli/ruling-invocations ruling-invocation
+                            settled-invocation)
 
-(use cli/flag-specs help-flag)
+(use cli/operation-invocations dep-invocation pr-invocation
+                               proposal-invocation
+                               report-invocation
+                               review-invocation
+                               session-invocation)
 
-(export invocation parse-invocation)
+(use cli/requests graph-request log-request
+                  new-roadmap-request ready-request)
 
-(defn parse-invocation (args)
-  (let-try (arguments (split-arguments args (boolean-flag-names)))
-    (if (empty? (:words arguments))
-      (bare-invocation (ref arguments))
-      (routed-invocation (ref arguments)))))
+(use cli/next-request next-request)
+(use cli/roadmap-settings-requests roadmap-settings-request)
+(use cli/command-line/rmap-cli rmap rmap-command)
+(use cli/command-line/roadmap-commands roadmap-group-command)
 
-(defn bare-invocation (arguments)
-  (map-ok (check-flags-without-command arguments)
-    (fn (_) invocation/help)))
+(export command->invocation invocation)
 
-(defn routed-invocation (arguments)
-  (if (help-requested? arguments)
-    (command-help-invocation arguments)
-    (checked-invocation arguments)))
+(type command->invocation
+  (fn (rmap) (result invocation string)))
 
-(defn help-requested? (arguments)
-  (contains? (:switches arguments) (str help-flag)))
+(defn command->invocation (line)
+  (let (context (->call-context :database (clone (:db line))
+                                :actor (clone (:actor line))))
+    (command-invocation (ref context) (:command line))))
 
-(defn command-help-invocation (arguments)
-  (map-ok (help-routes-of arguments)
-    (fn (routes) (invocation/command-help routes))))
+(type command-invocation
+  (fn ((ref call-context) rmap-command)
+    (result invocation string)))
 
-(defn checked-invocation (arguments)
-  (let-try (route (route-of arguments)
-            _ (check-shape arguments (ref route)))
-    (invocation-of (ref route) arguments)))
+(defn command-invocation (context command)
+  (match command
+    ((rmap-command/init-args _)
+     (on-ledger context request/init))
+    ((rmap-command/new-args args)
+     (on-ledger context (new-roadmap-request args)))
+    ((rmap-command/list-args _)
+     (on-ledger context request/list-roadmaps))
+    ((rmap-command/ready-args args)
+     (requested-on-ledger context (ready-request args)))
+    ((rmap-command/next-args args)
+     (requested-on-ledger context (next-request args)))
+    ((rmap-command/log-args args)
+     (on-ledger context (log-request args)))
+    ((rmap-command/item-group group)
+     (item-invocation context group))
+    ((rmap-command/dep-group group)
+     (dep-invocation context group))
+    ((rmap-command/graph-args args)
+     (requested-on-ledger context (graph-request args)))
+    ((rmap-command/pause-args args)
+     (on-ledger context (request/pause (:name args))))
+    ((rmap-command/resume-args args)
+     (on-ledger context (request/resume (:name args))))
+    ((rmap-command/roadmap-group group)
+     (roadmap-invocation context group))
+    ((rmap-command/decision-group group)
+     (decision-invocation context group))
+    ((rmap-command/ruling-group group)
+     (ruling-invocation context group))
+    ((rmap-command/settled-args args)
+     (settled-invocation context args))
+    ((rmap-command/proposal-group group)
+     (proposal-invocation context group))
+    ((rmap-command/report-group group)
+     (report-invocation context group))
+    ((rmap-command/review-group group)
+     (review-invocation context group))
+    ((rmap-command/pr-group group)
+     (pr-invocation context group))
+    ((rmap-command/session-group group)
+     (session-invocation context group))
+    ((rmap-command/export-args _)
+     (on-ledger context request/export))))
+
+(defn roadmap-invocation (context group)
+  (match (:command group)
+    ((roadmap-group-command/roadmap-set-args args)
+     (requested-on-ledger context
+                          (roadmap-settings-request args)))))

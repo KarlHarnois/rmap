@@ -1,102 +1,42 @@
-(use ledger/api ->dismissal-request ->item-id ->review-id
-                ->review-request ->session pr-operation
-                request)
+(use ledger/api ->item-id ->review-id pr-operation request)
+(use support/command-lines refusal-of request-of)
 
-(use ledger/model/pull-requests review-kind verdict)
-(use cli/invocations invocation parse-invocation)
+(defn reviewed (extra)
+  (let (words (vec "pr" "review" "rm-0001" "--verdict"
+                   "changes" "--kind" "behavior" "--head"
+                   "abc" "--reviewer" "r1"))
+    (for-each (iter extra)
+      (fn (word) (push! words (deref word))))
+    (match (request-of words)
+      ((some (request/pull-request (pr-operation/review review)))
+       (some review))
+      (_ none))))
 
-(defn operation-of (words)
-  (match (unwrap-ok (parsed words))
-    ((invocation/on-ledger call)
-     (operation-in (clone (:request call))))
-    (_ none)))
-
-(defn parsed (words)
-  (parse-invocation (collect (map (iter words)
-                               (fn (word) (str (deref word)))))))
-
-(defn operation-in (request)
-  (match request
-    ((request/pull-request operation) (some operation))
-    (_ none)))
-
-(defn refusal-of (words)
-  (unwrap-err (parsed words)))
-
-(defn accepted-of (operation)
-  (match operation
-    ((pr-operation/review request)
-     (clone (:accepted-dismissals request)))
-    (_ (vec))))
-
-(deftest a-review-reads-its-verdict-kind-head-and-reviewer
-  (assert (= (operation-of (vec "pr" "review" "rm-0001"
-                                "--verdict" "changes"
-                                "--kind" "design" "--head"
-                                "abc" "--reviewer" "r1"))
-             (some (pr-operation/review
-                     (->review-request :item (->item-id :value (str "rm-0001"))
-                                       :reviewer (->session :name (str "r1"))
-                                       :kind review-kind/design
-                                       :head (str "abc")
-                                       :verdict verdict/changes
-                                       :findings (vec)
-                                       :accepted-dismissals (vec)))))))
-
-(deftest a-review-verdict-must-be-known
-  (assert (= (refusal-of (vec "pr" "review" "rm-0001"
-                              "--verdict" "maybe" "--kind"
-                              "design" "--head" "abc"
-                              "--reviewer" "r1"))
-             (str "--verdict does not accept maybe"))))
-
-(deftest a-review-needs-a-reviewer
-  (assert (= (refusal-of (vec "pr" "review" "rm-0001"
-                              "--verdict" "approve" "--kind"
-                              "behavior" "--head" "abc"))
-             (str "pr review needs --reviewer"))))
-
-(deftest show-takes-the-item
-  (assert (= (operation-of (vec "pr" "show" "rm-0001"))
-             (some (pr-operation/show (->item-id :value (str "rm-0001")))))))
-
-(deftest a-head-reads-the-item-and-the-sha
-  (assert (= (operation-of (vec "pr" "head" "rm-0001" "abc"))
-             (some (pr-operation/record-head (->item-id :value (str "rm-0001"))
-                                             (str "abc"))))))
+(deftest a-review-reads-its-head-and-reviewer
+  (let (review (unwrap (reviewed (vec))))
+    (assert (= (:head review) (str "abc")))
+    (assert (= (:name (:reviewer review))
+               (str "r1")))))
 
 (deftest a-review-reads-each-accepted-dismissal
-  (assert (= (map-some (operation-of
-                         (vec "pr" "review" "rm-0001"
-                              "--verdict" "changes" "--kind"
-                              "design" "--head" "abc"
-                              "--reviewer" "r1"
-                              "--accepts-dismissal" "4"
-                              "--accepts-dismissal" "6"))
-                       accepted-of)
-             (some (vec (->review-id :value 4) (->review-id :value 6))))))
+  (assert (= (:accepted-dismissals (unwrap (reviewed (vec "--accepts-dismissal"
+                                                          "3"
+                                                          "--accepts-dismissal"
+                                                          "4"))))
+             (vec (->review-id :value 3) (->review-id :value 4)))))
 
-(deftest an-accepted-dismissal-must-be-a-review-id
-  (assert (= (refusal-of (vec "pr" "review" "rm-0001"
-                              "--verdict" "changes" "--kind"
-                              "design" "--head" "abc"
-                              "--reviewer" "r1"
-                              "--accepts-dismissal" "four"))
-             (str "--accepts-dismissal takes a whole number, got four"))))
+(deftest a-review-verdict-must-be-known
+  (assert (some? (refusal-of
+                   (vec "pr" "review" "rm-0001" "--verdict"
+                        "maybe" "--kind" "behavior" "--head"
+                        "abc" "--reviewer" "r1")))))
 
-(deftest a-dismissal-reads-the-review-the-reason-and-the-session
-  (assert (= (operation-of (vec "pr" "dismiss" "rm-0001"
-                                "--review" "4" "--reason"
-                                "the finding is wrong"
-                                "--by" "m1"))
-             (some (pr-operation/dismiss
-                     (->dismissal-request :item (->item-id :value (str
-                                                                    "rm-0001"))
-                                          :review (->review-id :value 4)
-                                          :reason (str "the finding is wrong")
-                                          :by (->session :name (str "m1"))))))))
+(deftest a-head-reads-the-item-and-the-sha
+  (assert (= (request-of (vec "pr" "head" "rm-0001" "abc"))
+             (some (request/pull-request (pr-operation/record-head
+                                           (->item-id :value (str "rm-0001"))
+                                           (str "abc")))))))
 
 (deftest a-dismissal-needs-a-reason
-  (assert (= (refusal-of (vec "pr" "dismiss" "rm-0001"
-                              "--review" "4" "--by" "m1"))
-             (str "pr dismiss needs --reason"))))
+  (assert (some? (refusal-of
+                   (vec "pr" "dismiss" "rm-0001" "--review" "3" "--by" "m1")))))

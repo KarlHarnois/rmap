@@ -2,7 +2,10 @@
 (use ledger/api failure perform reply)
 (use process/environment variable)
 (use cli/environment-variables json-variable)
-(use cli/invocations invocation parse-invocation)
+(use knave-commandant parse-args-from process-env)
+(use cli/command-line/rmap-cli rmap)
+(use cli/invocations command->invocation invocation)
+(use cli/stops answer-stop)
 
 (use cli/ledger-calls document-call
                       document-call->ledger-call
@@ -28,9 +31,13 @@
 
 (defn main ()
   (let (args (command-line-args)
-        format (output-format-of (ref args) (variable json-variable))
-        response (run args)
-        code (exit-code->number (response-exit-code (ref response))))
+        format (output-format-of (ref args) (variable json-variable)))
+    (match (parse-args-from rmap (process-env) args)
+      ((ok line) (finish format (run line)))
+      ((err stop) (answer-stop format stop)))))
+
+(defn finish (format response)
+  (let (code (exit-code->number (response-exit-code (ref response))))
     (print-response format response)
     (exit (convert code))))
 
@@ -45,16 +52,13 @@
     (stream/standard-output (println (:text printed)))
     (stream/standard-error (eprintln (:text printed)))))
 
-(defn run (args)
-  (match (parse-invocation args)
+(defn run (line)
+  (match (command->invocation line)
     ((ok invocation) (execute invocation))
     ((err message) (response/misused message))))
 
 (defn execute (invocation)
   (match invocation
-    (invocation/help response/help)
-    ((invocation/command-help routes)
-     (response/command-help routes))
     ((invocation/on-ledger call) (call-ledger call))
     ((invocation/on-document call) (call-with-document call))
     ((invocation/on-proposal-document call)

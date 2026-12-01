@@ -6,72 +6,70 @@
                 report-kind-names report-operation
                 report-reading)
 
-(use cli/arguments operand)
-(use cli/routes report-command)
+(use knave-commandant switch-state)
+(use cli/choices choice-of)
 
-(use cli/flags optional-number optional-text required-choice
-               required-text switch-on?)
+(use cli/command-line/report-commands report-add-args
+                                      report-group
+                                      report-group-command
+                                      report-list-args)
 
 (export report-operation-of)
 
-(defn report-operation-of (arguments route command)
-  (match command
-    (record (record-request arguments (operand arguments route 0)))
-    (list (ok (list-request arguments)))
-    (show (map-ok (text->report-id (ref (operand arguments route 0)))
-            (fn (id) (report-operation/show id))))
-    (read (map-ok (text->report-id (ref (operand arguments route 0)))
-            (fn (id) (report-operation/read id))))))
+(def stdin-path "-")
 
-(defn record-request (arguments item)
-  (let-try (session (required-text arguments "session")
-            kind (required-choice arguments "kind" report-kind-names)
-            body (body-source-of arguments)
-            pr (optional-number arguments "pr"))
+(type report-operation-of
+  (fn (report-group) (result report-operation string)))
+
+(defn report-operation-of (group)
+  (match (:command group)
+    ((report-group-command/report-add-args args)
+     (record-request args))
+    ((report-group-command/report-list-args args)
+     (ok (list-request args)))
+    ((report-group-command/report-show-args args)
+     (ok (report-operation/show (->report-id :value (:id args)))))
+    ((report-group-command/report-read-args args)
+     (ok (report-operation/read (->report-id :value (:id args)))))))
+
+(type record-request
+  (fn (report-add-args) (result report-operation string)))
+
+(defn record-request (args)
+  (let-try (kind (choice-of report-kind-names "--kind" (:kind args))
+            body (body-source-of (:text args) (:file args)))
     (ok (report-operation/record (->report-request
-                                   :item (->item-id :value item)
-                                   :session (->session :name session)
+                                   :item (->item-id :value (:item args))
+                                   :session (->session :name (:session args))
                                    :kind kind
                                    :body body
-                                   :pr pr
-                                   :head (optional-text arguments "head"))))))
+                                   :pr (:pr args)
+                                   :head (:head args))))))
 
-(defn list-request (arguments)
-  (report-operation/list (->report-query
-                           :item (map-some (optional-text arguments "item")
-                                   (fn (id) (->item-id :value id)))
-                           :reading (reading-of arguments))))
+(type list-request (fn (report-list-args) report-operation))
 
-(defn text->report-id (text)
-  (match (the (result int (parse-error int))
-              (parse (as-str text)))
-    ((ok number) (ok (->report-id :value number)))
-    ((err _)
-     (err (str "a report id is a whole number, got " text)))))
+(defn list-request (args)
+  (report-operation/list (->report-query :item (map-some (:item args)
+                                                 (fn (id)
+                                                   (->item-id :value id)))
+                                         :reading (reading-of (:unread args)))))
 
-(defn body-source-of (arguments)
-  (let (file (optional-text arguments "file")
-        text (optional-text arguments "text"))
-    (match file
-      ((some path) (body-from-file text path))
-      (none (body-from-text text)))))
-
-(defn body-from-file (text path)
-  (match text
-    ((some _)
-     (err (str "--text and --file cannot both be given")))
-    (none (ok (file-source path)))))
+(defn body-source-of (text file)
+  (match file
+    ((some path) (ok (file-source path)))
+    (none (body-from-text text))))
 
 (defn file-source (path)
-  (if (= (as-str path) "-")
+  (if (= (as-str path) stdin-path)
     body-source/stdin
     (body-source/file path)))
 
 (defn body-from-text (text)
   (ok-or (map-some text
            (fn (value) (body-source/text value)))
-         (str "report needs --text or --file")))
+         (str "report add needs --text or --file")))
 
-(defn reading-of (arguments)
-  (if (switch-on? arguments "unread")
-    report-reading/unread-only report-reading/every-report))
+(defn reading-of (unread)
+  (match unread
+    (switch-state/on report-reading/unread-only)
+    (switch-state/off report-reading/every-report)))
