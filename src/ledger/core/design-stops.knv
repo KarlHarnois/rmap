@@ -1,72 +1,22 @@
 (module
-  "Decides whether a design review that asked for changes stops a build's design reviews: when its counted design rounds reach the round limit, or, with the design review required, when its blocking findings do not fall below the previous round's.")
+  "Decides whether a design review that asked for changes stops a build's design reviews: when its counted design rounds reach the round limit.")
 
-(use ledger/model design-gate)
-(use ledger/model/findings finding-kind)
-(use ledger/model/pull-requests review)
 (use ledger/core/design-rounds design-rounds)
 
-(export stop-reason stop-reason-of)
+(export ->round-limit round-limit round-limit-reached)
 
-(def fewest-compared-rounds 2)
-
-(defenum stop-reason
-  (round-limit int int)
-  (no-progress (vec int)))
-
-(type stop-reason-of
-  (fn ((ref design-rounds) design-gate)
-    (option stop-reason)))
-
-(defn stop-reason-of (rounds gate)
-  (match (round-limit-reached rounds)
-    ((some reason) (some reason))
-    (none (progress-stop rounds gate))))
+(defstruct round-limit
+  :count int
+  :budget int)
 
 (type round-limit-reached
   (fn ((ref design-rounds))
-    (option stop-reason)))
+    (option round-limit)))
 
 (defn round-limit-reached (rounds)
   (let (count (len (:counted rounds)))
     (then-some (:budget rounds)
       (fn (budget)
         (if (>= count budget)
-          (some (stop-reason/round-limit count budget))
+          (some (->round-limit :count count :budget budget))
           none)))))
-
-(type progress-stop
-  (fn ((ref design-rounds) design-gate)
-    (option stop-reason)))
-
-(defn progress-stop (rounds gate)
-  (match gate
-    (design-gate/required (stalled-findings rounds))
-    (design-gate/off none)))
-
-(type stalled-findings
-  (fn ((ref design-rounds))
-    (option stop-reason)))
-
-(defn stalled-findings (rounds)
-  (let (counts (collect (map (iter (:counted rounds)) blocking-count)))
-    (if (stalled? (ref counts))
-      (some (stop-reason/no-progress counts))
-      none)))
-
-(type stalled?
-  (fn ((ref (vec int))) bool))
-
-(defn stalled? (counts)
-  (let (size (len counts))
-    (and (>= size fewest-compared-rounds)
-         (>= (at counts (dec size))
-             (at counts (- size 2))))))
-
-(type blocking-count
-  (fn ((ref review)) int))
-
-(defn blocking-count (review)
-  (len (collect (filter (iter (:findings review))
-                  (fn (finding)
-                    (= (:kind finding) finding-kind/blocking))))))
