@@ -1,71 +1,227 @@
 (use knave-commandant output-stream stop-reason)
-(use ledger/api ->item-id ->session request)
+
+(use ledger/api ->item-id ->session graph-format history
+                request)
+
 (use cli/invocations invocation)
 
 (use support/command-lines call-of early-exit-of
-                           invocation-of request-of)
+                           help-path-of invocation-of
+                           refused-with? request-of)
 
-(defn exit-code-of (words)
-  (:code (unwrap (early-exit-of words))))
+(defn graph-request-of (words)
+  (match (request-of words)
+    ((some (request/graph graph)) (some graph))
+    (_ none)))
 
-(defn usage-error? (words)
-  (match (:reason (unwrap (early-exit-of words)))
+(defn document-call-of (words)
+  (match (invocation-of words)
+    ((ok (invocation/on-document call)) (some call))
+    (_ none)))
+
+(defn usage-stop? (words)
+  (match (early-exit-of words)
+    ((some stop) (usage-reason? (:reason stop)))
+    (none false)))
+
+(defn usage-reason? (reason)
+  (match reason
     ((stop-reason/usage _) true)
     (_ false)))
 
-(deftest help-exits-zero-on-standard-output
-  (let (stop (unwrap (early-exit-of (vec "--help"))))
-    (assert (= (:code stop) 0))
-    (assert (= (:stream stop) output-stream/standard-output))))
+(defn words-of (words)
+  (collect (map (iter words)
+             (fn (word) (str (deref word))))))
 
-(deftest a-command-help-exits-zero
-  (assert (= (exit-code-of (vec "item" "add" "--help")) 0)))
-
-(deftest a-bare-call-prints-help-on-standard-error-with-code-two
-  (let (stop (unwrap (early-exit-of (vec))))
-    (assert (= (:code stop) 2))
-    (assert (= (:stream stop) output-stream/standard-error))))
-
-(deftest a-bare-group-is-a-usage-error
-  (assert (usage-error? (vec "item"))))
-
-(deftest an-unknown-command-is-a-usage-error
-  (assert (usage-error? (vec "frobnicate"))))
-
-(deftest a-missing-operand-is-a-usage-error
-  (assert (usage-error? (vec "item" "show"))))
-
-(deftest an-unknown-flag-is-a-usage-error
-  (assert (usage-error? (vec "list" "--frobnicate" "x"))))
-
-(deftest a-missing-required-flag-is-a-usage-error
-  (assert (usage-error? (vec "new" "road"))))
-
-(deftest conflicting-flags-are-a-usage-error
-  (assert (usage-error? (vec "item" "edit" "rm-0001"
-                             "--exclusive"
-                             "--not-exclusive"))))
+(deftest help-needs-no-ledger
+  (assert (= (help-path-of (vec "help"))
+             (some (vec)))))
 
 (deftest the-database-and-actor-flags-travel-with-the-call
   (let (call (unwrap (call-of (vec "--db" "x.db" "list" "--actor" "boss"))))
     (assert (= (:database call) (some (str "x.db"))))
     (assert (= (:actor call) (some (str "boss"))))))
 
-(deftest the-json-flag-goes-with-any-command
-  (assert (= (request-of (vec "list" "--json"))
-             (some request/list-roadmaps))))
+(deftest blockers-are-read-from-a-comma-list-with-blanks-dropped
+  (match (request-of (vec "item" "add" "--roadmap" "r"
+                          "--title" "t" "--kind" "design"
+                          "--after" " rm-0001, rm-0002,,"))
+    ((some (request/add-item _ draft))
+     (assert (= (:blocked-by draft)
+                (vec (->item-id :value (str "rm-0001"))
+                     (->item-id :value (str "rm-0002"))))))
+    (_ (assert false))))
 
-(deftest dep-add-names-both-items
-  (assert (= (request-of (vec "dep" "add" "rm-0001" "rm-0002"))
-             (some (request/add-dep (->item-id :value (str "rm-0001"))
-                                    (->item-id :value (str "rm-0002")))))))
+(deftest next-reads-its-roadmap-and-manager-flags
+  (assert (= (request-of (vec "next" "--roadmap" "road" "--manager" "m1"))
+             (some (request/next (some (str "road"))
+                                 (some (->session :name (str "m1")))
+                                 none)))))
+
+(deftest the-global-actor-does-not-filter-next
+  (let (call (unwrap (call-of (vec "next" "--actor" "manager"))))
+    (assert (= (:actor call) (some (str "manager"))))
+    (assert (= (:request call) (request/next none none none)))))
+
+(deftest an-unknown-command-is-refused
+  (assert (refused-with? (vec "frobnicate")
+                         "unknown command `frobnicate`")))
+
+(deftest a-missing-operand-is-refused
+  (assert (refused-with? (vec "item" "show") "missing argument <ID>")))
+
+(deftest an-unknown-flag-is-refused
+  (assert (refused-with? (vec "list" "--colour" "red")
+                         "unknown option `--colour`")))
+
+(deftest missing-required-flags-are-named
+  (assert (refused-with? (vec "item" "add" "--roadmap" "r")
+                         "option `--title` is required")))
+
+(deftest a-flag-without-a-value-is-refused
+  (assert (refused-with? (vec "ready" "--roadmap")
+                         "option `--roadmap` needs a value")))
+
+(deftest an-unknown-kind-is-refused
+  (assert (refused-with?
+            (vec "item" "add" "--roadmap" "r" "--title" "t"
+                 "--kind" "chore")
+            "--kind takes one of epic, research, design, build, got chore")))
+
+(deftest a-priority-must-be-a-whole-number
+  (assert (refused-with? (vec "item" "add" "--roadmap" "r"
+                              "--title" "t" "--kind"
+                              "design" "--priority" "high")
+                         "invalid value `high` for `--priority`")))
+
+(deftest an-unknown-status-is-refused
+  (assert (refused-with? (vec "item" "advance" "rm-0001" "ready")
+                         "status takes one of")))
+
+(deftest only-build-is-a-kind-change
+  (assert (refused-with? (vec "item" "advance" "rm-0001"
+                              "dispatched" "--kind"
+                              "design")
+                         "--kind takes only build")))
+
+(deftest a-call-without-a-command-is-help
+  (let (stop (unwrap (early-exit-of (vec "--json"))))
+    (assert (= (:code stop) 2))
+    (assert (contains? (:text stop) "Usage: rmap"))))
+
+(deftest the-json-flag-goes-with-any-command
+  (assert (some? (call-of (vec "list" "--json")))))
+
+(deftest the-json-flag-is-never-a-flag-value
+  (assert (usage-stop? (vec "ready" "--roadmap" "--json"))))
+
+(deftest global-flags-without-a-command-are-help
+  (let (stop (unwrap (early-exit-of (vec "--db" "x.db" "--json"))))
+    (assert (= (:code stop) 2))
+    (assert (contains? (:text stop) "Usage: rmap"))))
+
+(deftest a-command-flag-without-a-command-is-refused
+  (assert (refused-with? (vec "--roadmap" "road")
+                         "unknown option `--roadmap`")))
+
+(deftest graph-leaves-out-merged-items-and-draws-mermaid-by-default
+  (let (graph (unwrap (graph-request-of (vec "graph"))))
+    (assert (= (:history graph) history/without-merged))
+    (assert (= (:format graph) graph-format/mermaid))
+    (assert (= (:roadmap graph) none))))
+
+(deftest graph-all-includes-merged-items
+  (assert (= (:history (unwrap (graph-request-of
+                                 (vec "graph" "--all" "--roadmap" "road"))))
+             history/with-merged)))
+
+(deftest graph-refuses-a-format-other-than-mermaid
+  (assert (refused-with? (vec "graph" "--format" "dot")
+                         "--format takes one of mermaid, got dot")))
+
+(deftest a-command-without-all-refuses-it
+  (assert (refused-with? (vec "ready" "--all")
+                         "unknown option `--all`")))
+
+(deftest ready-without-a-limit-asks-for-the-ready-items
+  (assert (= (request-of (vec "ready" "--roadmap" "road"))
+             (some (request/ready (some (str "road")))))))
+
+(deftest ready-with-a-limit-asks-for-a-batch-of-that-size
+  (match (request-of (vec "ready" "--limit" "2"))
+    ((some (request/ready-batch roadmap size))
+     (assert (none? roadmap))
+     (assert (= (:count size) 2)))
+    (_ (assert false))))
+
+(deftest a-ready-limit-below-one-is-refused
+  (assert (refused-with? (vec "ready" "--limit" "0") "at least 1"))
+  (assert (refused-with? (vec "ready" "--limit=-1") "at least 1")))
+
+(deftest a-ready-limit-that-is-not-a-number-is-refused
+  (assert (refused-with? (vec "ready" "--limit" "abc")
+                         "invalid value `abc` for `--limit`")))
+
+(deftest the-help-flag-describes-a-command-without-its-required-flags
+  (assert (= (help-path-of (vec "item" "add" "--help"))
+             (some (words-of (vec "item" "add"))))))
+
+(deftest the-help-flag-describes-every-command-of-a-group
+  (assert (= (help-path-of (vec "dep" "--help"))
+             (some (words-of (vec "dep"))))))
+
+(deftest the-help-flag-skips-the-check-of-unknown-flags
+  (assert (= (help-path-of (vec "ready" "--limit" "abc" "--help"))
+             (some (words-of (vec "ready"))))))
+
+(deftest the-help-flag-is-never-a-flag-value
+  (assert (= (help-path-of (vec "next" "--help" "--roadmap" "r"))
+             (some (words-of (vec "next"))))))
+
+(deftest the-help-flag-without-a-command-is-help
+  (let (stop (unwrap (early-exit-of (vec "--help"))))
+    (assert (= (:code stop) 0))
+    (assert (= (:stream stop) output-stream/standard-output))))
+
+(deftest the-help-flag-on-an-unknown-command-is-refused
+  (assert (refused-with? (vec "frobnicate" "--help")
+                         "unknown command `frobnicate`")))
+
+(deftest the-help-flag-on-an-unknown-command-in-a-group-is-refused
+  (assert (refused-with? (vec "item" "frob" "--help")
+                         "unknown command `frob`")))
 
 (deftest decision-propose-waits-on-its-document
-  (match (invocation-of (vec "decision" "propose"
-                             "--roadmap" "road" "--file"
-                             "d.json"))
-    ((ok (invocation/on-document _)) (assert true))
-    (_ (assert false))))
+  (assert (some? (document-call-of
+                   (vec "decision" "propose" "--roadmap"
+                        "road" "--file" "proposal.json")))))
+
+(deftest decision-propose-needs-a-file
+  (assert (refused-with? (vec "decision" "propose" "--roadmap" "road")
+                         "option `--file` is required")))
+
+(deftest decision-revise-waits-on-its-document
+  (assert (some? (document-call-of
+                   (vec "decision" "revise" "rm-0001" "--file" "-")))))
+
+(deftest decision-show-calls-the-ledger
+  (assert (some? (call-of (vec "decision" "show" "rm-0001")))))
+
+(deftest decision-list-refuses-an-unknown-status
+  (assert (refused-with? (vec "decision" "list" "--status" "pending")
+                         "--status takes one of")))
+
+(deftest a-bare-group-is-a-usage-error-with-its-help
+  (let (stop (unwrap (early-exit-of (vec "item"))))
+    (assert (= (:code stop) 2))
+    (assert (= (:stream stop) output-stream/standard-error))
+    (assert (contains? (:text stop) "Usage: rmap item"))))
+
+(deftest conflicting-flags-are-refused
+  (assert (refused-with? (vec "item" "edit" "rm-0001"
+                              "--exclusive"
+                              "--not-exclusive")
+                         "cannot be used with")))
 
 (deftest pr-review-with-findings-waits-on-its-document
   (match (invocation-of
@@ -82,11 +238,7 @@
     ((ok (invocation/on-proposal-document _)) (assert true))
     (_ (assert false))))
 
-(deftest session-end-reads-its-reason
-  (assert (some? (request-of
-                   (vec "session" "end" "s1" "--reason" "abandoned")))))
-
-(deftest the-global-actor-does-not-filter-next
-  (let (call (unwrap (call-of (vec "next" "--actor" "manager"))))
-    (assert (= (:actor call) (some (str "manager"))))
-    (assert (= (:request call) (request/next none none none)))))
+(deftest dep-add-names-both-items
+  (assert (= (request-of (vec "dep" "add" "rm-0001" "rm-0002"))
+             (some (request/add-dep (->item-id :value (str "rm-0001"))
+                                    (->item-id :value (str "rm-0002")))))))

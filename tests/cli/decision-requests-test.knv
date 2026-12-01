@@ -1,7 +1,14 @@
-(use ledger/api ->decision-id ->decision-query ->option-id
-                decision-request option-choice request)
+(use ledger/model decision-status)
 
-(use support/command-lines refusal-of request-of)
+(use ledger/api ->decision-id ->decision-query ->item-id
+                ->option-id decision-request option-choice
+                request supersedes-change)
+
+(use cli/decision-requests pending-decision)
+(use cli/invocation invocation)
+
+(use support/command-lines invocation-of refusal-of
+                           request-of)
 
 (defn accepted-option (option)
   (match (request-of (vec "decision" "accept" "rm-d001"
@@ -40,3 +47,57 @@
                    (vec "decision" "revise" "rm-d001"
                         "--file" "d.json" "--supersedes"
                         "rm-d002" "--no-supersedes")))))
+
+(defn pending-of (words)
+  (match (invocation-of words)
+    ((ok (invocation/on-document call))
+     (some (clone (:pending call))))
+    (_ none)))
+
+(deftest a-proposal-needs-a-roadmap
+  (assert (some? (refusal-of (vec "decision" "propose" "--file" "d.json")))))
+
+(deftest a-proposal-reads-its-item-blocks-and-supersedes
+  (match (pending-of (vec "decision" "propose" "--roadmap"
+                          "road" "--file" "d.json" "--item"
+                          "rm-0001" "--blocks"
+                          "rm-0002,rm-0003" "--supersedes"
+                          "rm-d009"))
+    ((some (pending-decision/propose placement))
+     (assert (= (:item placement)
+                (some (->item-id :value (str "rm-0001")))))
+     (assert (= (:blocks placement)
+                (vec (->item-id :value (str "rm-0002"))
+                     (->item-id :value (str "rm-0003")))))
+     (assert (= (:supersedes placement)
+                (some (->decision-id :value (str "rm-d009"))))))
+    (_ (assert false))))
+
+(deftest a-revision-without-supersedes-keeps-the-target
+  (assert (= (pending-of (vec "decision" "revise" "rm-d001" "--file" "d.json"))
+             (some (pending-decision/revise (->decision-id :value (str
+                                                                    "rm-d001"))
+                                            supersedes-change/keep)))))
+
+(deftest a-revision-with-supersedes-retargets
+  (assert (= (pending-of (vec "decision" "revise" "rm-d001"
+                              "--file" "d.json"
+                              "--supersedes" "rm-d002"))
+             (some (pending-decision/revise
+                     (->decision-id :value (str "rm-d001"))
+                     (supersedes-change/retarget (->decision-id :value (str "rm-d002"))))))))
+
+(deftest a-revision-can-clear-what-it-supersedes
+  (assert (= (pending-of (vec "decision" "revise" "rm-d001"
+                              "--file" "d.json"
+                              "--no-supersedes"))
+             (some (pending-decision/revise (->decision-id :value (str
+                                                                    "rm-d001"))
+                                            supersedes-change/clear)))))
+
+(deftest the-list-reads-its-status
+  (assert (= (request-of (vec "decision" "list" "--status" "accepted"))
+             (some (request/decision (decision-request/list (->decision-query
+                                                              :roadmap none
+                                                              :status (some decision-status/accepted)
+                                                              :item none)))))))
