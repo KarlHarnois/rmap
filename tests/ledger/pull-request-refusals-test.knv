@@ -1,3 +1,4 @@
+(use json/value copy-of json->int)
 (use ledger/model design-gate)
 (use ledger/model/pull-requests ->kind-approval)
 (use ledger/model ->item-id ->session status)
@@ -41,6 +42,16 @@
   (->kind-approval :approved-by (vec)
                    :changes-requested (vec)
                    :waived-by none))
+
+(defn int-field (refused key)
+  (json->int (ref (unwrap (field-value refused key)))))
+
+(defn field-value (refused key)
+  (let (explanation (pull-request-refusal->explanation refused))
+    (match (find (:fields explanation)
+             (fn (field) (= (:key field) key)))
+      ((some field) (some (copy-of (ref (:value field)))))
+      (none none))))
 
 (deftest a-change-request-names-the-reviewers-who-asked
   (assert (= (not-approved-message (approval-with (vec "r1")
@@ -110,3 +121,35 @@
                            review-kind/design
                            review-kind/behavior))
              (str "the reviewer r1 started a design review, so it cannot record a behavior review"))))
+
+(deftest a-blank-finding-names-the-finding
+  (assert (= (int-field (pull-request-refusal/blank-finding 3) "finding")
+             (some 3))))
+
+(deftest a-line-without-a-file-names-the-finding
+  (assert (= (int-field (pull-request-refusal/finding-line-without-file 2)
+                        "finding")
+             (some 2))))
+
+(deftest an-invalid-line-names-the-finding-and-the-line
+  (assert (= (int-field (pull-request-refusal/invalid-finding-line 7 0)
+                        "finding")
+             (some 7)))
+  (assert (= (int-field (pull-request-refusal/invalid-finding-line 7 0)
+                        "line")
+             (some 0))))
+
+(deftest a-reviewer-who-is-a-worker-is-named
+  (assert (some? (field-value (pull-request-refusal/reviewer-is-worker
+                                (->session :name (str "w1")))
+                              "reviewer"))))
+
+(deftest a-refusal-with-no-details-names-no-values
+  (assert (empty? (:fields (pull-request-refusal->explanation
+                             pull-request-refusal/head-required)))))
+
+(deftest an-unapproved-head-names-the-pull-request
+  (assert (= (int-field (pull-request-refusal/not-approved
+                          (approval-with (vec) (vec) (vec)))
+                        "pr_number")
+             (some 12))))
