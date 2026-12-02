@@ -1,0 +1,39 @@
+(module
+  "Reads from the `events` table each status an item moved to, in the order the moves happened.")
+
+(use ledger/model ->item-id ->timestamp)
+(use ledger/model/stats ->status-change status-change)
+(use ledger/names status-names)
+
+(use ledger/sqlite/connection connection database-error
+                              query)
+
+(use ledger/sqlite/rows named-cell rows->values text-cell)
+
+(export all-status-changes)
+
+(def moved-to
+  "COALESCE(json_extract(payload_json, '$.changes.status.new'), json_extract(payload_json, '$.to'))")
+
+(type all-status-changes
+  (fn ((ref connection))
+    (result (vec status-change) database-error)))
+
+(defn all-status-changes (connection)
+  (let-try (rows (query connection
+                        (as-str (str
+                                  "SELECT item_id, at, "
+                                  moved-to
+                                  " FROM events WHERE item_id IS NOT NULL AND "
+                                  moved-to
+                                  " IS NOT NULL ORDER BY id"))
+                        (ref (vec))))
+    (rows->values (ref rows) row->status-change)))
+
+(defn row->status-change (row)
+  (let-try (item (text-cell row 0)
+            at (text-cell row 1)
+            status (named-cell row 2 status-names))
+    (ok (->status-change :moved-item (->item-id :value item)
+                         :moved-at (->timestamp :value at)
+                         :moved-to status))))

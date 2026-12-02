@@ -1,0 +1,78 @@
+(use json/value copy-of field json->float json->int
+                json->items json->source json->text null?)
+
+(use support/rmap database-with-roadmap error-code
+                  research-id run-rmap run-rmap-text)
+
+(defn only-block (reply)
+  (let (blocks (stats-blocks reply))
+    (assert (= (len blocks) 1))
+    (copy-of (unwrap (first blocks)))))
+
+(defn stats-blocks (reply)
+  (unwrap (json->items (unwrap (field (ref (:json reply)) "stats")))))
+
+(defn number-at (block section key)
+  (unwrap (json->int (unwrap (field (unwrap (field block section)) key)))))
+
+(defn entries-in (block key)
+  (unwrap (json->items (unwrap (field block key)))))
+
+(defn ledger-state (database)
+  (str (json->source (ref (:json (run-rmap (clone database) (vec "log")))))
+       (json->source (ref (:json (run-rmap database (vec "item" "list")))))))
+
+(deftest a-roadmap-without-live-items-reports-zero-percent
+  (let (reply (run-rmap (database-with-roadmap "e2e-stats-empty")
+                        (vec "stats" "--roadmap" "road"))
+        block (only-block (ref reply)))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (unwrap (json->text (unwrap (field (ref block) "roadmap"))))
+               (str "road")))
+    (assert (= (number-at (ref block) "items" "percent") 0))
+    (assert (= (number-at (ref block) "items" "live") 0))
+    (assert (null? (unwrap (field (unwrap (field (ref block) "recent_builds"))
+                                  "phase_shares"))))))
+
+(deftest the-json-lists-seven-days-and-six-hours-oldest-first
+  (let (database (database-with-roadmap "e2e-stats-windows"))
+    (research-id (clone database))
+    (let (block (only-block (ref (run-rmap database (vec "stats"))))
+          days (entries-in (ref block) "merges_per_day")
+          hours (entries-in (ref block) "merges_per_hour"))
+      (assert (= (len days) 7))
+      (assert (= (len hours) 6))
+      (assert (< (json->source (unwrap (field (unwrap (first days)) "day")))
+                 (json->source (unwrap (field (unwrap (last days)) "day")))))
+      (assert (some? (json->float (unwrap (field (ref block)
+                                                 "hourly_median_7d")))))
+      (assert (= (number-at (ref block) "items" "left") 1)))))
+
+(deftest stats-record-no-event-and-change-no-row
+  (let (database (database-with-roadmap "e2e-stats-read-only"))
+    (research-id (clone database))
+    (let (before (ledger-state (clone database)))
+      (assert (= (:exit-code (run-rmap (clone database) (vec "stats")))
+                 0))
+      (assert (= (ledger-state database) before)))))
+
+(deftest an-unknown-roadmap-is-refused
+  (assert (= (error-code (ref (run-rmap (database-with-roadmap
+                                          "e2e-stats-unknown")
+                                        (vec "stats" "--roadmap" "nowhere"))))
+             (str "roadmap-not-found"))))
+
+(deftest without-a-roadmap-each-roadmap-gets-a-block
+  (let (database (database-with-roadmap "e2e-stats-every"))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "new" "second" "--manager" "m2")))
+               0))
+    (assert (= (len (stats-blocks (ref (run-rmap database (vec "stats")))))
+               2))))
+
+(deftest the-text-starts-with-the-name-the-percent-and-a-bar
+  (let (database (database-with-roadmap "e2e-stats-text")
+        output (run-rmap-text (vec "--db" (as-str database) "stats")))
+    (assert (= (:code output) 0))
+    (assert (starts-with? (as-str (:stdout output))
+                          "road 0% [--------------------]\n"))))

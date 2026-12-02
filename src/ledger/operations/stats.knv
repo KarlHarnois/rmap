@@ -1,0 +1,77 @@
+(module
+  "Reads what `rmap stats` needs in one read transaction and computes each roadmap's progress and pace from it, recording nothing.")
+
+(use ledger/model roadmap roadmap-id timestamp)
+(use ledger/model/stats ->stats-sources roadmap-stats)
+(use ledger/core/stats/roadmap-stats stats-of)
+(use ledger/failure failure)
+(use ledger/sqlite/connection connection)
+
+(use ledger/sqlite/decisions ->decision-filter
+                             decisions-matching)
+
+(use ledger/sqlite/items all-items)
+(use ledger/sqlite/reviews all-reviews)
+(use ledger/sqlite/roadmaps all-roadmaps)
+(use ledger/sqlite/status-changes all-status-changes)
+(use ledger/operations/lookups optional-roadmap-id)
+
+(use ledger/operations/transaction in-read-transaction now
+                                   settings)
+
+(export read-stats)
+
+(def any-decision
+  (->decision-filter :roadmap-id none :status none :item none))
+
+(type read-stats
+  (fn ((ref settings) (option string))
+    (result (vec roadmap-stats) failure)))
+
+(defn read-stats (settings roadmap)
+  (in-read-transaction settings
+    (fn (transaction)
+      (stats-within (ref (:connection transaction))
+                    (ref roadmap)
+                    (now transaction)))))
+
+(type stats-within
+  (fn ((ref connection)
+       (ref (option string))
+       timestamp)
+    (result (vec roadmap-stats) failure)))
+
+(defn stats-within (connection name at)
+  (let-try (roadmaps (roadmaps-named connection name)
+            items (all-items connection)
+            status-changes (all-status-changes connection)
+            reviews (all-reviews connection)
+            decisions (decisions-matching connection any-decision))
+    (ok (stats-of (ref (->stats-sources :source-items items
+                                        :source-changes status-changes
+                                        :source-reviews reviews
+                                        :source-decisions decisions))
+                  (ref roadmaps)
+                  (ref at)))))
+
+(type roadmaps-named
+  (fn ((ref connection) (ref (option string)))
+    (result (vec roadmap) failure)))
+
+(defn roadmaps-named (connection name)
+  (let-try (id (optional-roadmap-id connection name)
+            roadmaps (all-roadmaps connection))
+    (ok (collect (map (filter (iter roadmaps)
+                        (fn (roadmap)
+                          (in-scope? roadmap (ref id))))
+                      clone)))))
+
+(type in-scope?
+  (fn ((ref roadmap)
+       (ref (option roadmap-id)))
+    bool))
+
+(defn in-scope? (roadmap id)
+  (match id
+    ((some wanted) (= (ref (:id roadmap)) wanted))
+    (none true)))
