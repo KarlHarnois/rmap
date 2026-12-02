@@ -27,7 +27,7 @@
 
 Change a field with `assoc` on the factory's result. If a new field joins a listed record, add the field to its factory.
 
-**Number a new migration with the next free number.** The next free number is one more than the highest number in `migrations/` on `origin/main`. Read the highest number right after `git fetch origin`. If CI reports two migrations with one number, rename the migration your branch adds. Give that migration the next free number that the CI message names. NEVER rename or edit a migration that is already on main. Run `knave task embed-migrations` after you add or rename a migration.
+**Number a new migration with the next free number.** The next free number is one more than the highest number in `migrations/` on `origin/main`. Read the highest number right after `git fetch origin`. If CI reports two migrations with one number, rename the one that is not on main. Give that migration the next free number that the CI message names. If CI reports a missing number, rename the migration your branch adds to the missing number. NEVER rename or edit a migration that is already on main. Run `knave task embed-migrations` after you add or rename a migration.
 
 **Run each of these checks before you push:**
 
