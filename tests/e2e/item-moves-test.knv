@@ -1,0 +1,121 @@
+(use json/value copy-of field json->text null? same?)
+
+(use support/rmap blocked-entry database-with-roadmap
+                  entry-decisions error-code
+                  external-blockers last-event
+                  proposed-decision research-id run-rmap
+                  text-at)
+
+(use support/payloads columns side side-text)
+
+(defn epic-id (database)
+  (let (reply (run-rmap (clone database)
+                        (vec "item" "add" "--roadmap" "road"
+                             "--title" "e" "--kind" "epic"
+                             "--description" "a spec"
+                             "--criterion" "a criterion")))
+    (assert (= (:exit-code reply) 0))
+    (text-at (ref reply) "item" "id")))
+
+(defn moved (database id epic)
+  (run-rmap (clone database)
+            (vec "item" "edit" (as-str id) "--parent" (as-str epic))))
+
+(defn shown-parent (database id)
+  (let (reply (run-rmap (clone database)
+                        (vec "item" "show" (as-str id))))
+    (assert (= (:exit-code reply) 0))
+    (copy-of (unwrap (field (unwrap (field (:json reply) "item"))
+                            "parent_id")))))
+
+(defn last-payload (database id)
+  (copy-of (unwrap (field (last-event database id) "payload"))))
+
+(deftest parent-moves-an-item-under-an-epic-in-one-event
+  (let (database (database-with-roadmap "move-under-epic")
+        epic (epic-id (clone database))
+        id (research-id (clone database))
+        reply (moved (clone database)
+                     (clone id)
+                     (clone epic))
+        payload (last-payload (clone database) (clone id)))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (json->text (ref (shown-parent (clone database) (clone id))))
+               (some (clone epic))))
+    (assert (= (columns payload)
+               (vec (str "parent_id"))))
+    (assert (null? (ref (side payload "parent_id" "old"))))
+    (assert (= (side-text payload "parent_id" "new")
+               (some (clone epic))))))
+
+(deftest no-parent-takes-an-item-out-of-its-epic
+  (let (database (database-with-roadmap "move-out-of-epic")
+        epic (epic-id (clone database))
+        id (research-id (clone database))
+        _ (moved (clone database)
+                 (clone id)
+                 (clone epic))
+        reply (run-rmap (clone database)
+                        (vec "item" "edit" (as-str id) "--no-parent"))
+        payload (last-payload (clone database) (clone id)))
+    (assert (= (:exit-code reply) 0))
+    (assert (null? (ref (shown-parent (clone database) (clone id)))))
+    (assert (= (side-text payload "parent_id" "old")
+               (some (clone epic))))
+    (assert (null? (ref (side payload "parent_id" "new"))))))
+
+(deftest parent-and-no-parent-cannot-be-given-together
+  (let (database (database-with-roadmap "move-conflict")
+        epic (epic-id (clone database))
+        id (research-id (clone database))
+        reply (run-rmap (clone database)
+                        (vec "item" "edit"
+                             (as-str id)
+                             "--parent"
+                             (as-str epic)
+                             "--no-parent")))
+    (assert (= (:exit-code reply) 2))
+    (assert (= (error-code (ref reply))
+               (str "usage")))))
+
+(deftest a-parent-that-is-not-an-epic-is-refused-and-writes-nothing
+  (let (database (database-with-roadmap "move-not-epic")
+        other (research-id (clone database))
+        id (research-id (clone database))
+        before (last-event (clone database) (clone id))
+        reply (moved (clone database) (clone id) other)
+        after (last-event (clone database) (clone id)))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "parent-not-epic")))
+    (assert (same? after before))))
+
+(deftest a-blocker-on-an-epic-holds-an-item-moved-under-it
+  (let (database (database-with-roadmap "move-external-blocker")
+        epic (epic-id (clone database))
+        _blocked (run-rmap (clone database)
+                           (vec "item" "block"
+                                (as-str epic)
+                                "--external"
+                                "outside work"))
+        id (research-id (clone database))
+        reply (moved (clone database) (clone id) epic)
+        ready (run-rmap (clone database) (vec "ready")))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (len (external-blockers (blocked-entry (ref ready) id)))
+               1))))
+
+(deftest a-decision-on-an-epic-holds-an-item-moved-under-it
+  (let (database (database-with-roadmap "move-decision-block")
+        epic (epic-id (clone database))
+        decision (proposed-decision (clone database)
+                                    "move-decision-block-doc")
+        _blocked (run-rmap
+                   (clone database)
+                   (vec "decision" "block" (as-str decision) (as-str epic)))
+        id (research-id (clone database))
+        reply (moved (clone database) (clone id) epic)
+        ready (run-rmap (clone database) (vec "ready")))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (entry-decisions (blocked-entry (ref ready) id))
+               (vec decision)))))
