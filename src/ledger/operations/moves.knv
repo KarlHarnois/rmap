@@ -1,10 +1,8 @@
 (module
   "Claims, advances, closes and drops items, each in one transaction.")
 
-(use ledger/model item item-id)
-
-(use ledger/model/sessions ->session-start claim-request
-                           session-start)
+(use ledger/model item item-id snapshot)
+(use ledger/model/sessions claim-request)
 
 (use ledger/move-events applied-move
                         item-moved-with-context)
@@ -24,7 +22,6 @@
                                        superseded-review-end)
 
 (use ledger/sqlite/criterion-verdicts criterion-verdicts-for)
-(use git/branches default-branch)
 (use ledger/sqlite/snapshot load-snapshot)
 
 (use ledger/operations/transaction in-transaction now record
@@ -32,12 +29,18 @@
 
 (use ledger/failure failure)
 (use ledger/core/snapshot existing)
+(use ledger/operations/takeovers takeover-of)
+(use ledger/operations/claim-starts claim-start)
 
 (export advance-item claim-item close-item drop-item)
 
 (defn claim-item (settings id request)
-  (perform-move settings id
-                (move/claim (session-start-of settings request))))
+  (in-transaction settings
+    (fn (transaction)
+      (claim-in transaction
+                (ref settings)
+                (ref id)
+                (ref request)))))
 
 (defn advance-item (settings id advancement)
   (match (advancement->move advancement)
@@ -50,25 +53,22 @@
 (defn drop-item (settings id reason)
   (perform-move settings id (move/drop reason)))
 
-(type session-start-of
-  (fn ((ref settings) (ref claim-request))
-    session-start))
+(type claim-in
+  (fn ((ref transaction)
+       (ref settings)
+       (ref item-id)
+       (ref claim-request))
+    (result item failure)))
 
-(defn session-start-of (settings request)
-  (let (session (clone (:session request)))
-    (->session-start :branch (unwrap-or (clone (:branch request))
-                                        (clone (:name session)))
-                     :base (base-of settings request)
-                     :session session)))
-
-(type base-of
-  (fn ((ref settings) (ref claim-request))
-    string))
-
-(defn base-of (settings request)
-  (match (:base request)
-    ((some base) (clone base))
-    (none (default-branch (ref (:repository settings))))))
+(defn claim-in (transaction settings id request)
+  (let-try (snapshot (load-snapshot (ref (:connection transaction)))
+            item (existing (ref snapshot) id)
+            takeover (takeover-of (ref (:connection transaction))
+                                  (ref item)))
+    (move-item transaction
+               (ref snapshot)
+               item
+               (move/claim (claim-start settings request (ref takeover))))))
 
 (defn perform-move (settings id move)
   (in-transaction settings
@@ -81,9 +81,17 @@
 
 (defn apply-move (transaction id requested)
   (let-try (snapshot (load-snapshot (ref (:connection transaction)))
-            item (existing (ref snapshot) id)
-            move (approved-move (ref snapshot) (ref item) requested)
-            pull-request (pull-request-for (ref (:connection transaction)) id)
+            item (existing (ref snapshot) id))
+    (move-item transaction (ref snapshot) item requested)))
+
+(type move-item
+  (fn ((ref transaction) (ref snapshot) item move)
+    (result item failure)))
+
+(defn move-item (transaction snapshot item requested)
+  (let-try (move (approved-move snapshot (ref item) requested)
+            pull-request (pull-request-for (ref (:connection transaction))
+                                           (ref (:id item)))
             verdicts (criterion-verdicts-for (ref (:connection transaction))
                                              (ref (:id item)))
             _ (check-requirements (ref item)
