@@ -13,7 +13,10 @@
                   session-kind status)
 
 (use ledger/sqlite/connection open query)
-(use ledger/sqlite/rows optional-text-cell rows->values)
+
+(use ledger/sqlite/rows optional-text-cell rows->values
+                        text-cell)
+
 (use support/repositories repository-with-origin-head)
 (use ledger/model/pull-requests verdict)
 
@@ -90,6 +93,17 @@
 (defn last-payload (settings)
   (let (events (unwrap-ok (all-events settings)))
     (copy-of (ref (:payload (unwrap (last events)))))))
+
+(type live-review-sessions
+  (fn ((ref settings)) (vec string)))
+
+(defn live-review-sessions (settings)
+  (let (connection (unwrap-ok (open (as-str (:database-path settings))))
+        rows (unwrap-ok (query (ref connection)
+                               "SELECT name FROM sessions WHERE kind = 'review' AND ended_at IS NULL ORDER BY id"
+                               (ref (vec)))))
+    (unwrap-ok (rows->values (ref rows)
+                 (fn (row) (text-cell row 0))))))
 
 (defn advance (settings id target)
   (advance-item settings
@@ -397,6 +411,23 @@
                             12))
     (review-start-as (ref settings) (ref id) "r1")
     (assert (ok? (advance (ref settings) (clone id) status/fixing)))
+    (assert (= (review-end-reasons (ref settings))
+               (vec none)))))
+
+(deftest a-takeover-of-a-fixing-build-keeps-its-live-review-session
+  (let (settings (scratch-ledger "takeover-keeps-review")
+        id (in-review-build (ref settings)
+                            (ref (claimed (ref settings)
+                                          (build (ref settings))))
+                            12))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (ok? (advance (ref settings) (clone id) status/fixing)))
+    (abandoned (ref settings) (clone id))
+    (assert (ok? (claim-item (ref settings)
+                             (clone id)
+                             (claim-by "s2"))))
+    (assert (= (live-review-sessions (ref settings))
+               (vec (str "r1"))))
     (assert (= (review-end-reasons (ref settings))
                (vec none)))))
 
