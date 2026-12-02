@@ -1,0 +1,126 @@
+(module
+  "Decides what a claim does: an open item gets its first worker, and a dispatched or fixing item whose worker ended is taken over in place.")
+
+(use ledger/model claim item session session-kind snapshot
+                  status)
+
+(use ledger/refusal item-refusal refusal session-refusal)
+(use ledger/core/ready blockage-of unblocked?)
+(use ledger/core/index index-of)
+
+(export ->claim-plan check-claim claim-of claim-plan
+        claim-steps claim-type claimed-status)
+
+(defstruct claim-plan
+  :from status
+  :type claim-type
+  :target status
+  :session-kind session-kind)
+
+(defenum claim-type
+  first-worker
+  taking-over)
+
+(defn claim-steps ()
+  (collect (map (iter (claim-plans))
+             (fn (plan)
+               (pair (:from plan) (:target plan))))))
+
+(defn claimed-status (item)
+  (match (claim-of item)
+    ((some plan) (:target plan))
+    (none (:target (first-claim)))))
+
+(type check-claim
+  (fn ((ref snapshot)
+       (ref item)
+       (ref session))
+    (result unit refusal)))
+
+(defn check-claim (snapshot item session)
+  (match (claim-of item)
+    ((some plan)
+     (check-planned-claim snapshot item session (:type plan)))
+    (none (ok (do)))))
+
+(type claim-of
+  (fn ((ref item)) (option claim-plan)))
+
+(defn claim-of (item)
+  (-> (iter (claim-plans))
+      (find (fn (plan)
+              (= (:from plan) (:status item))))
+      (map-some clone)))
+
+(defn claim-plans ()
+  (vec (first-claim)
+       (->claim-plan :from status/dispatched
+                     :type claim-type/taking-over
+                     :target status/dispatched
+                     :session-kind session-kind/work)
+       (->claim-plan :from status/fixing
+                     :type claim-type/taking-over
+                     :target status/fixing
+                     :session-kind session-kind/fix)))
+
+(defn first-claim ()
+  (->claim-plan :from status/open
+                :type claim-type/first-worker
+                :target status/dispatched
+                :session-kind session-kind/work))
+
+(defn check-planned-claim (snapshot item session plan-type)
+  (match plan-type
+    (first-worker (check-first-claim snapshot item session))
+    (taking-over (check-takeover snapshot item session))))
+
+(defn check-first-claim (snapshot item session)
+  (let-try (_ (check-has-criteria item)
+            _ (check-ready snapshot item))
+    (check-session-free snapshot session)))
+
+(defn check-takeover (snapshot item session)
+  (let-try (_ (check-worker-ended (ref (:claim item))))
+    (check-session-free snapshot session)))
+
+(type check-has-criteria
+  (fn ((ref item)) (result unit refusal)))
+
+(defn check-has-criteria (item)
+  (if (empty? (:criteria item))
+    (err (refusal/item item-refusal/criteria-required))
+    (ok (do))))
+
+(defn check-ready (snapshot item)
+  (let (blockage (blockage-of snapshot (ref (index-of snapshot)) item))
+    (if (unblocked? (ref blockage))
+      (ok (do))
+      (err (refusal/item (item-refusal/not-ready blockage))))))
+
+(type check-worker-ended
+  (fn ((ref claim)) (result unit refusal)))
+
+(defn check-worker-ended (claim)
+  (match claim
+    ((claimed-by live)
+     (err (refusal/session (session-refusal/worker-session-live (clone (:session
+                                                                         live))))))
+    (unclaimed (ok (do)))))
+
+(type check-session-free
+  (fn ((ref snapshot) (ref session))
+    (result unit refusal)))
+
+(defn check-session-free (snapshot session)
+  (if (any? (:items snapshot)
+        (fn (item) (live-session-named? item session)))
+    (err (refusal/session (session-refusal/session-busy (clone session))))
+    (ok (do))))
+
+(type live-session-named?
+  (fn ((ref item) (ref session)) bool))
+
+(defn live-session-named? (item session)
+  (match (:claim item)
+    ((claim/claimed-by live) (= (ref (:session live)) session))
+    (claim/unclaimed false)))

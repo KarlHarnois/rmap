@@ -1,0 +1,84 @@
+(use ledger/core/move move)
+(use ledger/model ->session item-id kind)
+(use ledger/model/follow-ups ->follow-up-draft)
+(use ledger/model/sessions ->ended-worker ->takeover)
+(use ledger/state add-proposals show-item)
+(use ledger/operations/transaction in-transaction settings)
+
+(use ledger/operations/move-extras extra-context move-extra
+                                   move-extra-of
+                                   takeover->extra)
+
+(use support/ledger reported-research scratch-ledger)
+
+(type extra-case
+  (fn ((ref settings) (ref item-id) move)
+    string))
+
+(defn extra-case (settings id move)
+  (let (item (clone (:item (unwrap-ok (show-item settings (clone id))))))
+    (unwrap-ok (in-transaction settings
+                 (fn (transaction)
+                   (map-ok (move-extra-of transaction (ref item) (ref move))
+                           case-of))))))
+
+(defn case-of (extra)
+  (match extra
+    (plain (str "plain"))
+    ((closing _) (str "closing"))
+    ((taking-over _) (str "taking-over"))))
+
+(defn proposal ()
+  (->follow-up-draft :id (str "p1")
+                     :title (str "next")
+                     :kind kind/build
+                     :priority 2
+                     :description (str "d")
+                     :criteria (vec (str "c"))
+                     :after (vec)
+                     :decision none))
+
+(defn takeover ()
+  (->takeover :ended (some (->ended-worker :session (->session :name (str "s1"))
+                                           :branch (some (str "s1"))
+                                           :base (some (str "main"))))))
+
+(deftest a-move-other-than-a-close-carries-nothing
+  (let (settings (scratch-ledger "extra-plain")
+        id (reported-research (ref settings)))
+    (assert (= (extra-case (ref settings)
+                           (ref id)
+                           (move/drop (str "late")))
+               (str "plain")))))
+
+(deftest a-close-without-proposals-carries-nothing
+  (let (settings (scratch-ledger "extra-close-plain")
+        id (reported-research (ref settings)))
+    (assert (= (extra-case (ref settings) (ref id) move/close)
+               (str "plain")))))
+
+(deftest a-close-with-proposals-carries-its-follow-ups
+  (let (settings (scratch-ledger "extra-closing")
+        id (reported-research (ref settings)))
+    (unwrap-ok (add-proposals (ref settings)
+                              (clone id)
+                              (->session :name (str "manager"))
+                              (vec (proposal))))
+    (assert (= (extra-case (ref settings) (ref id) move/close)
+               (str "closing")))))
+
+(deftest a-takeover-carries-the-ended-worker
+  (assert (= (case-of (takeover->extra (some (takeover))))
+             (str "taking-over"))))
+
+(deftest a-claim-with-no-takeover-carries-nothing
+  (assert (= (case-of (takeover->extra none))
+             (str "plain"))))
+
+(deftest a-takeover-records-its-context
+  (let (context (extra-context (ref (takeover->extra (some (takeover))))))
+    (assert (= (first (unwrap (get context 0)))
+               (str "takeover")))))
+
+(deftest a-plain-move-records-no-context
+  (assert (empty? (extra-context (ref move-extra/plain)))))

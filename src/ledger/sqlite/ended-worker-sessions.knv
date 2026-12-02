@@ -1,0 +1,40 @@
+(module
+  "Reads the work or fix session of an item that ended last, with its branch and base.")
+
+(use ledger/model ->session item-id)
+(use ledger/model/sessions ->ended-worker ended-worker)
+(use ledger/sqlite/values text->sql)
+
+(use ledger/sqlite/connection connection database-error
+                              query)
+
+(use ledger/sqlite/rows optional-text-cell rows->values
+                        text-cell)
+
+(use ledger/sqlite/worker-kinds worker-kind-filter)
+
+(export last-ended-worker-session)
+
+(type last-ended-worker-session
+  (fn ((ref connection) (ref item-id))
+    (result (option ended-worker) database-error)))
+
+(defn last-ended-worker-session (connection item)
+  (let-try (rows (query connection
+                        (as-str (last-ended-worker-query))
+                        (ref (vec (text->sql (as-str (:value item))))))
+            workers (rows->values (ref rows) row->ended-worker))
+    (ok (map-some (first workers) clone))))
+
+(defn last-ended-worker-query ()
+  (str "SELECT name, branch, base FROM sessions WHERE item_id = ?1 AND "
+       (worker-kind-filter)
+       " AND ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT 1"))
+
+(defn row->ended-worker (row)
+  (let-try (name (text-cell row 0)
+            branch (optional-text-cell row 1)
+            base (optional-text-cell row 2))
+    (ok (->ended-worker :session (->session :name name)
+                        :branch branch
+                        :base base))))

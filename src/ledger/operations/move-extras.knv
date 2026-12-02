@@ -1,0 +1,63 @@
+(module
+  "Holds what a move carries beyond the item: nothing, the follow-ups a close creates, or the session a claim takes over. Builds it once per move, writes it and records it in the move's event.")
+
+(use json/value json)
+(use ledger/model item)
+(use ledger/model/sessions takeover)
+(use ledger/core/move move)
+(use ledger/core/follow-up-creation close-application)
+(use ledger/operations/follow-up-close prepare-close)
+(use ledger/operations/follow-up-writes write-application)
+(use ledger/follow-up-events application-context)
+(use ledger/takeover-events takeover-context)
+(use ledger/operations/transaction transaction)
+(use ledger/failure failure)
+
+(export extra-context move-extra move-extra-of
+        takeover->extra write-extra)
+
+(defenum move-extra
+  plain
+  (closing close-application)
+  (taking-over takeover))
+
+(type move-extra-of
+  (fn ((ref transaction)
+       (ref item)
+       (ref move))
+    (result move-extra failure)))
+
+(defn move-extra-of (transaction item move)
+  (match move
+    (close (closing-extra transaction item))
+    (_ (ok move-extra/plain))))
+
+(type takeover->extra
+  (fn ((option takeover)) move-extra))
+
+(defn takeover->extra (takeover)
+  (match takeover
+    ((some present) (move-extra/taking-over present))
+    (none move-extra/plain)))
+
+(defn write-extra (transaction extra)
+  (match extra
+    ((closing application)
+     (write-application transaction application))
+    (_ (ok (do)))))
+
+(type extra-context
+  (fn ((ref move-extra))
+    (vec (pair string json))))
+
+(defn extra-context (extra)
+  (match extra
+    (plain (vec))
+    ((closing application) (application-context application))
+    ((taking-over takeover) (takeover-context takeover))))
+
+(defn closing-extra (transaction item)
+  (let-try (application (prepare-close transaction item))
+    (ok (match application
+          ((some present) (move-extra/closing present))
+          (none move-extra/plain)))))
