@@ -9,9 +9,10 @@
 (use ledger/core/index index-of)
 
 (export ->claim-plan check-claim claim-of claim-plan
-        claim-type claimed-status worker-kind)
+        claim-steps claim-type claimed-status)
 
 (defstruct claim-plan
+  :from status
   :type claim-type
   :target status
   :session-kind session-kind)
@@ -20,15 +21,15 @@
   first-worker
   taking-over)
 
+(defn claim-steps ()
+  (collect (map (iter (claim-plans))
+             (fn (plan)
+               (pair (:from plan) (:target plan))))))
+
 (defn claimed-status (item)
   (match (claim-of item)
     ((some plan) (:target plan))
-    (none status/dispatched)))
-
-(defn worker-kind (item)
-  (match (claim-of item)
-    ((some plan) (:session-kind plan))
-    (none session-kind/work)))
+    (none (:target (first-claim)))))
 
 (type check-claim
   (fn ((ref snapshot)
@@ -42,22 +43,31 @@
      (check-planned-claim snapshot item session (:type plan)))
     (none (ok (do)))))
 
-(defn claim-of (item)
-  (match (:status item)
-    (open (some (planned claim-type/first-worker
-                         status/dispatched
-                         session-kind/work)))
-    (dispatched (some (planned claim-type/taking-over
-                               status/dispatched
-                               session-kind/work)))
-    (fixing (some (planned claim-type/taking-over
-                           status/fixing session-kind/fix)))
-    (_ none)))
+(type claim-of
+  (fn ((ref item)) (option claim-plan)))
 
-(defn planned (plan-type target session-kind)
-  (->claim-plan :type plan-type
-                :target target
-                :session-kind session-kind))
+(defn claim-of (item)
+  (-> (iter (claim-plans))
+      (find (fn (plan)
+              (= (:from plan) (:status item))))
+      (map-some clone)))
+
+(defn claim-plans ()
+  (vec (first-claim)
+       (->claim-plan :from status/dispatched
+                     :type claim-type/taking-over
+                     :target status/dispatched
+                     :session-kind session-kind/work)
+       (->claim-plan :from status/fixing
+                     :type claim-type/taking-over
+                     :target status/fixing
+                     :session-kind session-kind/fix)))
+
+(defn first-claim ()
+  (->claim-plan :from status/open
+                :type claim-type/first-worker
+                :target status/dispatched
+                :session-kind session-kind/work))
 
 (defn check-planned-claim (snapshot item session plan-type)
   (match plan-type
