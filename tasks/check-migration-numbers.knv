@@ -1,0 +1,60 @@
+(module
+  "Fails when two migrations in `migrations/` share a version or their versions skip one, and names the version to use.")
+
+(use files/directory file-names-ending-with)
+(use files/migration-numbering numbering-problem problem-in)
+
+(use files/migration-versions file-name->versioned-migration
+                              padded-version)
+
+(deftask check-migration-numbers (:directory string "migrations")
+  (match (problem-message-in (as-str directory))
+    ((ok (some message)) (eprintln message) (exit 1))
+    ((ok none) (println "each migration has its own number"))
+    ((err failure) (eprintln failure) (exit 1))))
+
+(defn problem-message-in (directory)
+  (let-try (names (file-names-ending-with directory ".sql"))
+    (ok (match (names->migrations names)
+          ((ok migrations)
+           (map-some (problem-in migrations)
+                     numbering-problem->message))
+          ((err unnumbered)
+           (some (unnumbered-file->message unnumbered)))))))
+
+(defn names->migrations (names)
+  (loop (index 0
+         migrations (vec))
+    (if (< index (len names))
+      (let-try (migration (file-name->versioned-migration (at names index)))
+        (recur (inc index) (appended migrations migration)))
+      (ok migrations))))
+
+(defn numbering-problem->message (problem)
+  (match problem
+    ((shared collision) (shared-version->message collision))
+    ((skipped gap) (skipped-version->message gap))))
+
+(defn unnumbered-file->message (unnumbered)
+  (str (:file unnumbered)
+       " does not start with a migration number."))
+
+(defn shared-version->message (collision)
+  (str (:file (:first collision))
+       " and "
+       (:file (:second collision))
+       " share the number "
+       (padded-version (:version (:first collision)))
+       ". Rename the one that is not on main to the next free number, "
+       (padded-version (:next-free collision))
+       "."))
+
+(defn skipped-version->message (gap)
+  (str "No migration has the number "
+       (padded-version (:missing gap))
+       ". Rename the migration this branch adds to "
+       (padded-version (:missing gap))
+       "."))
+
+(defn appended (items extra)
+  (let (all items) (push! all extra) all))

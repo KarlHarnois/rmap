@@ -1,0 +1,64 @@
+(module
+  "Finds the first version two migrations share, or else the first version the migrations skip.")
+
+(use files/migration-versions versioned-migration)
+
+(export ->shared-version ->skipped-version numbering-problem
+        problem-in shared-version skipped-version)
+
+(defenum numbering-problem
+  (shared shared-version)
+  (skipped skipped-version))
+
+(defstruct shared-version
+  :first versioned-migration
+  :second versioned-migration
+  :next-free int)
+
+(defstruct skipped-version
+  :missing int)
+
+(defstruct neighbors
+  :earlier versioned-migration
+  :later versioned-migration)
+
+(defn problem-in (migrations)
+  (let (neighbors (neighbors-in migrations)
+        next-free (next-free-version migrations))
+    (match (shared-in (ref neighbors) next-free)
+      ((some shared) (some shared))
+      (none (skipped-in (ref neighbors))))))
+
+(defn neighbors-in (migrations)
+  (let (sorted (clone migrations))
+    (sort-by! sorted :version)
+    (-> sorted
+        (windows 2)
+        (map (fn (pair)
+               (->neighbors :earlier (clone (at pair 0))
+                            :later (clone (at pair 1)))))
+        collect)))
+
+(defn next-free-version (migrations)
+  (-> migrations iter (map :version) max (unwrap-or 0) inc))
+
+(defn shared-in (neighbors next-free)
+  (-> neighbors iter
+      (find (fn (pair)
+              (= (:version (:earlier pair))
+                 (:version (:later pair)))))
+      (map-some (fn (pair)
+                  (numbering-problem/shared (->shared-version
+                                              :first (clone (:earlier pair))
+                                              :second (clone (:later pair))
+                                              :next-free next-free))))))
+
+(defn skipped-in (neighbors)
+  (-> neighbors iter
+      (find (fn (pair)
+              (> (:version (:later pair))
+                 (inc (:version (:earlier pair))))))
+      (map-some (fn (pair)
+                  (numbering-problem/skipped (->skipped-version
+                                               :missing (inc (:version (:earlier
+                                                                         pair)))))))))

@@ -27,4 +27,14 @@
 
 Change a field with `assoc` on the factory's result. If a new field joins a listed record, add the field to its factory.
 
-**Run `knave check`, `knave fmt --check`, `knave lint`, `knave lint` on each `tasks/*.knv`, `knave task ledelint` and `knave test` before you push.**
+**Number a new migration with the next free number.** The next free number is one more than the highest number in `migrations/` on `origin/main`. Read the highest number right after `git fetch origin`. If CI reports two migrations with one number, rename the one that is not on main. Give that migration the next free number that the CI message names. If your branch adds more than one migration, renumber all of them in their original order, starting at the next free number. If CI reports a missing number, rename the migration your branch adds to the missing number. NEVER rename or edit a migration that is already on main. Run `knave task embed-migrations` after you add or rename a migration.
+
+**Run each of these checks before you push:**
+
+- `knave check`
+- `knave fmt --check`
+- `knave lint`
+- `knave lint` on each `tasks/*.knv`
+- `knave task ledelint`
+- `knave task check-migration-numbers`
+- `knave test`
