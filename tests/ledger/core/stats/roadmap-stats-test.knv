@@ -5,15 +5,19 @@
 (use support/factories/decisions a-decision)
 (use support/factories/pull-requests a-review)
 
-(use ledger/model ->decision-id ->roadmap-id ->timestamp
-                  decision-status kind status)
+(use ledger/model ->decision-id ->duration ->roadmap-id
+                  ->timestamp decision-status kind status)
 
 (use ledger/model/pull-requests ->carried-review ->carry-id
                                 ->head ->review-id)
 
-(use ledger/model/stats ->stats-sources ->status-change
-                        merge-count roadmap-stats)
+(use ledger/model/events ->status-change)
 
+(use ledger/model/stats ->stats-ledger build-stage
+                        day-merges hour-merges roadmap-stats
+                        stage-share)
+
+(use ledger/core/stats/calendar day->text hour->text)
 (use ledger/core/stats/roadmap-stats stats-of)
 
 (def now "2026-12-02T12:30:00Z")
@@ -29,15 +33,17 @@
 
 (defn road-stats (sources)
   (let (all (stats-of (ref sources)
-                      (ref (vec (roadmap-of "rm-road" "m")))
+                      (ref (vec (roadmap-of "rm-road" "m")
+                                (roadmap-of "rm-other" "m")))
+                      (ref (some (->roadmap-id :value (str "rm-road"))))
                       (ref (at now))))
     (clone (unwrap (first all)))))
 
 (defn sources-of (items changes reviews decisions)
-  (->stats-sources :source-items items
-                   :source-changes changes
-                   :source-reviews reviews
-                   :source-decisions decisions))
+  (->stats-ledger :source-items items
+                  :source-changes changes
+                  :source-reviews reviews
+                  :source-decisions decisions))
 
 (defn fixture-items ()
   (vec (epic-item "e1")
@@ -130,20 +136,50 @@
   (collect (map (iter (:status-counts (:roadmap-progress stats)))
              (fn (counted) (:status-total counted)))))
 
-(type merge-totals
-  (fn ((ref (vec merge-count))) (vec int)))
+(type day-totals
+  (fn ((ref (vec day-merges))) (vec int)))
 
-(defn merge-totals (merges)
+(defn day-totals (merges)
   (collect (map (iter merges)
              (fn (merge) (:merges merge)))))
 
-(type periods
-  (fn ((ref (vec merge-count)))
+(type hour-totals
+  (fn ((ref (vec hour-merges))) (vec int)))
+
+(defn hour-totals (merges)
+  (collect (map (iter merges)
+             (fn (merge) (:merges merge)))))
+
+(type day-texts
+  (fn ((ref (vec day-merges)))
     (vec string)))
 
-(defn periods (merges)
+(defn day-texts (merges)
   (collect (map (iter merges)
-             (fn (merge) (clone (:period merge))))))
+             (fn (merge)
+               (day->text (ref (:day merge)))))))
+
+(type hour-texts
+  (fn ((ref (vec hour-merges)))
+    (vec string)))
+
+(defn hour-texts (merges)
+  (collect (map (iter merges)
+             (fn (merge)
+               (hour->text (ref (:hour merge)))))))
+
+(type share-of
+  (fn ((ref (vec stage-share)) build-stage)
+    float))
+
+(defn share-of (shares stage)
+  (unwrap-or (map-some (find (iter shares)
+                         (fn (share) (= (:stage share) stage)))
+                       (fn (share) (:share share)))
+             -1.0))
+
+(defn seconds (count)
+  (some (->duration :seconds count)))
 
 (defn near? (actual expected)
   (< (- (max actual expected) (min actual expected))
@@ -181,8 +217,9 @@
 (deftest the-fixture-ledger-gives-every-figure-at-a-fixed-time
   (let (stats (fixture-stats)
         progress (clone (:roadmap-progress stats))
+        pace (clone (:merge-pace stats))
         builds (clone (:recent-builds stats))
-        shares (unwrap (clone (:phase-shares builds))))
+        shares (unwrap (clone (:stage-shares builds))))
     (assert (= (:stats-roadmap stats) (str "rm-road")))
     (assert (= (:computed-at stats) (at now)))
     (assert (= (status-totals (ref stats))
@@ -191,7 +228,7 @@
     (assert (= (:finished progress) 5))
     (assert (= (:left progress) 2))
     (assert (= (:percent progress) 71))
-    (assert (= (periods (ref (:daily-merges stats)))
+    (assert (= (day-texts (ref (:daily-merges pace)))
                (vec (str "2026-11-26")
                     (str "2026-11-27")
                     (str "2026-11-28")
@@ -199,35 +236,39 @@
                     (str "2026-11-30")
                     (str "2026-12-01")
                     (str "2026-12-02"))))
-    (assert (= (merge-totals (ref (:daily-merges stats)))
+    (assert (= (day-totals (ref (:daily-merges pace)))
                (vec 1 0 0 0 0 1 2)))
-    (assert (= (periods (ref (:hourly-merges stats)))
+    (assert (= (hour-texts (ref (:hourly-merges pace)))
                (vec (str "2026-12-02T07:00:00Z")
                     (str "2026-12-02T08:00:00Z")
                     (str "2026-12-02T09:00:00Z")
                     (str "2026-12-02T10:00:00Z")
                     (str "2026-12-02T11:00:00Z")
                     (str "2026-12-02T12:00:00Z"))))
-    (assert (= (merge-totals (ref (:hourly-merges stats)))
+    (assert (= (hour-totals (ref (:hourly-merges pace)))
                (vec 0 0 0 0 1 1)))
-    (assert (= (:hourly-median-7d stats) 0.0))
+    (assert (= (:hourly-median-7d pace) 0.0))
     (assert (= (:build-count builds) 4))
-    (assert (= (:median-dispatch-to-merge builds) (some 3600)))
+    (assert (= (:median-dispatch-to-merge builds) (seconds 3600)))
     (assert (= (:median-review-rounds builds) (some 1.5)))
-    (assert (= (:building shares) (/ 4800.0 14700.0)))
-    (assert (= (:awaiting-review shares) (/ 1500.0 14700.0)))
-    (assert (= (:reviewing shares) (/ 3300.0 14700.0)))
-    (assert (= (:fixing shares) (/ 1800.0 14700.0)))
-    (assert (= (:merging shares) (/ 3300.0 14700.0)))
-    (assert (near? (+ (:building shares)
-                      (:awaiting-review shares)
-                      (:reviewing shares)
-                      (:fixing shares)
-                      (:merging shares))
+    (assert (= (len shares) 5))
+    (assert (= (share-of (ref shares) build-stage/building)
+               (/ 4800.0 14700.0)))
+    (assert (= (share-of (ref shares) build-stage/awaiting-review)
+               (/ 1500.0 14700.0)))
+    (assert (= (share-of (ref shares) build-stage/reviewing)
+               (/ 3300.0 14700.0)))
+    (assert (= (share-of (ref shares) build-stage/fixing)
+               (/ 1800.0 14700.0)))
+    (assert (= (share-of (ref shares) build-stage/merging)
+               (/ 3300.0 14700.0)))
+    (assert (near? (-> shares iter
+                       (map (fn (share) (:share share)))
+                       sum)
                    1.0))
     (assert (= (:proposed (:decision-stats stats)) 2))
     (assert (= (:oldest-age (:decision-stats stats))
-               (some 86400)))))
+               (seconds 86400)))))
 
 (deftest one-merged-and-one-accepted-of-four-live-items-is-half-done
   (let (progress (clone
@@ -257,7 +298,7 @@
     (assert (= (:build-count builds) 0))
     (assert (= (:median-dispatch-to-merge builds) none))
     (assert (= (:median-review-rounds builds) none))
-    (assert (= (:phase-shares builds) none))
+    (assert (= (:stage-shares builds) none))
     (assert (= (:oldest-age (:decision-stats stats)) none))))
 
 (deftest only-the-twenty-latest-merged-builds-are-measured
@@ -268,5 +309,26 @@
                                       (vec)))
         builds (clone (:recent-builds stats)))
     (assert (= (:build-count builds) 20))
-    (assert (= (:median-dispatch-to-merge builds) (some 240)))
+    (assert (= (:median-dispatch-to-merge builds) (seconds 240)))
     (assert (= (:median-review-rounds builds) (some 0.0)))))
+
+(deftest a-scope-keeps-only-the-named-roadmap
+  (let (all (stats-of (ref (sources-of (vec) (vec) (vec) (vec)))
+                      (ref (vec (roadmap-of "rm-road" "m")
+                                (roadmap-of "rm-other" "m")))
+                      (ref none)
+                      (ref (at now)))
+        scoped (stats-of (ref (sources-of (vec) (vec) (vec) (vec)))
+                         (ref (vec (roadmap-of "rm-road" "m")
+                                   (roadmap-of "rm-other" "m")))
+                         (ref (some (->roadmap-id :value (str "rm-other"))))
+                         (ref (at now))))
+    (assert (= (len all) 2))
+    (assert (= (len scoped) 1))
+    (assert (= (:stats-roadmap (unwrap (first scoped)))
+               (str "rm-other")))))
+
+(deftest a-merge-time-that-reads-as-no-instant-is-skipped
+  (let (stats (items-only (vec (closed "m1" kind/build status/merged "soon"))))
+    (assert (= (:build-count (:recent-builds stats)) 0))
+    (assert (= (:finished (:roadmap-progress stats)) 1))))

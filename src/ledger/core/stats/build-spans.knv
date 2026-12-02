@@ -1,26 +1,27 @@
 (module
   "Picks the most recently merged builds and follows each one's status changes from its first dispatch to its merge.")
 
-(use ledger/model item item-id kind status)
-(use ledger/model/stats status-change)
-(use ledger/core/stats/clock-times timestamp->seconds)
+(use ledger/model duration elapsed instant item item-id kind
+                  status timestamp->instant)
 
-(export build-span latest-merged-builds merged-build span-of
-        status-seconds)
+(use ledger/model/events status-change)
+
+(export build-span dispatch-to-merge latest-merged-builds
+        merged-build span-of status-seconds)
 
 (def builds-measured 20)
 
 (defstruct merged-build
   :build-item item-id
-  :merged-at int)
+  :merged-at instant)
 
 (defstruct status-step
   :step-status status
-  :step-at int)
+  :step-at instant)
 
 (defstruct build-span
-  :dispatched-at int
-  :merged-at int
+  :dispatched-at instant
+  :merged-at instant
   :span-steps (vec status-step))
 
 (type latest-merged-builds
@@ -28,10 +29,15 @@
     (vec merged-build)))
 
 (defn latest-merged-builds (items)
-  (let (builds (collect (map (filter (iter items) merged-build?)
-                          (fn (item) (merged-build-of item)))))
+  (let (builds (vec))
+    (for-each (filter (iter items) merged-build?)
+      (fn (item)
+        (match (merged-build-of item)
+          ((some build) (push! builds build))
+          (none (do)))))
     (sort-by! builds
-      (fn (build) (- (:merged-at build))))
+      (fn (build)
+        (- (:epoch-seconds (:merged-at build)))))
     (collect (map (take (iter builds) builds-measured) clone))))
 
 (type span-of
@@ -43,11 +49,18 @@
   (let (steps (steps-of (ref (:build-item build)) changes))
     (map-some (first-dispatch (ref steps))
       (fn (dispatched-at)
-        (->build-span :dispatched-at dispatched-at
-                      :merged-at (:merged-at build)
-                      :span-steps (steps-between (ref steps)
-                                                 dispatched-at
-                                                 (:merged-at build)))))))
+        (->build-span :span-steps (steps-between (ref steps)
+                                                 (ref dispatched-at)
+                                                 (ref (:merged-at build)))
+                      :dispatched-at dispatched-at
+                      :merged-at (clone (:merged-at build)))))))
+
+(type dispatch-to-merge
+  (fn ((ref build-span)) duration))
+
+(defn dispatch-to-merge (span)
+  (elapsed (ref (:dispatched-at span))
+           (ref (:merged-at span))))
 
 (type status-seconds
   (fn ((ref build-span) status) int))
@@ -59,24 +72,23 @@
                 (= (:step-status (first timed)) status)))
       (map (fn (timed)
              (max 0
-                  (- (deref (second timed))
-                     (:step-at (first timed))))))
+                  (:seconds (elapsed (ref (:step-at (first timed)))
+                                     (second timed))))))
       sum))
 
 (defn merged-build? (item)
   (and (= (:kind item) kind/build)
-       (= (:status item) status/merged)
-       (some? (:closed-at item))))
+       (= (:status item) status/merged)))
 
 (type merged-build-of
-  (fn ((ref item)) merged-build))
+  (fn ((ref item)) (option merged-build)))
 
 (defn merged-build-of (item)
-  (->merged-build :build-item (clone (:id item))
-                  :merged-at (unwrap-or (map-some (clone (:closed-at item))
-                                          (fn (at)
-                                            (timestamp->seconds (ref at))))
-                                        0)))
+  (map-some (then-some (clone (:closed-at item))
+              (fn (at) (timestamp->instant (ref at))))
+            (fn (merged-at)
+              (->merged-build :build-item (clone (:id item))
+                              :merged-at merged-at))))
 
 (type steps-of
   (fn ((ref item-id)
@@ -84,29 +96,50 @@
     (vec status-step)))
 
 (defn steps-of (item changes)
-  (collect (map (filter (iter changes)
-                  (fn (change)
-                    (= (ref (:moved-item change)) item)))
+  (let (steps (vec))
+    (for-each (filter (iter changes)
                 (fn (change)
-                  (->status-step :step-status (:moved-to change)
-                                 :step-at (timestamp->seconds (ref (:moved-at change))))))))
+                  (= (ref (:moved-item change)) item)))
+              (fn (change)
+                (match (timestamp->instant (ref (:moved-at change)))
+                  ((some at)
+                   (push! steps
+                          (->status-step :step-status (:moved-to change)
+                                         :step-at at)))
+                  (none (do)))))
+    steps))
+
+(type first-dispatch
+  (fn ((ref (vec status-step)))
+    (option instant)))
 
 (defn first-dispatch (steps)
   (map-some (find (iter steps)
               (fn (step)
                 (= (:step-status step) status/dispatched)))
-            (fn (step) (:step-at step))))
+            (fn (step) (clone (:step-at step)))))
+
+(type steps-between
+  (fn ((ref (vec status-step))
+       (ref instant)
+       (ref instant))
+    (vec status-step)))
 
 (defn steps-between (steps from until)
   (collect (map (filter (iter steps)
                   (fn (step)
-                    (and (>= (:step-at step) from)
-                         (<= (:step-at step) until))))
+                    (and (>= (:epoch-seconds (:step-at step))
+                             (:epoch-seconds from))
+                         (<= (:epoch-seconds (:step-at step))
+                             (:epoch-seconds until)))))
                 clone)))
+
+(type step-ends
+  (fn ((ref build-span)) (vec instant)))
 
 (defn step-ends (span)
   (let (ends (collect (map (iter (:span-steps span))
-                        (fn (step) (:step-at step)))))
-    (push! ends (:merged-at span))
+                        (fn (step) (clone (:step-at step))))))
+    (push! ends (clone (:merged-at span)))
     (remove-at! ends 0)
     ends))

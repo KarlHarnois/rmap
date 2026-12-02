@@ -1,48 +1,63 @@
 (module
-  "Computes each roadmap's progress and pace at a given time, from its items, their status changes, their reviews and the proposed decisions.")
+  "Computes the progress and pace of each roadmap in scope at a given time, from the ledger's items, status changes, reviews and decisions.")
 
-(use ledger/model decision-status kind roadmap timestamp)
-(use ledger/model/decisions decision)
+(use ledger/model instant kind roadmap roadmap-id timestamp
+                  timestamp->instant)
 
-(use ledger/model/stats ->decision-stats ->roadmap-stats
-                        decision-stats roadmap-stats
-                        stats-sources)
+(use ledger/model/stats ->roadmap-stats roadmap-stats
+                        stats-ledger)
 
-(use ledger/core/stats/clock-times timestamp->seconds)
 (use ledger/core/stats/progress progress-of)
-
-(use ledger/core/stats/merge-pace daily-merges
-                                  hourly-median-7d
-                                  hourly-merges)
-
+(use ledger/core/stats/merge-pace merge-pace-of)
 (use ledger/core/stats/recent-builds recent-builds-of)
+(use ledger/core/stats/decision-ages decision-stats-of)
 
 (export stats-of)
 
 (type stats-of
-  (fn ((ref stats-sources)
+  (fn ((ref stats-ledger)
        (ref (vec roadmap))
+       (ref (option roadmap-id))
        (ref timestamp))
     (vec roadmap-stats)))
 
-(defn stats-of (sources roadmaps at)
-  (collect (map (iter roadmaps)
-             (fn (roadmap) (roadmap-stats-of sources roadmap at)))))
+(defn stats-of (ledger roadmaps scope at)
+  (match (timestamp->instant at)
+    ((some now)
+     (collect (map (filter (iter roadmaps)
+                     (fn (roadmap) (in-scope? roadmap scope)))
+                   (fn (roadmap)
+                     (roadmap-stats-of ledger roadmap at (ref now))))))
+    (none (vec))))
 
-(defn roadmap-stats-of (sources roadmap at)
-  (let (now (timestamp->seconds at)
-        items (work-items-of (ref (:source-items sources)) roadmap))
+(type in-scope?
+  (fn ((ref roadmap)
+       (ref (option roadmap-id)))
+    bool))
+
+(defn in-scope? (roadmap scope)
+  (match scope
+    ((some wanted) (= (ref (:id roadmap)) wanted))
+    (none true)))
+
+(type roadmap-stats-of
+  (fn ((ref stats-ledger)
+       (ref roadmap)
+       (ref timestamp)
+       (ref instant))
+    roadmap-stats))
+
+(defn roadmap-stats-of (ledger roadmap at now)
+  (let (items (work-items-of (ref (:source-items ledger)) roadmap))
     (->roadmap-stats
       :stats-roadmap (clone (:name roadmap))
       :computed-at (clone at)
       :roadmap-progress (progress-of (ref items))
-      :daily-merges (daily-merges (ref items) now)
-      :hourly-merges (hourly-merges (ref items) now)
-      :hourly-median-7d (hourly-median-7d (ref items) now)
+      :merge-pace (merge-pace-of (ref items) now)
       :recent-builds (recent-builds-of (ref items)
-                                       (ref (:source-changes sources))
-                                       (ref (:source-reviews sources)))
-      :decision-stats (decision-stats-of (ref (:source-decisions sources))
+                                       (ref (:source-changes ledger))
+                                       (ref (:source-reviews ledger)))
+      :decision-stats (decision-stats-of (ref (:source-decisions ledger))
                                          roadmap now))))
 
 (defn work-items-of (items roadmap)
@@ -52,26 +67,3 @@
                             (ref (:id roadmap)))
                          (not= (:kind item) kind/epic))))
                 clone)))
-
-(type decision-stats-of
-  (fn ((ref (vec decision)) (ref roadmap) int)
-    decision-stats))
-
-(defn decision-stats-of (decisions roadmap now)
-  (let (ages (collect (map (filter (iter decisions)
-                             (fn (decision) (proposed-in? decision roadmap)))
-                           (fn (decision)
-                             (- now
-                                (timestamp->seconds (ref (:created-at
-                                                           decision))))))))
-    (->decision-stats :proposed (len ages)
-                      :oldest-age (max-of (ref ages)))))
-
-(defn proposed-in? (decision roadmap)
-  (and (= (:status decision) decision-status/proposed)
-       (= (ref (:roadmap-id decision))
-          (ref (:id roadmap)))))
-
-(defn max-of (ages)
-  (-> ages copied
-      (reduce (fn (oldest age) (max oldest age)))))

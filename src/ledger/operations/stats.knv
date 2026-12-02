@@ -1,8 +1,8 @@
 (module
   "Reads what `rmap stats` needs in one read transaction and computes each roadmap's progress and pace from it, recording nothing.")
 
-(use ledger/model roadmap roadmap-id timestamp)
-(use ledger/model/stats ->stats-sources roadmap-stats)
+(use ledger/model timestamp)
+(use ledger/model/stats ->stats-ledger roadmap-stats)
 (use ledger/core/stats/roadmap-stats stats-of)
 (use ledger/failure failure)
 (use ledger/sqlite/connection connection)
@@ -42,36 +42,16 @@
     (result (vec roadmap-stats) failure)))
 
 (defn stats-within (connection name at)
-  (let-try (roadmaps (roadmaps-named connection name)
+  (let-try (scope (optional-roadmap-id connection name)
+            roadmaps (all-roadmaps connection)
             items (all-items connection)
             status-changes (all-status-changes connection)
             reviews (all-reviews connection)
             decisions (decisions-matching connection any-decision))
-    (ok (stats-of (ref (->stats-sources :source-items items
-                                        :source-changes status-changes
-                                        :source-reviews reviews
-                                        :source-decisions decisions))
+    (ok (stats-of (ref (->stats-ledger :source-items items
+                                       :source-changes status-changes
+                                       :source-reviews reviews
+                                       :source-decisions decisions))
                   (ref roadmaps)
+                  (ref scope)
                   (ref at)))))
-
-(type roadmaps-named
-  (fn ((ref connection) (ref (option string)))
-    (result (vec roadmap) failure)))
-
-(defn roadmaps-named (connection name)
-  (let-try (id (optional-roadmap-id connection name)
-            roadmaps (all-roadmaps connection))
-    (ok (collect (map (filter (iter roadmaps)
-                        (fn (roadmap)
-                          (in-scope? roadmap (ref id))))
-                      clone)))))
-
-(type in-scope?
-  (fn ((ref roadmap)
-       (ref (option roadmap-id)))
-    bool))
-
-(defn in-scope? (roadmap id)
-  (match id
-    ((some wanted) (= (ref (:id roadmap)) wanted))
-    (none true)))

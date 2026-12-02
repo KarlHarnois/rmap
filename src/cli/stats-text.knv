@@ -1,8 +1,11 @@
 (module
   "Describes each roadmap's stats in plain text: the name, the percent and a 20-cell bar, then the same numbers the JSON carries.")
 
-(use ledger/api case-name roadmap-stats status-names)
-(use cli/stats-figures fraction-text optional-text)
+(use ledger/api case-name day->text hour->text roadmap-stats
+                stage-names status-names)
+
+(use cli/stats-figures duration->text fraction-text
+                       optional-text)
 
 (export stats-text)
 
@@ -18,24 +21,23 @@
   (fn ((ref roadmap-stats)) string))
 
 (defn roadmap-stats-text (stats)
-  (join (vec (headline stats)
-             (items-line stats)
-             (statuses-line stats)
-             (merges-line "merges per day" (ref (:daily-merges stats)))
-             (merges-line "merges per hour" (ref (:hourly-merges stats)))
-             (str "hourly median 7d: "
-                  (fraction-text (:hourly-median-7d stats)))
-             (builds-line stats)
-             (phases-line stats)
-             (decisions-line stats))
-        "\n"))
+  (let (progress (:roadmap-progress stats)
+        pace (:merge-pace stats))
+    (join (vec (headline (as-str (:stats-roadmap stats))
+                         (:percent progress))
+               (items-line progress)
+               (statuses-line progress)
+               (day-merges-line (:daily-merges pace))
+               (hour-merges-line (:hourly-merges pace))
+               (str "hourly median 7d: "
+                    (fraction-text (:hourly-median-7d pace)))
+               (builds-line (:recent-builds stats))
+               (stage-shares-line (:recent-builds stats))
+               (decisions-line (:decision-stats stats)))
+          "\n")))
 
-(type headline
-  (fn ((ref roadmap-stats)) string))
-
-(defn headline (stats)
-  (let (percent (:percent (:roadmap-progress stats)))
-    (str (:stats-roadmap stats) " " percent "% " (bar percent))))
+(defn headline (name percent)
+  (str name " " percent "% " (bar percent)))
 
 (defn bar (percent)
   (let (filled (/ (* percent bar-cells) 100))
@@ -49,25 +51,18 @@
                    (fn (_) (str mark))))
         ""))
 
-(type items-line
-  (fn ((ref roadmap-stats)) string))
+(defn items-line (progress)
+  (str "items: "
+       (:live progress)
+       " live, "
+       (:finished progress)
+       " finished, "
+       (:left progress)
+       " left"))
 
-(defn items-line (stats)
-  (let (progress (:roadmap-progress stats))
-    (str "items: "
-         (:live progress)
-         " live, "
-         (:finished progress)
-         " finished, "
-         (:left progress)
-         " left")))
-
-(type statuses-line
-  (fn ((ref roadmap-stats)) string))
-
-(defn statuses-line (stats)
+(defn statuses-line (progress)
   (str "statuses: "
-       (join (collect (map (iter (:status-counts (:roadmap-progress stats)))
+       (join (collect (map (iter (:status-counts progress))
                         (fn (counted)
                           (str (case-name status-names
                                           (:counted-status counted))
@@ -75,52 +70,50 @@
                                (:status-total counted)))))
              ", ")))
 
-(defn merges-line (label merges)
-  (str label ": "
+(defn day-merges-line (merges)
+  (str "merges per day: "
        (join (collect (map (iter merges)
                         (fn (merge)
-                          (str (:period merge) " " (:merges merge)))))
+                          (str (day->text (ref (:day merge)))
+                               " "
+                               (:merges merge)))))
              ", ")))
 
-(type builds-line
-  (fn ((ref roadmap-stats)) string))
+(defn hour-merges-line (merges)
+  (str "merges per hour: "
+       (join (collect (map (iter merges)
+                        (fn (merge)
+                          (str (hour->text (ref (:hour merge)))
+                               " "
+                               (:merges merge)))))
+             ", ")))
 
-(defn builds-line (stats)
-  (let (builds (:recent-builds stats))
-    (str "recent builds: "
-         (:build-count builds)
-         ", median dispatch to merge "
-         (optional-text (map-some (clone (:median-dispatch-to-merge builds))
-                          (fn (seconds) (str seconds " s"))))
-         ", median review rounds "
-         (optional-text (map-some (:median-review-rounds builds)
-                                  fraction-text)))))
+(defn builds-line (builds)
+  (str "recent builds: "
+       (:build-count builds)
+       ", median dispatch to merge "
+       (optional-text (map-some (clone (:median-dispatch-to-merge builds))
+                        (fn (duration) (duration->text duration))))
+       ", median review rounds "
+       (optional-text (map-some (:median-review-rounds builds) fraction-text))))
 
-(type phases-line
-  (fn ((ref roadmap-stats)) string))
-
-(defn phases-line (stats)
+(defn stage-shares-line (builds)
   (str "phase shares: "
-       (optional-text (map-some (clone (:phase-shares (:recent-builds stats)))
+       (optional-text (map-some (clone (:stage-shares builds))
                         (fn (shares)
-                          (str "building "
-                               (fraction-text (:building shares))
-                               ", awaiting review "
-                               (fraction-text (:awaiting-review shares))
-                               ", review "
-                               (fraction-text (:reviewing shares))
-                               ", fixing "
-                               (fraction-text (:fixing shares))
-                               ", merging "
-                               (fraction-text (:merging shares))))))))
+                          (join (collect (map (iter shares) stage-share-text))
+                                ", "))))))
 
-(type decisions-line
-  (fn ((ref roadmap-stats)) string))
+(defn stage-share-text (share)
+  (str (join (collect (split (case-name stage-names (:stage share)) "_"))
+             " ")
+       " "
+       (fraction-text (:share share))))
 
-(defn decisions-line (stats)
-  (let (decisions (:decision-stats stats))
-    (str "decisions: "
-         (:proposed decisions)
-         " proposed, oldest "
-         (optional-text (map-some (clone (:oldest-age decisions))
-                          (fn (seconds) (str seconds " s old")))))))
+(defn decisions-line (decisions)
+  (str "decisions: "
+       (:proposed decisions)
+       " proposed, oldest "
+       (optional-text (map-some (clone (:oldest-age decisions))
+                        (fn (age)
+                          (str (duration->text age) " old"))))))
