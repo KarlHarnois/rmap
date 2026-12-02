@@ -1,0 +1,95 @@
+(module
+  "Measures the most recently merged builds: the median time from dispatch to merge, the median review rounds, and the share of their time spent in each phase.")
+
+(use ledger/model item item-id status)
+(use ledger/model/pull-requests review)
+
+(use ledger/model/stats ->phase-shares ->recent-builds
+                        phase-shares recent-builds
+                        status-change)
+
+(use ledger/core/stats/medians int->float median
+                               whole-median)
+
+(use ledger/core/stats/build-spans build-span
+                                   latest-merged-builds
+                                   span-of status-seconds)
+
+(export recent-builds-of)
+
+(def phase-statuses
+  (vec status/dispatched status/reported status/in-review
+       status/fixing status/merging))
+
+(type recent-builds-of
+  (fn ((ref (vec item))
+       (ref (vec status-change))
+       (ref (vec review)))
+    recent-builds))
+
+(defn recent-builds-of (items changes reviews)
+  (let (builds (latest-merged-builds items)
+        spans (spans-of (ref builds) changes)
+        rounds (collect (map (iter builds)
+                          (fn (build)
+                            (review-rounds reviews
+                                           (ref (:build-item build)))))))
+    (->recent-builds :build-count (len builds)
+                     :median-dispatch-to-merge (whole-median (ref (durations (ref
+                                                                               spans))))
+                     :median-review-rounds (median (ref rounds))
+                     :phase-shares (phase-shares-of (ref spans)))))
+
+(defn spans-of (builds changes)
+  (let (spans (vec))
+    (for-each (iter builds)
+      (fn (build)
+        (match (span-of build changes)
+          ((some span) (push! spans span))
+          (none (do)))))
+    spans))
+
+(defn durations (spans)
+  (collect (map (iter spans)
+             (fn (span)
+               (- (:merged-at span) (:dispatched-at span))))))
+
+(type review-rounds
+  (fn ((ref (vec review)) (ref item-id))
+    int))
+
+(defn review-rounds (reviews item)
+  (-> reviews iter
+      (filter (fn (review)
+                (and (= (ref (:item review)) item)
+                     (none? (:carried review)))))
+      count))
+
+(type phase-shares-of
+  (fn ((ref (vec build-span)))
+    (option phase-shares)))
+
+(defn phase-shares-of (spans)
+  (let (total (-> phase-statuses iter
+                  (map (fn (status)
+                         (seconds-in spans (deref status))))
+                  sum))
+    (cond
+      ((= total 0) none)
+      (else (some (shares-of spans total))))))
+
+(defn shares-of (spans total)
+  (->phase-shares :building (share-of spans status/dispatched total)
+                  :awaiting-review (share-of spans status/reported total)
+                  :reviewing (share-of spans status/in-review total)
+                  :fixing (share-of spans status/fixing total)
+                  :merging (share-of spans status/merging total)))
+
+(defn share-of (spans status total)
+  (/ (int->float (seconds-in spans status))
+     (int->float total)))
+
+(defn seconds-in (spans status)
+  (-> spans iter
+      (map (fn (span) (status-seconds span status)))
+      sum))

@@ -1,0 +1,272 @@
+(use support/items epic-item id-of in-roadmap roadmap-of
+                   work-item)
+
+(use support/shas first-sha)
+(use support/factories/decisions a-decision)
+(use support/factories/pull-requests a-review)
+
+(use ledger/model ->decision-id ->roadmap-id ->timestamp
+                  decision-status kind status)
+
+(use ledger/model/pull-requests ->carried-review ->carry-id
+                                ->head ->review-id)
+
+(use ledger/model/stats ->stats-sources ->status-change
+                        merge-count roadmap-stats)
+
+(use ledger/core/stats/roadmap-stats stats-of)
+
+(def now "2026-12-02T12:30:00Z")
+
+(defn fixture-stats ()
+  (road-stats (sources-of (fixture-items)
+                          (fixture-changes)
+                          (fixture-reviews)
+                          (fixture-decisions))))
+
+(defn items-only (items)
+  (road-stats (sources-of items (vec) (vec) (vec))))
+
+(defn road-stats (sources)
+  (let (all (stats-of (ref sources)
+                      (ref (vec (roadmap-of "rm-road" "m")))
+                      (ref (at now))))
+    (clone (unwrap (first all)))))
+
+(defn sources-of (items changes reviews decisions)
+  (->stats-sources :source-items items
+                   :source-changes changes
+                   :source-reviews reviews
+                   :source-decisions decisions))
+
+(defn fixture-items ()
+  (vec (epic-item "e1")
+       (work-item "o1" kind/build status/open)
+       (work-item "x1" kind/build status/dropped)
+       (work-item "d1" kind/build status/dispatched)
+       (closed "r1" kind/research status/accepted
+               "2026-12-02T11:10:00Z")
+       (closed "b1" kind/build status/merged
+               "2026-12-02T12:05:00Z")
+       (closed "b2" kind/build status/merged
+               "2026-12-01T09:00:00Z")
+       (closed "b3" kind/build status/merged
+               "2026-11-26T00:00:00Z")
+       (closed "b4" kind/build status/merged
+               "2026-11-25T23:59:59Z")
+       (in-roadmap (closed "z1" kind/build status/merged
+                           "2026-12-02T12:10:00Z")
+                   "rm-other")))
+
+(defn closed (id kind status closed-at)
+  (assoc (work-item id kind status)
+         :closed-at (some (at closed-at))))
+
+(defn fixture-changes ()
+  (vec (moved "b1" status/open "2026-12-02T09:00:00Z")
+       (moved "b1" status/dispatched "2026-12-02T10:00:00Z")
+       (moved "b1" status/reported "2026-12-02T10:30:00Z")
+       (moved "b1" status/in-review "2026-12-02T10:45:00Z")
+       (moved "b1" status/fixing "2026-12-02T11:00:00Z")
+       (moved "b1" status/in-review "2026-12-02T11:30:00Z")
+       (moved "b1" status/merging "2026-12-02T11:50:00Z")
+       (moved "b1" status/merged "2026-12-02T12:05:00Z")
+       (moved "b2" status/dispatched "2026-12-01T08:00:00Z")
+       (moved "b2" status/reported "2026-12-01T08:20:00Z")
+       (moved "b2" status/in-review "2026-12-01T08:30:00Z")
+       (moved "b2" status/merging "2026-12-01T08:50:00Z")
+       (moved "b2" status/merged "2026-12-01T09:00:00Z")
+       (moved "b4" status/dispatched "2026-11-25T22:59:59Z")
+       (moved "b4" status/merging "2026-11-25T23:29:59Z")
+       (moved "b4" status/merged "2026-11-25T23:59:59Z")))
+
+(defn moved (item status moved-at)
+  (->status-change :moved-item (id-of item)
+                   :moved-at (at moved-at)
+                   :moved-to status))
+
+(defn fixture-reviews ()
+  (vec (reviewed "b1")
+       (reviewed "b1")
+       (carried-review-of "b1")
+       (reviewed "b2")
+       (reviewed "b3")
+       (reviewed "b3")
+       (reviewed "b3")
+       (reviewed "b4")
+       (reviewed "z1")))
+
+(defn carried-review-of (item)
+  (assoc (reviewed item)
+         :carried (some (->carried-review :carry (->carry-id :value 1)
+                                          :source (->review-id :value 1)
+                                          :from (->head :sha (str first-sha))
+                                          :reason (str "clean merge")))))
+
+(defn reviewed (item)
+  (assoc (a-review) :item (id-of item)))
+
+(defn fixture-decisions ()
+  (vec (decided "rm-d1" "rm-road" decision-status/proposed
+                "2026-12-01T12:30:00Z")
+       (decided "rm-d2" "rm-road" decision-status/proposed
+                "2026-12-02T12:00:00Z")
+       (decided "rm-d3" "rm-road" decision-status/accepted
+                "2026-11-01T00:00:00Z")
+       (decided "rm-d4" "rm-other" decision-status/proposed
+                "2026-10-01T00:00:00Z")))
+
+(defn decided (id roadmap status created-at)
+  (assoc (a-decision)
+         :id (->decision-id :value (str id))
+         :roadmap-id (->roadmap-id :value (str roadmap))
+         :status status
+         :created-at (at created-at)))
+
+(type status-totals
+  (fn ((ref roadmap-stats)) (vec int)))
+
+(defn status-totals (stats)
+  (collect (map (iter (:status-counts (:roadmap-progress stats)))
+             (fn (counted) (:status-total counted)))))
+
+(type merge-totals
+  (fn ((ref (vec merge-count))) (vec int)))
+
+(defn merge-totals (merges)
+  (collect (map (iter merges)
+             (fn (merge) (:merges merge)))))
+
+(type periods
+  (fn ((ref (vec merge-count)))
+    (vec string)))
+
+(defn periods (merges)
+  (collect (map (iter merges)
+             (fn (merge) (clone (:period merge))))))
+
+(defn near? (actual expected)
+  (< (- (max actual expected) (min actual expected))
+     0.000000001))
+
+(defn timed-dispatches ()
+  (collect (map (range 0 21)
+             (fn (index)
+               (->status-change :moved-item (id-of (as-str (str "h" index)))
+                                :moved-at (at (as-str (str "2026-12-01T"
+                                                           (two-digit index)
+                                                           ":00:00Z")))
+                                :moved-to status/dispatched)))))
+
+(defn merged-after (index)
+  (assoc (work-item (as-str (str "h" index))
+                    kind/build status/merged)
+         :closed-at (some (at (as-str (str "2026-12-01T"
+                                           (two-digit index)
+                                           ":0"
+                                           (/ (build-seconds index) 60)
+                                           ":00Z"))))))
+
+(defn build-seconds (index)
+  (if (< index 11) 360 120))
+
+(defn two-digit (number)
+  (if (< number 10)
+    (str "0" number)
+    (str number)))
+
+(defn at (text)
+  (->timestamp :value (str text)))
+
+(deftest the-fixture-ledger-gives-every-figure-at-a-fixed-time
+  (let (stats (fixture-stats)
+        progress (clone (:roadmap-progress stats))
+        builds (clone (:recent-builds stats))
+        shares (unwrap (clone (:phase-shares builds))))
+    (assert (= (:stats-roadmap stats) (str "rm-road")))
+    (assert (= (:computed-at stats) (at now)))
+    (assert (= (status-totals (ref stats))
+               (vec 1 1 0 0 0 0 4 1 1)))
+    (assert (= (:live progress) 7))
+    (assert (= (:finished progress) 5))
+    (assert (= (:left progress) 2))
+    (assert (= (:percent progress) 71))
+    (assert (= (periods (ref (:daily-merges stats)))
+               (vec (str "2026-11-26")
+                    (str "2026-11-27")
+                    (str "2026-11-28")
+                    (str "2026-11-29")
+                    (str "2026-11-30")
+                    (str "2026-12-01")
+                    (str "2026-12-02"))))
+    (assert (= (merge-totals (ref (:daily-merges stats)))
+               (vec 1 0 0 0 0 1 2)))
+    (assert (= (periods (ref (:hourly-merges stats)))
+               (vec (str "2026-12-02T07:00:00Z")
+                    (str "2026-12-02T08:00:00Z")
+                    (str "2026-12-02T09:00:00Z")
+                    (str "2026-12-02T10:00:00Z")
+                    (str "2026-12-02T11:00:00Z")
+                    (str "2026-12-02T12:00:00Z"))))
+    (assert (= (merge-totals (ref (:hourly-merges stats)))
+               (vec 0 0 0 0 1 1)))
+    (assert (= (:hourly-median-7d stats) 0.0))
+    (assert (= (:build-count builds) 4))
+    (assert (= (:median-dispatch-to-merge builds) (some 3600)))
+    (assert (= (:median-review-rounds builds) (some 1.5)))
+    (assert (= (:building shares) (/ 4800.0 14700.0)))
+    (assert (= (:awaiting-review shares) (/ 1500.0 14700.0)))
+    (assert (= (:reviewing shares) (/ 3300.0 14700.0)))
+    (assert (= (:fixing shares) (/ 1800.0 14700.0)))
+    (assert (= (:merging shares) (/ 3300.0 14700.0)))
+    (assert (near? (+ (:building shares)
+                      (:awaiting-review shares)
+                      (:reviewing shares)
+                      (:fixing shares)
+                      (:merging shares))
+                   1.0))
+    (assert (= (:proposed (:decision-stats stats)) 2))
+    (assert (= (:oldest-age (:decision-stats stats))
+               (some 86400)))))
+
+(deftest one-merged-and-one-accepted-of-four-live-items-is-half-done
+  (let (progress (clone
+                   (:roadmap-progress
+                     (items-only
+                       (vec (work-item "o1" kind/build status/open)
+                            (work-item "d1" kind/build status/dispatched)
+                            (work-item "m1" kind/build status/merged)
+                            (work-item "a1" kind/research status/accepted))))))
+    (assert (= (:percent progress) 50))
+    (assert (= (:finished progress) 2))
+    (assert (= (:left progress) 2))))
+
+(deftest a-dropped-item-counts-in-neither-live-finished-nor-left
+  (let (progress (clone (:roadmap-progress
+                          (items-only
+                            (vec (work-item "m1" kind/build status/merged)
+                                 (work-item "x1" kind/build status/dropped))))))
+    (assert (= (:live progress) 1))
+    (assert (= (:finished progress) 1))
+    (assert (= (:left progress) 0))))
+
+(deftest a-roadmap-without-live-items-is-zero-percent-with-no-build-figures
+  (let (stats (items-only (vec (work-item "x1" kind/build status/dropped)))
+        builds (clone (:recent-builds stats)))
+    (assert (= (:percent (:roadmap-progress stats)) 0))
+    (assert (= (:build-count builds) 0))
+    (assert (= (:median-dispatch-to-merge builds) none))
+    (assert (= (:median-review-rounds builds) none))
+    (assert (= (:phase-shares builds) none))
+    (assert (= (:oldest-age (:decision-stats stats)) none))))
+
+(deftest only-the-twenty-latest-merged-builds-are-measured
+  (let (items (collect (map (range 0 21) merged-after))
+        stats (road-stats (sources-of items
+                                      (timed-dispatches)
+                                      (vec)
+                                      (vec)))
+        builds (clone (:recent-builds stats)))
+    (assert (= (:build-count builds) 20))
+    (assert (= (:median-dispatch-to-merge builds) (some 240)))
+    (assert (= (:median-review-rounds builds) (some 0.0)))))

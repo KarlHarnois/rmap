@@ -1,0 +1,87 @@
+(module
+  "Counts the items merged or accepted in each UTC day of the last week and each clock hour of the last six hours, and the median hourly count of the last week.")
+
+(use ledger/model item)
+(use ledger/model/stats ->merge-count merge-count)
+(use ledger/core/phases completed?)
+(use ledger/core/stats/medians median)
+
+(use ledger/core/stats/clock-times day-start day-text
+                                   hour-start hour-text
+                                   seconds-per-day
+                                   seconds-per-hour
+                                   timestamp->seconds)
+
+(export daily-merges hourly-median-7d hourly-merges)
+
+(def days-shown 7)
+
+(def hours-shown 6)
+
+(def hours-in-week 168)
+
+(defstruct window
+  :starts-at int
+  :length int)
+
+(type daily-merges
+  (fn ((ref (vec item)) int)
+    (vec merge-count)))
+
+(defn daily-merges (items now)
+  (let (moments (merge-moments items))
+    (collect
+      (map (iter (windows-back (day-start now) seconds-per-day days-shown))
+        (fn (window)
+          (->merge-count :period (day-text (:starts-at window))
+                         :merges (count-within (ref moments) window)))))))
+
+(type hourly-merges
+  (fn ((ref (vec item)) int)
+    (vec merge-count)))
+
+(defn hourly-merges (items now)
+  (let (moments (merge-moments items))
+    (collect (map (iter (hour-windows now hours-shown))
+               (fn (window)
+                 (->merge-count :period (hour-text (:starts-at window))
+                                :merges (count-within (ref moments)
+                                                      window)))))))
+
+(type hourly-median-7d
+  (fn ((ref (vec item)) int) float))
+
+(defn hourly-median-7d (items now)
+  (let (moments (merge-moments items)
+        counts (collect (map (iter (hour-windows now hours-in-week))
+                          (fn (window)
+                            (count-within (ref moments) window)))))
+    (unwrap-or (median (ref counts)) 0.0)))
+
+(defn merge-moments (items)
+  (let (moments (vec))
+    (for-each (filter (iter items)
+                (fn (item) (completed? (:status item))))
+              (fn (item)
+                (match (clone (:closed-at item))
+                  ((some at) (push! moments (timestamp->seconds (ref at))))
+                  (none (do)))))
+    moments))
+
+(defn hour-windows (now hours)
+  (windows-back (hour-start now) seconds-per-hour hours))
+
+(defn windows-back (latest-start length windows)
+  (collect (map (range 0 windows)
+             (fn (index)
+               (->window :starts-at (- latest-start
+                                       (* (- (dec windows) index) length))
+                         :length length)))))
+
+(defn count-within (moments window)
+  (-> moments iter
+      (filter (fn (moment)
+                (and (>= (deref moment) (:starts-at window))
+                     (< (deref moment)
+                        (+ (:starts-at window) (:length window))))))
+      count))

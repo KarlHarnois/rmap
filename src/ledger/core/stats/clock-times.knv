@@ -1,0 +1,123 @@
+(module
+  "Reads a ledger timestamp as seconds since 1970 in UTC, and names the UTC day and the clock hour that start at a second.")
+
+(use ledger/model timestamp)
+
+(export day-start day-text hour-start hour-text
+        seconds-per-day seconds-per-hour timestamp->seconds)
+
+(def seconds-per-hour 3600)
+
+(def seconds-per-day 86400)
+
+(def seconds-per-minute 60)
+
+(def days-per-era 146097)
+
+(def years-per-era 400)
+
+(def days-from-era-zero-to-1970 719468)
+
+(def shortest-timestamp 19)
+
+(defstruct civil-date
+  :year int
+  :month int
+  :day int)
+
+(type timestamp->seconds
+  (fn ((ref timestamp)) int))
+
+(defn timestamp->seconds (at)
+  (let (text (as-str (:value at)))
+    (if (< (len text) shortest-timestamp)
+      0
+      (text->seconds text))))
+
+(defn day-start (seconds)
+  (- seconds (rem seconds seconds-per-day)))
+
+(defn hour-start (seconds)
+  (- seconds (rem seconds seconds-per-hour)))
+
+(defn hour-text (seconds)
+  (str (day-text seconds)
+       "T"
+       (two-digits (/ (rem seconds seconds-per-day) seconds-per-hour))
+       ":00:00Z"))
+
+(defn day-text (seconds)
+  (civil-date->text (days->civil-date (/ seconds seconds-per-day))))
+
+(defn text->seconds (text)
+  (let (date (->civil-date :year (number-at text 0 4)
+                           :month (number-at text 5 7)
+                           :day (number-at text 8 10)))
+    (+ (* (civil-date->days (ref date)) seconds-per-day)
+       (* (number-at text 11 13) seconds-per-hour)
+       (* (number-at text 14 16) seconds-per-minute)
+       (number-at text 17 19))))
+
+(defn number-at (text start end)
+  (match (the (result int parse-int-error)
+              (parse (subs text start end)))
+    ((ok number) number)
+    ((err _) 0)))
+
+(defn civil-date->days (date)
+  (let (year (- (:year date)
+                (march-shift (:month date)))
+        era (/ year years-per-era)
+        year-of-era (- year (* era years-per-era))
+        day-of-year (+ (/ (+ (* 153 (march-month (:month date)))
+                             2)
+                          5)
+                       (dec (:day date)))
+        day-of-era (+ (* year-of-era 365)
+                      (/ year-of-era 4)
+                      (- (/ year-of-era 100))
+                      day-of-year))
+    (- (+ (* era days-per-era) day-of-era)
+       days-from-era-zero-to-1970)))
+
+(defn march-shift (month)
+  (if (<= month 2) 1 0))
+
+(defn march-month (month)
+  (if (> month 2) (- month 3) (+ month 9)))
+
+(defn days->civil-date (days)
+  (let (shifted (+ days days-from-era-zero-to-1970)
+        era (/ shifted days-per-era)
+        day-of-era (- shifted (* era days-per-era))
+        year-of-era (/ (- (+ (- day-of-era (/ day-of-era 1460))
+                             (/ day-of-era 36524))
+                          (/ day-of-era 146096))
+                       365)
+        day-of-year (- day-of-era
+                       (- (+ (* 365 year-of-era) (/ year-of-era 4))
+                          (/ year-of-era 100)))
+        march-based (/ (+ (* 5 day-of-year) 2) 153)
+        month (calendar-month march-based))
+    (->civil-date
+      :year (+ year-of-era (* era years-per-era) (march-shift month))
+      :month month
+      :day (inc (- day-of-year
+                   (/ (+ (* 153 march-based) 2) 5))))))
+
+(defn calendar-month (march-based)
+  (if (< march-based 10)
+    (+ march-based 3)
+    (- march-based 9)))
+
+(defn civil-date->text (date)
+  (str (:year date)
+       "-"
+       (two-digits (:month date))
+       "-"
+       (two-digits (:day date))))
+
+(defn two-digits (number)
+  (if (< number 10)
+    (str "0" number)
+    (str number)))
