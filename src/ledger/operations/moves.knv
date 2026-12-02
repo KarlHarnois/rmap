@@ -13,8 +13,10 @@
 
 (use ledger/operations/move-extras extra-context move-extra
                                    move-extra-of
+                                   takeover->extra
                                    write-extra)
 
+(use ledger/core/continued-starts continued-start)
 (use ledger/operations/pull-requests pull-request-for)
 (use ledger/operations/move-writes applied write-move)
 
@@ -61,14 +63,22 @@
     (result item failure)))
 
 (defn claim-in (transaction settings id request)
-  (let-try (snapshot (load-snapshot (ref (:connection transaction)))
-            item (existing (ref snapshot) id)
-            takeover (takeover-of (ref (:connection transaction))
-                                  (ref item)))
-    (move-item transaction
-               (ref snapshot)
-               item
-               (move/claim (claim-start settings request (ref takeover))))))
+  (let (start (claim-start settings request))
+    (let-try (snapshot (load-snapshot (ref (:connection transaction)))
+              item (existing (ref snapshot) id)
+              _ (checked-move transaction
+                              (ref snapshot)
+                              (ref item)
+                              (move/claim (clone start)))
+              takeover (takeover-of (ref (:connection transaction))
+                                    (ref item)))
+      (store-move transaction
+                  (applied (ref item)
+                           (move/claim (continued-start (ref start)
+                                                        request
+                                                        (ref takeover)))
+                           (now transaction))
+                  (takeover->extra takeover)))))
 
 (defn perform-move (settings id move)
   (in-transaction settings
@@ -81,27 +91,34 @@
 
 (defn apply-move (transaction id requested)
   (let-try (snapshot (load-snapshot (ref (:connection transaction)))
-            item (existing (ref snapshot) id))
-    (move-item transaction (ref snapshot) item requested)))
-
-(type move-item
-  (fn ((ref transaction) (ref snapshot) item move)
-    (result item failure)))
-
-(defn move-item (transaction snapshot item requested)
-  (let-try (move (approved-move snapshot (ref item) requested)
-            pull-request (pull-request-for (ref (:connection transaction))
-                                           (ref (:id item)))
-            verdicts (criterion-verdicts-for (ref (:connection transaction))
-                                             (ref (:id item)))
-            _ (check-requirements (ref item)
-                                  (ref move)
-                                  (ref pull-request)
-                                  (ref verdicts))
+            item (existing (ref snapshot) id)
+            move (checked-move transaction
+                               (ref snapshot)
+                               (ref item)
+                               requested)
             extra (move-extra-of transaction (ref item) (ref move)))
     (store-move transaction
                 (applied (ref item) move (now transaction))
                 extra)))
+
+(type checked-move
+  (fn ((ref transaction)
+       (ref snapshot)
+       (ref item)
+       move)
+    (result move failure)))
+
+(defn checked-move (transaction snapshot item requested)
+  (let-try (move (approved-move snapshot item requested)
+            pull-request (pull-request-for (ref (:connection transaction))
+                                           (ref (:id item)))
+            verdicts (criterion-verdicts-for (ref (:connection transaction))
+                                             (ref (:id item)))
+            _ (check-requirements item
+                                  (ref move)
+                                  (ref pull-request)
+                                  (ref verdicts)))
+    (ok move)))
 
 (type store-move
   (fn ((ref transaction) applied-move move-extra)
