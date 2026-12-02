@@ -1,13 +1,16 @@
 (module
-  "Checks a move of an item under an epic of its roadmap.")
+  "Holds a change of an item's epic, and checks a parent against the ledger.")
 
-(use ledger/model item item-id kind snapshot)
+(use ledger/model item item-id kind roadmap-id snapshot)
 (use ledger/refusal item-refusal refusal)
-(use ledger/core/item-changes parent-edit)
-(use ledger/core/new-items check-parent-item)
 (use ledger/core/snapshot existing)
 
-(export check-parent-move)
+(export check-parent check-parent-move parent-edit)
+
+(defenum parent-edit
+  keep
+  (move-under item-id)
+  leave-epic)
 
 (type check-parent-move
   (fn ((ref snapshot)
@@ -17,18 +20,35 @@
 
 (defn check-parent-move (snapshot item parent)
   (match parent
+    (parent-edit/keep (ok (do)))
     ((parent-edit/move-under epic-id)
-     (check-move-under snapshot item epic-id))
-    (_ (ok (do)))))
+     (check-parent snapshot
+                   (clone (:kind item))
+                   (ref (:roadmap-id item))
+                   epic-id))
+    (parent-edit/leave-epic (ok (do)))))
 
-(type check-move-under
+(type check-parent
   (fn ((ref snapshot)
-       (ref item)
+       kind
+       (ref roadmap-id)
        (ref item-id))
     (result unit refusal)))
 
-(defn check-move-under (snapshot item epic-id)
-  (if (= (:kind item) kind/epic)
+(defn check-parent (snapshot kind roadmap-id parent-id)
+  (if (= kind kind/epic)
     (err (refusal/item item-refusal/epic-has-parent))
-    (check-parent-item (existing snapshot epic-id)
-                       (ref (:roadmap-id item)))))
+    (check-parent-item (existing snapshot parent-id) roadmap-id)))
+
+(type check-parent-item
+  (fn ((result item refusal) (ref roadmap-id))
+    (result unit refusal)))
+
+(defn check-parent-item (found roadmap-id)
+  (let-try (parent found)
+    (cond
+      ((not= (:kind parent) kind/epic)
+       (err (refusal/item (item-refusal/parent-not-epic (clone (:id parent))))))
+      ((not= (ref (:roadmap-id parent)) roadmap-id)
+       (err (refusal/item (item-refusal/parent-in-other-roadmap (clone (:id parent))))))
+      (else (ok (do))))))

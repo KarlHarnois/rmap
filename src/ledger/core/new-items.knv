@@ -1,17 +1,17 @@
 (module
   "Checks a new item against the ledger and drops its repeated blockers.")
 
-(use ledger/model exclusivity item item-id kind origin
-                  roadmap-id snapshot)
+(use ledger/model exclusivity item-id kind origin roadmap-id
+                  snapshot)
 
 (use ledger/refusal item-refusal refusal)
 (use ledger/core/criteria criteria-input)
 (use ledger/core/priorities check-priority)
+(use ledger/core/parent-moves check-parent)
 (use ledger/core/snapshot existing find-item)
 
 (export ->new-item check-description check-new-item
-        check-parent-item description-input distinct
-        new-item normalized)
+        description-input distinct new-item normalized)
 
 (defstruct new-item
   :parent (option item-id)
@@ -37,9 +37,8 @@
     (none (err (refusal/item item-refusal/description-required)))))
 
 (defn check-new-item (snapshot roadmap-id request)
-  (let-try (_ (check-epic-has-no-parent request)
-            _ (check-priority (:priority request))
-            _ (check-parent snapshot roadmap-id request)
+  (let-try (_ (check-priority (:priority request))
+            _ (check-parent-of snapshot roadmap-id request)
             _ (check-all-exist snapshot (ref (:blocked-by request))))
     (check-optional-exists snapshot
                            (ref (:discovered-from request)))))
@@ -60,44 +59,23 @@
           (push! unique (clone value)))))
     unique))
 
-(type check-parent-item
-  (fn ((result item refusal) (ref roadmap-id))
-    (result unit refusal)))
-
-(defn check-parent-item (found roadmap-id)
-  (let-try (parent found)
-    (cond
-      ((not= (:kind parent) kind/epic)
-       (err (refusal/item (item-refusal/parent-not-epic (clone (:id parent))))))
-      ((not= (ref (:roadmap-id parent)) roadmap-id)
-       (err (refusal/item (item-refusal/parent-in-other-roadmap (clone (:id parent))))))
-      (else (ok (do))))))
-
 (defn check-description-text (text)
   (if (empty? (trim (as-str text)))
     (err (refusal/item item-refusal/description-required))
     (ok (do))))
 
-(type check-epic-has-no-parent
-  (fn ((ref new-item))
-    (result unit refusal)))
-
-(defn check-epic-has-no-parent (request)
-  (if (and (= (:kind request) kind/epic)
-           (some? (:parent request)))
-    (err (refusal/item item-refusal/epic-has-parent))
-    (ok (do))))
-
-(type check-parent
+(type check-parent-of
   (fn ((ref snapshot)
        (ref roadmap-id)
        (ref new-item))
     (result unit refusal)))
 
-(defn check-parent (snapshot roadmap-id request)
+(defn check-parent-of (snapshot roadmap-id request)
   (match (:parent request)
     ((some parent-id)
-     (check-parent-item (existing snapshot parent-id) roadmap-id))
+     (check-parent snapshot
+                   (clone (:kind request))
+                   roadmap-id parent-id))
     (none (ok (do)))))
 
 (defn check-all-exist (snapshot ids)
