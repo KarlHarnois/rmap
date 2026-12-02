@@ -1,104 +1,45 @@
 (module
-  "Fails when two migrations in `migrations/` share a number or their numbers skip one, and names the number to use.")
+  "Fails when two migrations in `migrations/` share a version or their versions skip one, and names the version to use.")
 
 (use files/directory file-names-ending-with)
+(use files/migration-numbering numbering-problem problem-in)
 
 (use files/migration-versions file-name->versioned-migration
-                              padded-version unnumbered-file
-                              versioned-migration)
-
-(defenum numbering-problem
-  (unnumbered unnumbered-file)
-  (shared shared-number)
-  (skipped skipped-number))
-
-(defstruct shared-number
-  :first versioned-migration
-  :second versioned-migration
-  :next-free int)
-
-(defstruct skipped-number
-  :missing int)
-
-(defstruct neighbors
-  :earlier versioned-migration
-  :later versioned-migration)
+                              padded-version)
 
 (deftask check-migration-numbers (:directory string "migrations")
-  (match (problem-in-directory (as-str directory))
-    ((ok (some problem))
-     (eprintln (numbering-problem->message problem))
-     (exit 1))
+  (match (problem-message-in (as-str directory))
+    ((ok (some message)) (eprintln message) (exit 1))
     ((ok none) (println "each migration has its own number"))
     ((err failure) (eprintln failure) (exit 1))))
 
-(defn problem-in-directory (directory)
+(defn problem-message-in (directory)
   (let-try (names (file-names-ending-with directory ".sql"))
     (ok (match (names->migrations names)
-          ((ok migrations) (problem-in migrations))
-          ((err problem) (some problem))))))
+          ((ok migrations)
+           (map-some (problem-in migrations)
+                     numbering-problem->message))
+          ((err unnumbered)
+           (some (unnumbered-file->message unnumbered)))))))
 
 (defn names->migrations (names)
   (loop (index 0
          migrations (vec))
     (if (< index (len names))
-      (let-try (migration (map-err
-                            (file-name->versioned-migration (at names index))
-                            (fn (unnumbered)
-                              (numbering-problem/unnumbered unnumbered))))
+      (let-try (migration (file-name->versioned-migration (at names index)))
         (recur (inc index) (appended migrations migration)))
       (ok migrations))))
 
-(defn problem-in (migrations)
-  (let (neighbors (neighbors-in migrations)
-        next-free (next-free-number migrations))
-    (match (shared-in (ref neighbors) next-free)
-      ((some shared) (some shared))
-      (none (skipped-in (ref neighbors))))))
-
-(defn neighbors-in (migrations)
-  (let (sorted (clone migrations))
-    (sort-by! sorted :version)
-    (-> sorted
-        (windows 2)
-        (map (fn (pair)
-               (->neighbors :earlier (clone (at pair 0))
-                            :later (clone (at pair 1)))))
-        collect)))
-
-(defn next-free-number (migrations)
-  (-> migrations iter (map :version) max (unwrap-or 0) inc))
-
-(defn shared-in (neighbors next-free)
-  (-> neighbors iter
-      (find (fn (pair)
-              (= (:version (:earlier pair))
-                 (:version (:later pair)))))
-      (map-some (fn (pair)
-                  (numbering-problem/shared (->shared-number
-                                              :first (clone (:earlier pair))
-                                              :second (clone (:later pair))
-                                              :next-free next-free))))))
-
-(defn skipped-in (neighbors)
-  (-> neighbors iter
-      (find (fn (pair)
-              (> (:version (:later pair))
-                 (inc (:version (:earlier pair))))))
-      (map-some (fn (pair)
-                  (numbering-problem/skipped (->skipped-number
-                                               :missing (inc (:version (:earlier
-                                                                         pair)))))))))
-
 (defn numbering-problem->message (problem)
   (match problem
-    ((unnumbered file)
-     (str (:file file)
-          " does not start with a migration number."))
-    ((shared collision) (shared-number->message collision))
-    ((skipped gap) (skipped-number->message gap))))
+    ((shared collision) (shared-version->message collision))
+    ((skipped gap) (skipped-version->message gap))))
 
-(defn shared-number->message (collision)
+(defn unnumbered-file->message (unnumbered)
+  (str (:file unnumbered)
+       " does not start with a migration number."))
+
+(defn shared-version->message (collision)
   (str (:file (:first collision))
        " and "
        (:file (:second collision))
@@ -108,7 +49,7 @@
        (padded-version (:next-free collision))
        "."))
 
-(defn skipped-number->message (gap)
+(defn skipped-version->message (gap)
   (str "No migration has the number "
        (padded-version (:missing gap))
        ". Rename the migration this branch adds to "
