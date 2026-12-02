@@ -78,3 +78,4 @@ rmap refuses these moves and writes nothing:
 - a move of a closed item
 - a move under an item that is not an epic
 - a move under an epic of another roadmap
+- a move of an epic, since an epic cannot have a parent
