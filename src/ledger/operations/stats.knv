@@ -1,8 +1,13 @@
 (module
   "Reads what `rmap stats` needs in one read transaction and computes each roadmap's progress and pace from it, recording nothing.")
 
-(use ledger/model timestamp)
-(use ledger/model/stats ->stats-ledger roadmap-stats)
+(use ledger/model roadmap roadmap-id timestamp
+                  timestamp->instant)
+
+(use ledger/model/stats ->roadmap-stats ->stats-ledger
+                        roadmap-figures roadmap-stats
+                        stats-ledger)
+
 (use ledger/core/stats/roadmap-stats stats-of)
 (use ledger/failure failure)
 (use ledger/sqlite/connection connection)
@@ -48,10 +53,34 @@
             status-changes (all-status-changes connection)
             reviews (all-reviews connection)
             decisions (decisions-matching connection any-decision))
-    (ok (stats-of (ref (->stats-ledger :source-items items
+    (ok (stats-at (ref (->stats-ledger :source-items items
                                        :source-changes status-changes
                                        :source-reviews reviews
                                        :source-decisions decisions))
                   (ref roadmaps)
                   (ref scope)
-                  (ref at)))))
+                  at))))
+
+(type stats-at
+  (fn ((ref stats-ledger)
+       (ref (vec roadmap))
+       (ref (option roadmap-id))
+       timestamp)
+    (vec roadmap-stats)))
+
+(defn stats-at (ledger roadmaps scope at)
+  (match (timestamp->instant (ref at))
+    ((some now)
+     (stamped (stats-of ledger roadmaps scope (ref now))
+              (ref at)))
+    (none (vec))))
+
+(type stamped
+  (fn ((vec roadmap-figures) (ref timestamp))
+    (vec roadmap-stats)))
+
+(defn stamped (figures at)
+  (collect (map (iter figures)
+             (fn (figure)
+               (->roadmap-stats :computed-at (clone at)
+                                :roadmap-figures (clone figure))))))
