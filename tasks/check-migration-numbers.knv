@@ -1,0 +1,140 @@
+(module
+  "Fails when two migrations in `migrations/` share a number or their numbers skip one, and names the next free number.")
+
+(use files/directory file-names-ending-with)
+
+(def number-width 4)
+
+(defenum numbering-problem
+  (unnumbered string)
+  (shared shared-number)
+  (skipped skipped-number))
+
+(defstruct shared-number
+  :first numbered-migration
+  :second numbered-migration
+  :next-free int)
+
+(defstruct skipped-number
+  :missing int
+  :next-free int)
+
+(defstruct neighbors
+  :earlier numbered-migration
+  :later numbered-migration)
+
+(defstruct numbered-migration
+  :number int
+  :file string)
+
+(deftask check-migration-numbers (:directory string "migrations")
+  (match (problem-in-directory (as-str directory))
+    ((ok (some problem))
+     (eprintln (numbering-problem->message problem))
+     (exit 1))
+    ((ok none) (println "each migration has its own number"))
+    ((err failure) (eprintln failure) (exit 1))))
+
+(defn problem-in-directory (directory)
+  (let-try (names (file-names-ending-with directory ".sql"))
+    (ok (match (names->migrations names)
+          ((ok migrations) (problem-in migrations))
+          ((err problem) (some problem))))))
+
+(defn names->migrations (names)
+  (loop (index 0
+         migrations (vec))
+    (if (< index (len names))
+      (let-try (migration (name->migration (at names index)))
+        (recur (inc index) (appended migrations migration)))
+      (ok migrations))))
+
+(defn name->migration (name)
+  (-> (collect (split (as-str name) "-"))
+      first
+      (then-some (fn (digits)
+                   (digits->number (deref digits))))
+      (map-some (fn (number)
+                  (->numbered-migration :number number :file (clone name))))
+      (ok-or (numbering-problem/unnumbered (clone name)))))
+
+(defn digits->number (digits)
+  (match (the (result int (parse-error int))
+              (parse digits))
+    ((ok number) (some number))
+    ((err _) none)))
+
+(defn problem-in (migrations)
+  (let (neighbors (neighbors-in migrations)
+        next-free (next-free-number migrations))
+    (match (shared-in (ref neighbors) next-free)
+      ((some shared) (some shared))
+      (none (skipped-in (ref neighbors) next-free)))))
+
+(defn neighbors-in (migrations)
+  (let (sorted (clone migrations))
+    (sort-by! sorted :number)
+    (-> sorted
+        (windows 2)
+        (map (fn (pair)
+               (->neighbors :earlier (clone (at pair 0))
+                            :later (clone (at pair 1)))))
+        collect)))
+
+(defn next-free-number (migrations)
+  (-> migrations iter (map :number) max (unwrap-or 0) inc))
+
+(defn shared-in (neighbors next-free)
+  (-> neighbors iter
+      (find (fn (pair)
+              (= (:number (:earlier pair))
+                 (:number (:later pair)))))
+      (map-some (fn (pair)
+                  (numbering-problem/shared (->shared-number
+                                              :first (clone (:earlier pair))
+                                              :second (clone (:later pair))
+                                              :next-free next-free))))))
+
+(defn skipped-in (neighbors next-free)
+  (-> neighbors iter
+      (find (fn (pair)
+              (> (:number (:later pair))
+                 (inc (:number (:earlier pair))))))
+      (map-some (fn (pair)
+                  (numbering-problem/skipped
+                    (->skipped-number :missing (inc (:number (:earlier pair)))
+                                      :next-free next-free))))))
+
+(defn numbering-problem->message (problem)
+  (match problem
+    ((unnumbered file)
+     (str file " does not start with a migration number."))
+    ((shared collision) (shared-number->message collision))
+    ((skipped gap) (skipped-number->message gap))))
+
+(defn shared-number->message (collision)
+  (str (:file (:first collision))
+       " and "
+       (:file (:second collision))
+       " share the number "
+       (padded (:number (:first collision)))
+       ". Rename the migration this branch adds to the next free number, "
+       (padded (:next-free collision))
+       "."))
+
+(defn skipped-number->message (gap)
+  (str "No migration has the number "
+       (padded (:missing gap))
+       ". Number each new migration with the next free number, "
+       (padded (:next-free gap))
+       "."))
+
+(defn padded (number)
+  (let (digits (str number))
+    (loop (text digits)
+      (if (< (len text) number-width)
+        (recur (str "0" text))
+        text))))
+
+(defn appended (items extra)
+  (let (all items) (push! all extra) all))
