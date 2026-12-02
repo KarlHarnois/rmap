@@ -8,21 +8,27 @@
 (use ledger/core/ready blockage-of unblocked?)
 (use ledger/core/index index-of)
 
-(export check-claim claim-type claim-type-of claimed-status
-        worker-kind)
+(export ->claim-plan check-claim claim-of claim-plan
+        claim-type claimed-status worker-kind)
+
+(defstruct claim-plan
+  :type claim-type
+  :target status
+  :session-kind session-kind)
 
 (defenum claim-type
   first-worker
   takeover)
 
 (defn claimed-status (item)
-  (match (claim-type-of item)
-    (first-worker status/dispatched)
-    (takeover (:status item))))
+  (match (claim-of item)
+    ((some plan) (:target plan))
+    (none status/dispatched)))
 
 (defn worker-kind (item)
-  (if (= (:status item) status/fixing)
-    session-kind/fix session-kind/work))
+  (match (claim-of item)
+    ((some plan) (:session-kind plan))
+    (none session-kind/work)))
 
 (type check-claim
   (fn ((ref snapshot)
@@ -31,13 +37,31 @@
     (result unit refusal)))
 
 (defn check-claim (snapshot item session)
-  (match (claim-type-of item)
+  (match (claim-of item)
+    ((some plan)
+     (check-planned-claim snapshot item session (:type plan)))
+    (none (ok (do)))))
+
+(defn claim-of (item)
+  (match (:status item)
+    (open (some (planned claim-type/first-worker
+                         status/dispatched
+                         session-kind/work)))
+    (dispatched (some (planned claim-type/takeover
+                               status/dispatched
+                               session-kind/work)))
+    (fixing (some (planned claim-type/takeover status/fixing session-kind/fix)))
+    (_ none)))
+
+(defn planned (plan-type target session-kind)
+  (->claim-plan :type plan-type
+                :target target
+                :session-kind session-kind))
+
+(defn check-planned-claim (snapshot item session plan-type)
+  (match plan-type
     (first-worker (check-first-claim snapshot item session))
     (takeover (check-takeover snapshot item session))))
-
-(defn claim-type-of (item)
-  (if (= (:status item) status/open)
-    claim-type/first-worker claim-type/takeover))
 
 (defn check-first-claim (snapshot item session)
   (let-try (_ (check-has-criteria item)

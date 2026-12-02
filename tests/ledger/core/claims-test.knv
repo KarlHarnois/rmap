@@ -1,8 +1,9 @@
 (use ledger/model ->session kind session-kind status)
 (use ledger/refusal item-refusal refusal session-refusal)
 
-(use ledger/core/claims check-claim claim-type claim-type-of
-                        claimed-status worker-kind)
+(use ledger/core/claims ->claim-plan check-claim claim-of
+                        claim-type claimed-status
+                        worker-kind)
 
 (use support/items claimed snapshot-of work-item)
 
@@ -25,15 +26,34 @@
     ((ok _) none)
     ((err refused) (some refused))))
 
-(deftest an-open-item-gets-its-first-worker
-  (assert (= (claim-type-of (ref (build-in status/open)))
-             claim-type/first-worker)))
+(deftest an-open-item-gets-its-first-worker-and-a-work-session
+  (assert (= (claim-of (ref (build-in status/open)))
+             (some (->claim-plan :type claim-type/first-worker
+                                 :target status/dispatched
+                                 :session-kind session-kind/work)))))
 
-(deftest a-dispatched-or-fixing-item-is-taken-over
-  (for-each (vec status/dispatched status/fixing)
-    (fn (status)
-      (assert (= (claim-type-of (ref (build-in (deref status))))
-                 claim-type/takeover)))))
+(deftest a-dispatched-item-is-taken-over-with-a-work-session
+  (assert (= (claim-of (ref (build-in status/dispatched)))
+             (some (->claim-plan :type claim-type/takeover
+                                 :target status/dispatched
+                                 :session-kind session-kind/work)))))
+
+(deftest a-fixing-item-is-taken-over-with-a-fix-session
+  (assert (= (claim-of (ref (build-in status/fixing)))
+             (some (->claim-plan :type claim-type/takeover
+                                 :target status/fixing
+                                 :session-kind session-kind/fix)))))
+
+(deftest no-claim-accepts-any-other-status
+  (for-each (vec status/reported status/in-review
+                 status/merging status/merged
+                 status/accepted status/dropped)
+            (fn (status)
+              (assert (none? (claim-of (ref (build-in (deref status)))))))))
+
+(deftest a-refused-claim-keeps-dispatched-as-its-target
+  (assert (= (claimed-status (ref (build-in status/in-review)))
+             status/dispatched)))
 
 (deftest a-first-claim-dispatches-the-item
   (assert (= (claimed-status (ref (build-in status/open)))
