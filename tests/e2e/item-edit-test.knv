@@ -1,5 +1,5 @@
 (use json/value copy-of field json->entries json->int
-                json->items json->text same?)
+                json->items json->text null? same?)
 
 (use support/rmap database-with-roadmap error-code
                   reported-done run-rmap text-at)
@@ -8,6 +8,13 @@
 
 (defn added-id (database extra)
   (let (reply (item-add database (str "research") extra))
+    (assert (= (:exit-code reply) 0))
+    (text-at (ref reply) "item" "id")))
+
+(defn added-epic (database)
+  (let (reply (item-add database
+                        (str "epic")
+                        (the (vec string) (vec))))
     (assert (= (:exit-code reply) 0))
     (text-at (ref reply) "item" "id")))
 
@@ -313,3 +320,49 @@
         after (last-event (ref database) id))
     (assert (= (:exit-code reply) 0))
     (assert (same? after before))))
+
+(deftest parent-moves-an-item-under-an-epic-and-no-parent-takes-it-out
+  (let (database (database-with-roadmap "edit-parent")
+        epic (added-epic (clone database))
+        id (added-build (clone database))
+        moved (run-edit (ref database)
+                        id
+                        (vec (str "--parent") (clone epic)))
+        moved-changes (changes-of (last-event (ref database) id)))
+    (assert (= (:exit-code moved) 0))
+    (assert (= (json->text (item-field (ref database) id "parent_id"))
+               (some (clone epic))))
+    (assert (= (change-keys (ref moved-changes))
+               (vec (str "parent_id"))))
+    (assert (null? (ref (side moved-changes "parent_id" "old"))))
+    (assert (= (json->text (ref (side moved-changes "parent_id" "new")))
+               (some (clone epic))))
+    (let (left (run-edit (ref database)
+                         id
+                         (vec (str "--no-parent"))))
+      (assert (= (:exit-code left) 0))
+      (assert (null? (ref (item-field (ref database) id "parent_id")))))))
+
+(deftest parent-and-no-parent-cannot-be-given-together
+  (let (database (database-with-roadmap "edit-parent-conflict")
+        epic (added-epic (clone database))
+        id (added-build (clone database))
+        reply (run-edit (ref database)
+                        id
+                        (vec (str "--parent") epic (str "--no-parent"))))
+    (assert (= (:exit-code reply) 2))
+    (assert (= (error-code (ref reply))
+               (str "usage")))))
+
+(deftest a-parent-that-is-not-an-epic-is-refused
+  (let (database (database-with-roadmap "edit-parent-not-epic")
+        other (added-build (clone database))
+        id (added-build (clone database))
+        before (last-event (ref database) id)
+        reply (run-edit (ref database)
+                        id
+                        (vec (str "--parent") other)))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "parent-not-epic")))
+    (assert (same? (last-event (ref database) id) before))))

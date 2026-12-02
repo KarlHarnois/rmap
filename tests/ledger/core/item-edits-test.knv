@@ -5,17 +5,21 @@
 (use ledger/core/item-edits ->item-edit apply-edit
                             check-description-edit
                             check-edit criteria-edit
-                            description-edit)
+                            description-edit parent-edit)
 
 (use ledger/core/new-items description-input)
-(use support/items work-item)
+(use support/items child-of id-of work-item)
+
+(defn parent-change (parent)
+  (assoc (edit none none) :parent parent))
 
 (defn edit (title priority)
   (->item-edit :title title
                :priority priority
                :description description-input/unspecified
                :criteria criteria-input/unspecified
-               :exclusive none))
+               :exclusive none
+               :parent parent-edit/keep))
 
 (defn refusal-of (item edit)
   (match (check-edit (ref item) (ref edit))
@@ -27,7 +31,8 @@
                :priority none
                :description description-input/unspecified
                :criteria criteria-input/unspecified
-               :exclusive value))
+               :exclusive value
+               :parent parent-edit/keep))
 
 (defn description-refusal-of (description)
   (match (check-description-edit (ref description))
@@ -137,3 +142,28 @@
 (deftest an-edit-with-a-description-is-allowed
   (assert (= (description-refusal-of (description-edit/set (some (str "new spec"))))
              none)))
+
+(deftest a-finished-item-cannot-change-its-epic
+  (for-each (vec status/merged status/accepted status/dropped)
+    (fn (status)
+      (let (item (work-item "rm-0011" kind/build status))
+        (assert (= (refusal-of item (parent-change parent-edit/leave-epic))
+                   (some (refusal/item (item-refusal/item-closed (clone (:id item)))))))))))
+
+(deftest a-parent-edit-moves-the-item-under-the-epic
+  (let (item (work-item "rm-0012" kind/build status/open)
+        changed (apply-edit (ref item)
+                            (ref (parent-change (parent-edit/move-under (id-of "rm-0001"))))
+                            description-edit/keep
+                            criteria-edit/keep))
+    (assert (= (:parent changed)
+               (some (id-of "rm-0001"))))))
+
+(deftest a-parent-edit-takes-the-item-out-of-its-epic
+  (let (item (child-of (work-item "rm-0013" kind/build status/open)
+                       "rm-0001")
+        changed (apply-edit (ref item)
+                            (ref (parent-change parent-edit/leave-epic))
+                            description-edit/keep
+                            criteria-edit/keep))
+    (assert (= (:parent changed) none))))

@@ -2,20 +2,43 @@
 (use ledger/model kind)
 
 (use ledger/api ->item-edit criteria-input description-input
-                failure-code)
+                failure-code parent-edit)
 
 (use ledger/state close-item edit-item show-item)
 
-(use support/ledger added-id all-events item-draft
-                    refusal-code-of reported-research
-                    scratch-ledger)
+(use support/ledger added-id added-id-in all-events
+                    item-draft ledger-with-two-roadmaps
+                    other-roadmap-name refusal-code-of
+                    reported-research scratch-ledger)
+
+(use support/payloads columns side side-text)
+(use json/value null?)
+
+(defn assert-move-refused (settings id parent code)
+  (let (before (len (events (ref settings)))
+        outcome (edit-item (ref settings)
+                           (clone id)
+                           (parent-change parent)))
+    (assert (= (refusal-code-of outcome)
+               (some (str code))))
+    (assert (= (:parent (shown (ref settings) id))
+               none))
+    (assert (= (len (events (ref settings))) before))))
+
+(defn parent-change (parent)
+  (assoc (edit none none description-input/unspecified)
+         :parent parent))
+
+(defn added-epic (settings)
+  (added-id (ref settings) (item-draft kind/epic)))
 
 (defn edit (title priority description)
   (->item-edit :title title
                :priority priority
                :description description
                :criteria criteria-input/unspecified
-               :exclusive none))
+               :exclusive none
+               :parent parent-edit/keep))
 
 (defn shown (settings id)
   (clone (:item (unwrap-ok (show-item (ref settings) id)))))
@@ -28,7 +51,8 @@
                :priority none
                :description description-input/unspecified
                :criteria criteria
-               :exclusive none))
+               :exclusive none
+               :parent parent-edit/keep))
 
 (deftest an-edit-changes-title-priority-and-description
   (let (settings (scratch-ledger "edit-fields")
@@ -187,3 +211,74 @@
                                 (edit-criteria (criteria-input/values (vec (str "new criterion")))))))
     (assert (= (:criteria (shown (ref settings) id))
                (vec (str "new criterion"))))))
+
+(deftest a-parent-edit-moves-an-item-under-an-epic-in-one-event
+  (let (settings (scratch-ledger "edit-parent-move")
+        epic (added-epic (ref settings))
+        id (added-id (ref settings) (item-draft kind/build))
+        before (len (events (ref settings)))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (parent-change (parent-edit/move-under (clone epic)))))
+        latest (unwrap (last (events (ref settings)))))
+    (assert (= (:parent (shown (ref settings) id))
+               (some (clone epic))))
+    (assert (= (len (events (ref settings)))
+               (+ before 1)))
+    (assert (= (:type latest) event-type/edited))
+    (assert (= (columns (:payload latest))
+               (vec (str "parent_id"))))
+    (assert (null? (ref (side (:payload latest) "parent_id" "old"))))
+    (assert (= (side-text (:payload latest) "parent_id" "new")
+               (some (clone (:value epic)))))))
+
+(deftest a-leave-epic-edit-clears-the-parent-in-one-event
+  (let (settings (scratch-ledger "edit-parent-leave")
+        epic (added-epic (ref settings))
+        id (added-id (ref settings)
+                     (assoc (item-draft kind/build)
+                            :parent (some (clone epic))))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (parent-change parent-edit/leave-epic)))
+        latest (unwrap (last (events (ref settings)))))
+    (assert (= (:parent (shown (ref settings) id))
+               none))
+    (assert (= (side-text (:payload latest) "parent_id" "old")
+               (some (clone (:value epic)))))
+    (assert (null? (ref (side (:payload latest) "parent_id" "new"))))))
+
+(deftest a-parent-that-is-not-an-epic-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "edit-parent-not-epic")
+        other (added-id (ref settings) (item-draft kind/build))
+        id (added-id (ref settings) (item-draft kind/build)))
+    (assert-move-refused settings id
+                         (parent-edit/move-under other)
+                         "parent-not-epic")))
+
+(deftest an-epic-of-another-roadmap-is-refused-and-writes-nothing
+  (let (settings (ledger-with-two-roadmaps "edit-parent-other-roadmap")
+        epic (added-id-in (ref settings)
+                          other-roadmap-name
+                          (item-draft kind/epic))
+        id (added-id (ref settings) (item-draft kind/build)))
+    (assert-move-refused settings id
+                         (parent-edit/move-under epic)
+                         "parent-in-other-roadmap")))
+
+(deftest moving-an-epic-under-itself-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "edit-parent-cycle")
+        epic (added-epic (ref settings)))
+    (assert-move-refused settings
+                         (clone epic)
+                         (parent-edit/move-under epic)
+                         "epic-has-parent")))
+
+(deftest moving-a-closed-item-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "edit-parent-closed")
+        epic (added-epic (ref settings))
+        id (reported-research (ref settings))
+        _ (unwrap-ok (close-item (ref settings) (clone id))))
+    (assert-move-refused settings id
+                         (parent-edit/move-under epic)
+                         "item-closed")))
