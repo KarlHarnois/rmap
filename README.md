@@ -6,7 +6,7 @@ rmap is a CLI that tracks roadmap items in a SQLite ledger and shows which are r
 
 Enable [flakes](https://nixos.wiki/wiki/Flakes) in [Nix](https://nixos.org/download/), then run:
 
-```sh
+```
 nix profile add github:KarlHarnois/rmap
 ```
 
@@ -16,7 +16,7 @@ Without Nix, install [Rust](https://rustup.rs) and [knave](https://crates.io/cra
 
 Run these checks before you push:
 
-```sh
+```
 knave check
 knave fmt --check
 knave lint
