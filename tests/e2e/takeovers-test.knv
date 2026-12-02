@@ -1,0 +1,143 @@
+(use json/value copy-of field json->bool json->int
+                json->items json->text)
+
+(use support/rmap database-with-roadmap error-code run-rmap
+                  text-at)
+
+(use support/pr-commands build-id report-build-as
+                         review-build review-start)
+
+(use support/shas first-sha second-sha)
+
+(defn fixing-build-taken-over (database)
+  (let (id (build-id database))
+    (assert (= (:exit-code (report-build-as
+                             database
+                             (ref id)
+                             "s1" "done"
+                             (vec "--pr" "7" "--head" first-sha)))
+               0))
+    (assert (= (:exit-code
+                 (review-build database (ref id) "r1" "changes" first-sha))
+               0))
+    (assert (= (:exit-code (run-rmap
+                             (clone database)
+                             (vec "item" "advance" (as-str id) "fixing")))
+               0))
+    (end-session database "s1")
+    (assert (= (:exit-code (claim database (ref id) "s2"))
+               0))
+    id))
+
+(defn end-session (database session)
+  (assert (= (:exit-code
+               (run-rmap (clone database)
+                         (vec "session" "end" session "--reason" "abandoned")))
+             0)))
+
+(defn claim (database id session)
+  (run-rmap (clone database)
+            (vec "item" "claim" (as-str id) "--session" session)))
+
+(defn item-session-text (database id key)
+  (let (reply (run-rmap (clone database)
+                        (vec "item" "show" (as-str id))))
+    (-> (ref (:json reply))
+        (field "item")
+        unwrap
+        (field "session")
+        unwrap
+        (field key)
+        unwrap json->text)))
+
+(defn item-status (database id)
+  (text-at (ref (run-rmap (clone database)
+                          (vec "item" "show" (as-str id))))
+           "item" "status"))
+
+(defn pull-request-at (database id key)
+  (let (reply (run-rmap (clone database)
+                        (vec "pr" "show" (as-str id))))
+    (copy-of (unwrap (field (ref (unwrap (field (ref (:json reply))
+                                                "pull_request")))
+                            key)))))
+
+(defn last-claim-payload (database id)
+  (let (reply (run-rmap (clone database)
+                        (vec "log" "--item" (as-str id)))
+        events (unwrap (json->items (unwrap (field (ref (:json reply))
+                                                   "events")))))
+    (copy-of (unwrap (field (unwrap (last (ref events)))
+                            "payload")))))
+
+(deftest a-takeover-of-a-dispatched-item-keeps-it-dispatched-under-a-new-session
+  (let (database (database-with-roadmap "e2e-takeover-dispatched")
+        id (build-id (ref database)))
+    (end-session (ref database) "s1")
+    (assert (= (:exit-code (claim (ref database) (ref id) "s2"))
+               0))
+    (assert (= (item-status (ref database) (ref id))
+               (str "dispatched")))
+    (assert (= (item-session-text (ref database) (ref id) "name")
+               (some (str "s2"))))
+    (assert (= (item-session-text (ref database) (ref id) "kind")
+               (some (str "work"))))))
+
+(deftest a-takeover-event-names-the-session-it-replaces
+  (let (database (database-with-roadmap "e2e-takeover-event")
+        id (build-id (ref database)))
+    (end-session (ref database) "s1")
+    (assert (= (:exit-code (claim (ref database) (ref id) "s2"))
+               0))
+    (let (payload (last-claim-payload (ref database) (ref id)))
+      (assert (= (json->bool (unwrap (field (ref payload) "takeover")))
+                 (some true)))
+      (assert (= (json->text (unwrap (field (ref payload) "ended_session")))
+                 (some (str "s1")))))))
+
+(deftest a-claim-on-an-item-with-a-live-worker-is-refused-and-names-it
+  (let (database (database-with-roadmap "e2e-takeover-live")
+        id (build-id (ref database))
+        reply (claim (ref database) (ref id) "s2"))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "worker-session-live")))
+    (assert (= (text-at (ref reply) "error" "session")
+               (str "s1")))
+    (assert (= (item-session-text (ref database) (ref id) "name")
+               (some (str "s1"))))))
+
+(deftest a-takeover-of-a-fixing-item-starts-a-fix-session-and-keeps-the-pull-request
+  (let (database (database-with-roadmap "e2e-takeover-fixing")
+        id (fixing-build-taken-over (ref database)))
+    (assert (= (item-status (ref database) (ref id))
+               (str "fixing")))
+    (assert (= (item-session-text (ref database) (ref id) "kind")
+               (some (str "fix"))))
+    (assert (= (json->int (ref
+                            (pull-request-at (ref database) (ref id) "number")))
+               (some 7)))
+    (assert (= (json->text (ref
+                             (pull-request-at (ref database) (ref id) "head")))
+               (some (str first-sha))))
+    (assert (= (len (unwrap (json->items (ref (pull-request-at (ref database)
+                                                               (ref id)
+                                                               "reviews")))))
+               1))))
+
+(deftest the-new-session-reports-fixed-and-neither-worker-may-review
+  (let (database (database-with-roadmap "e2e-takeover-fixed")
+        id (fixing-build-taken-over (ref database)))
+    (assert (= (:exit-code (report-build-as (ref database)
+                                            (ref id)
+                                            "s2" "fixed"
+                                            (vec "--head" second-sha)))
+               0))
+    (assert (= (item-status (ref database) (ref id))
+               (str "in_review")))
+    (for-each (vec "s1" "s2")
+      (fn (worker)
+        (assert (= (error-code (ref (review-start (ref database)
+                                                  (ref id)
+                                                  (deref worker))))
+                   (str "reviewer-is-worker")))))))

@@ -1,0 +1,91 @@
+(module
+  "Decides what a claim does: an open item gets its first worker, and a dispatched or fixing item whose worker ended is taken over in place.")
+
+(use ledger/model claim item session session-kind snapshot
+                  status)
+
+(use ledger/refusal item-refusal refusal session-refusal)
+(use ledger/core/ready blockage-of unblocked?)
+(use ledger/core/index index-of)
+
+(export check-claim claim-type claim-type-of claimed-status
+        worker-kind)
+
+(defenum claim-type
+  first-worker
+  takeover)
+
+(defn claimed-status (item)
+  (match (claim-type-of item)
+    (first-worker status/dispatched)
+    (takeover (:status item))))
+
+(defn worker-kind (item)
+  (if (= (:status item) status/fixing)
+    session-kind/fix session-kind/work))
+
+(type check-claim
+  (fn ((ref snapshot)
+       (ref item)
+       (ref session))
+    (result unit refusal)))
+
+(defn check-claim (snapshot item session)
+  (match (claim-type-of item)
+    (first-worker (check-first-claim snapshot item session))
+    (takeover (check-takeover snapshot item session))))
+
+(defn claim-type-of (item)
+  (if (= (:status item) status/open)
+    claim-type/first-worker claim-type/takeover))
+
+(defn check-first-claim (snapshot item session)
+  (let-try (_ (check-has-criteria item)
+            _ (check-ready snapshot item))
+    (check-session-free snapshot session)))
+
+(defn check-takeover (snapshot item session)
+  (let-try (_ (check-worker-ended (ref (:claim item))))
+    (check-session-free snapshot session)))
+
+(type check-has-criteria
+  (fn ((ref item)) (result unit refusal)))
+
+(defn check-has-criteria (item)
+  (if (empty? (:criteria item))
+    (err (refusal/item item-refusal/criteria-required))
+    (ok (do))))
+
+(defn check-ready (snapshot item)
+  (let (blockage (blockage-of snapshot (ref (index-of snapshot)) item))
+    (if (unblocked? (ref blockage))
+      (ok (do))
+      (err (refusal/item (item-refusal/not-ready blockage))))))
+
+(type check-worker-ended
+  (fn ((ref claim)) (result unit refusal)))
+
+(defn check-worker-ended (claim)
+  (match claim
+    ((claimed-by live)
+     (err (refusal/session (session-refusal/worker-session-live (clone (:session
+                                                                         live))))))
+    (unclaimed (ok (do)))))
+
+(type check-session-free
+  (fn ((ref snapshot) (ref session))
+    (result unit refusal)))
+
+(defn check-session-free (snapshot session)
+  (if (any? (:items snapshot)
+        (fn (item) (live-session-named? item session)))
+    (err (refusal/session (session-refusal/session-busy (clone session))))
+    (ok (do))))
+
+(type live-session-named?
+  (fn ((ref item) (ref session)) bool))
+
+(defn live-session-named? (item session)
+  (match (:claim item)
+    ((claim/claimed-by live) (= (ref (:session live)) session))
+    (claim/unclaimed false)))

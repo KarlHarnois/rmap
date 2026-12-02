@@ -4,7 +4,7 @@
 (use ledger/model item item-id)
 
 (use ledger/model/sessions ->session-start claim-request
-                           session-start)
+                           session-start takeover)
 
 (use ledger/move-events applied-move
                         item-moved-with-context)
@@ -16,6 +16,8 @@
 (use ledger/operations/follow-up-close prepare-close)
 (use ledger/operations/follow-up-writes write-close-application)
 (use ledger/follow-up-events close-context)
+(use ledger/takeover-events with-takeover-context)
+(use ledger/operations/takeovers takeover-of)
 (use ledger/operations/pull-requests pull-request-for)
 (use ledger/operations/move-writes applied write-move)
 
@@ -91,10 +93,13 @@
                                   (ref verdicts))
             application (close-application-for transaction
                                                (ref item)
-                                               (clone move)))
+                                               (clone move))
+            takeover (takeover-of (ref (:connection transaction))
+                                  (ref item)
+                                  (ref move)))
     (store-move transaction
                 (applied (ref item) move (now transaction))
-                application)))
+                application takeover)))
 
 (defn close-application-for (transaction item move)
   (if (= move move/close)
@@ -102,10 +107,13 @@
     (ok none)))
 
 (type store-move
-  (fn ((ref transaction) applied-move (option close-application))
+  (fn ((ref transaction)
+       applied-move
+       (option close-application)
+       (option takeover))
     (result item failure)))
 
-(defn store-move (transaction applied application)
+(defn store-move (transaction applied application takeover)
   (let (connection (ref (:connection transaction)))
     (let-try (review-end (end-review-for-move connection
                                               (ref (:id (:after applied)))
@@ -116,7 +124,9 @@
               _ (record transaction
                         (item-moved-with-context (ref applied)
                                                  (ref review-end)
-                                                 (ref (close-context (ref application))))))
+                                                 (ref (with-takeover-context
+                                                        (close-context (ref application))
+                                                        (ref takeover))))))
       (ok (clone (:after applied))))))
 
 (defn end-review-for-move (connection item move now)

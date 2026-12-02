@@ -1,11 +1,13 @@
 (use ledger/api ->advancement ->claim-request ->session
-                claim failure kind-change settings)
+                claim end-reason failure kind-change
+                settings)
 
+(use json/value copy-of field json->bool json->text)
 (use ledger/refusal item-refusal refusal)
 (use ledger/delivery-api record-head record-review)
 
 (use ledger/state advance-item claim-item close-item
-                  drop-item)
+                  drop-item end-session)
 
 (use ledger/model ->timestamp ->work-session kind runtime
                   session-kind status)
@@ -24,12 +26,9 @@
 (use support/ledger added-id all-events blocked-research
                     claim-by claimed item-draft
                     refusal-code-of reported-research
-                    research scratch-ledger)
+                    research scratch-ledger worker-name)
 
 (def clock-time "2026-03-03T00:00:00Z")
-
-(defn build (settings)
-  (added-id settings (item-draft kind/build)))
 
 (defn claim-of (outcome)
   (clone (:claim (unwrap-ok outcome))))
@@ -65,6 +64,32 @@
                                (ref (vec)))))
     (unwrap-ok (rows->values (ref rows)
                  (fn (row) (optional-text-cell row 0))))))
+
+(defn abandoned (settings id)
+  (assert (ok? (end-session settings
+                            (->session :name (worker-name (ref id)))
+                            end-reason/abandoned)))
+  id)
+
+(defn fixing-build (settings)
+  (let (id (in-review-build settings
+                            (ref (claimed settings (build settings)))
+                            12))
+    (assert (ok? (advance settings (clone id) status/fixing)))
+    id))
+
+(defn build (settings)
+  (added-id settings (item-draft kind/build)))
+
+(defn fix-session (live)
+  (match live
+    ((claimed-by session)
+     (claim/claimed-by (assoc session :kind session-kind/fix)))
+    (unclaimed claim/unclaimed)))
+
+(defn last-payload (settings)
+  (let (events (unwrap-ok (all-events settings)))
+    (copy-of (ref (:payload (unwrap (last events)))))))
 
 (defn advance (settings id target)
   (advance-item settings
@@ -115,13 +140,55 @@
                                     :kind-change kind-change/keep-kind)))
                (some (str "invalid-transition"))))))
 
-(deftest claiming-a-claimed-item-is-refused
+(deftest claiming-an-item-with-a-live-worker-is-refused
   (let (settings (scratch-ledger "claim-twice")
         item (claimed (ref settings)
-                      (research (ref settings))))
+                      (research (ref settings)))
+        logged (len (unwrap-ok (all-events (ref settings)))))
     (assert (= (refusal-code-of
                  (claim-item (ref settings) item (claim-by "other")))
-               (some (str "invalid-transition"))))))
+               (some (str "worker-session-live"))))
+    (assert (= (len (unwrap-ok (all-events (ref settings))))
+               logged))))
+
+(deftest a-takeover-of-a-dispatched-item-starts-a-work-session-in-place
+  (let (settings (scratch-ledger "takeover-dispatched")
+        id (abandoned (ref settings)
+                      (claimed (ref settings)
+                               (build (ref settings)))))
+    (let (item (unwrap-ok (claim-item (ref settings) id (claim-by "s2"))))
+      (assert (= (:status item) status/dispatched))
+      (assert (= (:claim item) (live-session "s2" "s2" "main"))))))
+
+(deftest a-takeover-of-a-fixing-item-starts-a-fix-session-in-place
+  (let (settings (scratch-ledger "takeover-fixing")
+        id (abandoned (ref settings)
+                      (fixing-build (ref settings))))
+    (let (item (unwrap-ok (claim-item (ref settings) id (claim-by "s2"))))
+      (assert (= (:status item) status/fixing))
+      (assert (= (:claim item)
+                 (fix-session (live-session "s2" "s2" "main")))))))
+
+(deftest a-takeover-event-names-the-ended-session
+  (let (settings (scratch-ledger "takeover-event")
+        id (abandoned (ref settings)
+                      (claimed (ref settings)
+                               (build (ref settings)))))
+    (assert (ok? (claim-item (ref settings)
+                             (clone id)
+                             (claim-by "s2"))))
+    (let (payload (last-payload (ref settings)))
+      (assert (= (json->bool (unwrap (field (ref payload) "takeover")))
+                 (some true)))
+      (assert (= (json->text (unwrap (field (ref payload) "ended_session")))
+                 (some (worker-name (ref id))))))))
+
+(deftest a-first-claim-event-has-no-takeover
+  (let (settings (scratch-ledger "first-claim-event"))
+    (claimed (ref settings)
+             (build (ref settings)))
+    (assert (none? (field (ref (last-payload (ref settings)))
+                          "takeover")))))
 
 (deftest claiming-a-blocked-item-is-refused
   (let (settings (scratch-ledger "claim-blocked")

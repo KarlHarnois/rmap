@@ -1,14 +1,13 @@
 (module
   "Decides whether a move is a legal transition for an item in the ledger.")
 
-(use ledger/model claim item kind session snapshot status)
-(use ledger/refusal item-refusal refusal session-refusal)
+(use ledger/model item kind status)
+(use ledger/refusal item-refusal refusal)
 
 (use ledger/core/move move move-type move-type-of
                       target-status)
 
-(use ledger/core/ready blockage-of unblocked?)
-(use ledger/core/index index-of)
+(use ledger/core/claims check-claim)
 (use ledger/core/phases unfinished-statuses)
 
 (export approved-move reporting-kinds)
@@ -53,7 +52,9 @@
 (defn allowances ()
   (vec (->allowance :move-type move-type/claim
                     :kinds (work-kinds)
-                    :steps (vec (pair status/open status/dispatched)))
+                    :steps (vec (pair status/open status/dispatched)
+                                (pair status/dispatched status/dispatched)
+                                (pair status/fixing status/fixing)))
        (->allowance :move-type move-type/advance
                     :kinds (work-kinds)
                     :steps (vec (pair status/dispatched status/open)))
@@ -111,39 +112,5 @@
 (defn check-ledger (snapshot item move)
   (match move
     ((move/claim start)
-     (let-try (_ (check-has-criteria item)
-               _ (check-ready snapshot item))
-       (check-session-free snapshot (ref (:session start)))))
+     (check-claim snapshot item (ref (:session start))))
     (_ (ok (do)))))
-
-(type check-has-criteria
-  (fn ((ref item)) (result unit refusal)))
-
-(defn check-has-criteria (item)
-  (if (empty? (:criteria item))
-    (err (refusal/item item-refusal/criteria-required))
-    (ok (do))))
-
-(defn check-ready (snapshot item)
-  (let (blockage (blockage-of snapshot (ref (index-of snapshot)) item))
-    (if (unblocked? (ref blockage))
-      (ok (do))
-      (err (refusal/item (item-refusal/not-ready blockage))))))
-
-(type check-session-free
-  (fn ((ref snapshot) (ref session))
-    (result unit refusal)))
-
-(defn check-session-free (snapshot session)
-  (if (any? (:items snapshot)
-        (fn (item) (live-session-named? item session)))
-    (err (refusal/session (session-refusal/session-busy (clone session))))
-    (ok (do))))
-
-(type live-session-named?
-  (fn ((ref item) (ref session)) bool))
-
-(defn live-session-named? (item session)
-  (match (:claim item)
-    ((claim/claimed-by live) (= (ref (:session live)) session))
-    (claim/unclaimed false)))
