@@ -1,0 +1,52 @@
+(module
+  "Measures the seconds a merged build spent in a build stage: the time in the stage's status, where review splits into the time a review session was live and the rest.")
+
+(use ledger/model elapsed status)
+(use ledger/model/stats build-stage)
+(use ledger/core/stats/build-spans build-span)
+(use ledger/core/stats/review-windows covered-seconds)
+
+(use ledger/core/stats/status-timeline timed-step
+                                       timed-steps)
+
+(export stage-seconds)
+
+(type stage-seconds
+  (fn ((ref build-span) build-stage status) int))
+
+(defn stage-seconds (span stage status)
+  (let (in-status (status-seconds span status))
+    (match stage
+      (reviewing (reviewing-seconds span status))
+      (between-reviews (- in-status (reviewing-seconds span status)))
+      (_ in-status))))
+
+(defn status-seconds (span status)
+  (-> (steps-in span status)
+      iter
+      (map (fn (timed)
+             (max 0
+                  (:seconds (elapsed (ref (:step-at (:step timed)))
+                                     (ref (:step-end timed)))))))
+      sum))
+
+(defn reviewing-seconds (span status)
+  (-> (steps-in span status)
+      iter
+      (map (fn (timed)
+             (covered-seconds (ref (:review-windows span))
+                              (ref (:step-at (:step timed)))
+                              (ref (:step-end timed)))))
+      sum))
+
+(type steps-in
+  (fn ((ref build-span) status)
+    (vec timed-step)))
+
+(defn steps-in (span status)
+  (let (timed (timed-steps (ref (:span-steps span))
+                           (ref (:merged-at span))))
+    (collect (map (filter (iter timed)
+                    (fn (step)
+                      (= (:step-status (:step step)) status)))
+                  clone))))
