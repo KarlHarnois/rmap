@@ -1,5 +1,5 @@
 (use support/items id-of work-item)
-(use support/zones zoned-at)
+(use support/zones posix-zone zone-named zoned-in)
 (use ledger/model ->timestamp kind status)
 (use ledger/model/events ->status-change)
 (use ledger/model/periods day->text)
@@ -7,10 +7,16 @@
 
 (def now "2026-12-02T12:30:00Z")
 
-(defn pace-at (items changes now-text zone)
+(defn pace-at (items changes now-text zone-name)
+  (pace-in items changes now-text (zone-named zone-name)))
+
+(defn pace-in (items changes now-text zone)
   (merge-pace-of (ref items)
                  (ref changes)
-                 (ref (zoned-at now-text zone))))
+                 (ref (zoned-in now-text zone))))
+
+(defn last-day (pace)
+  (clone (unwrap (last (ref (:daily-merges pace))))))
 
 (defn merged (id closed-at)
   (assoc (work-item id kind/build status/merged)
@@ -35,17 +41,50 @@
     (assert (= (:hourly-average-7d pace) (some 0.25)))))
 
 (deftest the-hourly-average-is-absent-when-no-hour-was-active
-  (let (pace (pace-at (vec (merged "m1" "2026-12-02T11:30:00Z"))
+  (let (pace (pace-at (vec (work-item "o1" kind/build status/open))
                       (vec)
                       now "UTC"))
     (assert (= (:hourly-average-7d pace) none))))
+
+(deftest a-merge-without-a-recorded-span-makes-its-hour-active
+  (let (pace (pace-at (vec (merged "m1" "2026-12-02T11:30:00Z"))
+                      (vec)
+                      now "UTC"))
+    (assert (= (:hourly-average-7d pace) (some 1.0)))))
 
 (deftest a-merge-late-in-the-local-evening-counts-on-the-local-day
   (let (pace (pace-at (vec (merged "m1" "2026-12-03T04:30:00Z"))
                       (vec)
                       "2026-12-03T04:45:00Z"
                       "America/New_York")
-        last-day (clone (unwrap (last (ref (:daily-merges pace))))))
-    (assert (= (day->text (ref (:day last-day)))
+        latest (last-day (ref pace)))
+    (assert (= (day->text (ref (:day latest)))
                (str "2026-12-02")))
-    (assert (= (:merges last-day) 1))))
+    (assert (= (:merges latest) 1))))
+
+(deftest a-merge-just-after-local-midnight-counts-on-the-next-local-day
+  (let (pace (pace-at (vec (merged "m1" "2026-12-02T15:30:00Z"))
+                      (vec)
+                      "2026-12-02T16:00:00Z" "Asia/Tokyo")
+        latest (last-day (ref pace)))
+    (assert (= (day->text (ref (:day latest)))
+               (str "2026-12-03")))
+    (assert (= (:merges latest) 1))))
+
+(deftest a-merge-after-a-change-that-skips-midnight-counts-on-the-new-day
+  (let (pace (pace-in (vec (merged "m1" "2026-12-02T21:50:00Z"))
+                      (vec)
+                      "2026-12-02T22:30:00Z"
+                      (posix-zone "AAA-2BBB-3,J336/23:45,J1/2"))
+        latest (last-day (ref pace)))
+    (assert (= (day->text (ref (:day latest)))
+               (str "2026-12-03")))
+    (assert (= (:merges latest) 1))))
+
+(deftest an-hour-that-holds-a-merge-counts-as-active
+  (let (pace (pace-at
+               (vec (merged "b1" "2026-12-02T04:30:00.400Z"))
+               (vec (moved "b1" status/dispatched "2026-12-02T04:00:00Z")
+                    (moved "b1" status/merged "2026-12-02T04:30:00.400Z"))
+               "2026-12-02T05:00:00Z" "Asia/Kolkata"))
+    (assert (= (:hourly-average-7d pace) (some 0.5)))))
