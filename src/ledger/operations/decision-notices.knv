@@ -1,15 +1,19 @@
 (module
   "Records that the roadmap's manager was sent a notice of some kind about a proposed decision, or a replan notice about a rejected decision awaiting a replan, in one transaction with its event, and shows the decision.")
 
-(use ledger/model decision-id session)
+(use ledger/model decision-id session snapshot)
 (use ledger/model/decisions decision)
 (use ledger/model/notice-kinds notice-kind)
 (use ledger/model/decision-notices decision-notice)
-(use ledger/core/notice-kinds notice-kind-of valid-kind)
+(use ledger/core/notice-kinds notice-kind-of)
+(use ledger/refusal refusal)
 
 (use ledger/core/decision-notices ->decision-notice-request
+                                  ->notice-sender
                                   check-decision-notice
-                                  next-decision-notice)
+                                  check-unread-kind
+                                  next-decision-notice
+                                  notice-sender)
 
 (use ledger/decision-notice-events decision-kind-notified)
 
@@ -36,31 +40,54 @@
   (in-transaction settings
     (fn (transaction)
       (let (parsed (notice-kind-of (as-str kind)))
-        (let-try (owner (notifiable-decision transaction id
-                                             notified
-                                             (valid-kind (ref parsed)))
-                  kind parsed
-                  _ (store-notice transaction (ref owner) (ref kind)))
+        (let-try (sender (sender-of transaction id notified)
+                  snapshot (load-snapshot (ref (:connection transaction)))
+                  kind (checked-kind (ref snapshot) (ref sender) parsed)
+                  _ (store-notice transaction
+                                  (ref (:decision sender))
+                                  (ref kind)))
           (existing-decision (ref (:connection transaction)) id))))))
 
-(type notifiable-decision
-  (fn ((ref transaction)
-       (ref decision-id)
-       session
-       (option notice-kind))
-    (result decision failure)))
+(type sender-of
+  (fn ((ref transaction) (ref decision-id) session)
+    (result notice-sender failure)))
 
-(defn notifiable-decision (transaction id notified kind)
+(defn sender-of (transaction id notified)
   (let-try (found (existing-decision (ref (:connection transaction)) id)
             roadmap (roadmap-required (ref (:connection transaction))
-                                      (as-str (:roadmap-name found)))
-            snapshot (load-snapshot (ref (:connection transaction))))
-    (let (request (->decision-notice-request :decision (clone found)
-                                             :kind kind
-                                             :manager (clone (:manager roadmap))
-                                             :notified notified))
-      (let-try (_ (check-decision-notice (ref snapshot) (ref request)))
-        (ok found)))))
+                                      (as-str (:roadmap-name found))))
+    (ok (->notice-sender :decision found
+                         :manager (clone (:manager roadmap))
+                         :notified notified))))
+
+(type checked-kind
+  (fn ((ref snapshot)
+       (ref notice-sender)
+       (result notice-kind refusal))
+    (result notice-kind refusal)))
+
+(defn checked-kind (snapshot sender parsed)
+  (match parsed
+    ((ok kind) (allowed-kind snapshot sender kind))
+    ((err refused) (refused-kind snapshot sender refused))))
+
+(type allowed-kind
+  (fn ((ref snapshot) (ref notice-sender) notice-kind)
+    (result notice-kind refusal)))
+
+(defn allowed-kind (snapshot sender kind)
+  (let (request (->decision-notice-request :sender (clone sender)
+                                           :kind kind))
+    (let-try (_ (check-decision-notice snapshot (ref request)))
+      (ok (clone (:kind request))))))
+
+(type refused-kind
+  (fn ((ref snapshot) (ref notice-sender) refusal)
+    (result notice-kind refusal)))
+
+(defn refused-kind (snapshot sender refused)
+  (let-try (_ (check-unread-kind snapshot sender))
+    (err refused)))
 
 (type store-notice
   (fn ((ref transaction)

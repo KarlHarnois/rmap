@@ -1,5 +1,5 @@
 (module
-  "Decides whether the roadmap's manager may be sent a notice of some kind about a decision, which takes any kind while proposed, only a replan notice while rejected and awaiting a replan, and none once closed, and counts the notices of each kind.")
+  "Decides whether the roadmap's manager may be sent a notice of some kind about a decision, which takes any kind while proposed, only a replan notice while rejected and awaiting a replan, and none once closed, and counts the notices of each kind. A kind that could not be read is checked as a kind other than replan.")
 
 (use ledger/model decision-id decision-status session
                   snapshot timestamp)
@@ -13,8 +13,10 @@
 (use ledger/core/decision-replans replan-due?)
 (use ledger/refusal delivery-refusal refusal)
 
-(export ->decision-notice-request check-decision-notice
-        decision-notice-request next-decision-notice)
+(export ->decision-notice-request ->notice-sender
+        check-decision-notice check-unread-kind
+        decision-notice-request next-decision-notice
+        notice-sender)
 
 (defenum notice-target
   proposed
@@ -22,8 +24,11 @@
   closed)
 
 (defstruct decision-notice-request
+  :sender notice-sender
+  :kind notice-kind)
+
+(defstruct notice-sender
   :decision decision
-  :kind (option notice-kind)
   :manager session
   :notified session)
 
@@ -32,10 +37,20 @@
     (result unit refusal)))
 
 (defn check-decision-notice (snapshot request)
-  (match (notice-target-of snapshot (ref (:decision request)))
-    (proposed (sent-to-manager request))
-    (awaiting-replan (replan-sent-to-manager request))
-    (closed (settled request))))
+  (let (sender (ref (:sender request)))
+    (match (notice-target-of snapshot (ref (:decision sender)))
+      (proposed (sent-to-manager sender))
+      (awaiting-replan (replan-sent-to-manager request))
+      (closed (settled sender)))))
+
+(type check-unread-kind
+  (fn ((ref snapshot) (ref notice-sender))
+    (result unit refusal)))
+
+(defn check-unread-kind (snapshot sender)
+  (match (notice-target-of snapshot (ref (:decision sender)))
+    (proposed (sent-to-manager sender))
+    (_ (settled sender))))
 
 (type next-decision-notice
   (fn ((ref (option decision-notice))
@@ -67,29 +82,27 @@
     (result unit refusal)))
 
 (defn replan-sent-to-manager (request)
-  (if (unwrap-or (map-some (clone (:kind request))
-                   (fn (kind) (replan? (ref kind))))
-                 false)
-    (sent-to-manager request)
-    (settled request)))
+  (if (replan? (ref (:kind request)))
+    (sent-to-manager (ref (:sender request)))
+    (settled (ref (:sender request)))))
 
 (type sent-to-manager
-  (fn ((ref decision-notice-request))
+  (fn ((ref notice-sender))
     (result unit refusal)))
 
-(defn sent-to-manager (request)
-  (if (= (:manager request) (:notified request))
+(defn sent-to-manager (sender)
+  (if (= (:manager sender) (:notified sender))
     (ok (do))
     (err (refusal/delivery (delivery-refusal/notice-not-manager (clone (:notified
-                                                                         request)))))))
+                                                                         sender)))))))
 
 (type settled
-  (fn ((ref decision-notice-request))
+  (fn ((ref notice-sender))
     (result unit refusal)))
 
-(defn settled (request)
+(defn settled (sender)
   (err (refusal/delivery (delivery-refusal/notice-decision-settled
-                           (clone (:id (:decision request)))))))
+                           (clone (:id (:decision sender)))))))
 
 (type sent-count
   (fn ((ref (option decision-notice)))

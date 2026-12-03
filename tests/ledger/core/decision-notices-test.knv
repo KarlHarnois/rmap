@@ -7,9 +7,12 @@
 (use ledger/model/decision-notices ->decision-notice)
 
 (use ledger/core/decision-notices ->decision-notice-request
+                                  ->notice-sender
                                   check-decision-notice
+                                  check-unread-kind
                                   decision-notice-request
-                                  next-decision-notice)
+                                  next-decision-notice
+                                  notice-sender)
 
 (use ledger/refusal delivery-refusal refusal)
 (use support/decisions sample-decision)
@@ -25,10 +28,15 @@
   (fn (decision (ref str) session) decision-notice-request))
 
 (defn request-for (decision kind notified)
-  (->decision-notice-request :decision decision
-                             :kind (some (->notice-kind :value (str kind)))
-                             :manager (manager)
-                             :notified notified))
+  (->decision-notice-request :sender (sender-for decision notified)
+                             :kind (->notice-kind :value (str kind))))
+
+(type sender-for (fn (decision session) notice-sender))
+
+(defn sender-for (decision notified)
+  (->notice-sender :decision decision
+                   :manager (manager)
+                   :notified notified))
 
 (defn manager ()
   (->session :name (str "manager")))
@@ -108,6 +116,26 @@
                                                                     :name (str "worker"))))))
              (refusal/delivery (delivery-refusal/notice-not-manager
                                  (->session :name (str "worker")))))))
+
+(deftest an-unread-kind-about-a-proposed-decision-goes-to-the-kind-refusal
+  (assert (ok? (check-unread-kind (ref (no-items))
+                                  (ref (sender-for (sample-decision
+                                                     decision-status/proposed)
+                                                   (manager)))))))
+
+(deftest an-unread-kind-to-another-session-is-refused
+  (assert (= (unwrap-err (check-unread-kind (ref (no-items))
+                                            (ref (sender-for (sample-decision decision-status/proposed)
+                                                             (->session :name (str
+                                                                                "worker"))))))
+             (refusal/delivery (delivery-refusal/notice-not-manager
+                                 (->session :name (str "worker")))))))
+
+(deftest an-unread-kind-about-a-rejected-decision-awaiting-a-replan-is-refused
+  (assert (= (unwrap-err (check-unread-kind (ref (held-build))
+                                            (ref (sender-for (rejected-holding-build)
+                                                             (manager)))))
+             (settled))))
 
 (deftest a-first-notice-counts-one
   (assert (= (next-decision-notice (ref none)
