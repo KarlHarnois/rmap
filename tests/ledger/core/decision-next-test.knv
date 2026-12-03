@@ -66,13 +66,10 @@
     (assert (= (entry-ids (ref (decision-entries (ref road) (ref decisions))))
                (vec (str "rm-d1") (str "rm-d2"))))))
 
-(deftest settled-decisions-become-no-entry
+(deftest settled-decisions-other-than-rejected-become-no-entry
   (let (road (roadmap-of "rm-road" "manager")
         decisions (vec (decision-with "rm-d1"
                                       decision-status/accepted
-                                      "2026-01-01T00:00:00Z")
-                       (decision-with "rm-d2"
-                                      decision-status/rejected
                                       "2026-01-01T00:00:00Z")
                        (decision-with "rm-d3"
                                       decision-status/deprecated
@@ -148,10 +145,35 @@
                (some (->session :name (str "manager")))))
     (assert (= (:notice planned) (some notice/unsent)))))
 
+(deftest a-rejected-decision-awaits-the-managers-replan
+  (let (road (roadmap-of "rm-road" "manager")
+        decisions (vec (decision-with "rm-d1"
+                                      decision-status/rejected
+                                      "2026-01-01T00:00:00Z"))
+        planned (sole-action (ref (entry-by (decision-entries (ref road)
+                                                              (ref decisions))
+                                            "rm-d1"))))
+    (assert (= (:action planned) action/replan))
+    (assert (= (:actor planned) actor/manager))))
+
+(deftest an-unread-rejected-decision-is-delivered-then-replanned
+  (let (road (roadmap-of "rm-road" "manager")
+        unread (assoc (decision-with "rm-d1"
+                                     decision-status/rejected
+                                     "2026-01-01T00:00:00Z")
+                      :delivery (due-to (ref (->session :name (str
+                                                                "manager")))))
+        entry (entry-by (decision-entries (ref road)
+                                          (ref (vec unread)))
+                        "rm-d1"))
+    (assert (= (collect (map (iter (:actions entry))
+                          (fn (planned) (:action planned))))
+               (vec action/deliver-decision action/replan)))))
+
 (deftest a-settled-decision-the-manager-has-read-is-not-listed
   (let (road (roadmap-of "rm-road" "manager")
         read (assoc (decision-with "rm-d1"
-                                   decision-status/rejected
+                                   decision-status/accepted
                                    "2026-01-01T00:00:00Z")
                     :delivery (delivery/read (->manager-read
                                                :session (->session :name (str "manager"))

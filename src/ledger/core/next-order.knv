@@ -1,0 +1,92 @@
+(module
+  "Gives each next entry its urgency in the order ready uses: an item its own place, a decision the place of the most urgent unfinished item it holds or raised, and a ruling the place of its item. An entry that holds no unfinished item comes last.")
+
+(use ledger/model decision-id item item-id snapshot)
+(use ledger/model/decisions decision)
+(use ledger/core/phases finished?)
+(use ledger/core/order order-key)
+
+(export decision-urgency item-urgency ruling-urgency
+        urgency)
+
+(defenum urgency
+  (holds (pair int (pair int (pair string string))))
+  holds-nothing)
+
+(derive urgency clone partial-eq eq hash show ord)
+
+(defn item-urgency (item)
+  (urgency-of (ref (vec (clone item)))))
+
+(type decision-urgency
+  (fn ((ref snapshot)
+       (ref (vec decision))
+       (ref decision-id))
+    urgency))
+
+(defn decision-urgency (snapshot decisions id)
+  (urgency-of (ref (decision-holds snapshot
+                                   (ref (decision-named decisions id))))))
+
+(type ruling-urgency
+  (fn ((ref snapshot) (ref item-id))
+    urgency))
+
+(defn ruling-urgency (snapshot id)
+  (urgency-of (ref (items-named snapshot
+                                (ref (vec (clone id)))))))
+
+(type urgency-of
+  (fn ((ref (vec item))) urgency))
+
+(defn urgency-of (items)
+  (match (min (map (iter items) order-key))
+    ((some key) (urgency/holds key))
+    (none urgency/holds-nothing)))
+
+(type decision-named
+  (fn ((ref (vec decision)) (ref decision-id))
+    (option decision)))
+
+(defn decision-named (decisions id)
+  (map-some (find (iter decisions)
+              (fn (decision)
+                (= (ref (:id decision)) id)))
+            clone))
+
+(type decision-holds
+  (fn ((ref snapshot) (ref (option decision)))
+    (vec item)))
+
+(defn decision-holds (snapshot decision)
+  (match decision
+    ((some found) (items-named snapshot (ref (held-ids found))))
+    (none (vec))))
+
+(defn held-ids (decision)
+  (let (ids (clone (:blocks decision)))
+    (match (:item decision)
+      ((some raiser) (push! ids (clone raiser)))
+      (none (do)))
+    ids))
+
+(type items-named
+  (fn ((ref snapshot) (ref (vec item-id)))
+    (vec item)))
+
+(defn items-named (snapshot ids)
+  (collect (map (filter (iter (:items snapshot))
+                  (fn (item)
+                    (and (not (finished? (:status item)))
+                         (named? item ids))))
+                clone)))
+
+(type named?
+  (fn ((ref item) (ref (vec item-id)))
+    bool))
+
+(defn named? (item ids)
+  (or (contains? ids (clone (:id item)))
+      (match (:parent item)
+        ((some parent) (contains? ids (clone parent)))
+        (none false))))

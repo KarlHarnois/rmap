@@ -1,0 +1,79 @@
+(use ledger/model ->item-id decision-status kind origin
+                  status)
+
+(use ledger/core/next-order decision-urgency item-urgency
+                            ruling-urgency urgency)
+
+(use support/decisions sample-decision)
+(use support/items child-of epic-item snapshot-of work-item)
+
+(defn with-priority (id priority)
+  (assoc (work-item id kind/build status/dispatched)
+         :priority priority))
+
+(defn raised-by (id)
+  (assoc (sample-decision decision-status/proposed)
+         :item (some (->item-id :value (str id)))))
+
+(defn urgency-of-decision (snapshot decision)
+  (decision-urgency (ref snapshot)
+                    (ref (vec (clone decision)))
+                    (ref (:id decision))))
+
+(deftest a-more-urgent-item-comes-first
+  (assert (< (item-urgency (ref (with-priority "rm-0001" 0)))
+             (item-urgency (ref (with-priority "rm-0002" 1))))))
+
+(deftest a-user-bug-is-more-urgent-than-any-priority
+  (assert (< (item-urgency (ref (assoc (with-priority "rm-0001" 4)
+                                       :origin origin/user-bug)))
+             (item-urgency (ref (with-priority "rm-0002" 0))))))
+
+(deftest a-decision-takes-the-urgency-of-the-item-that-raised-it
+  (let (raiser (with-priority "rm-0001" 2)
+        snapshot (snapshot-of (vec (clone raiser)) (vec)))
+    (assert (= (urgency-of-decision snapshot (raised-by "rm-0001"))
+               (item-urgency (ref raiser))))))
+
+(deftest a-decision-takes-the-urgency-of-its-most-urgent-held-item
+  (let (raiser (with-priority "rm-0001" 3)
+        blocked (with-priority "rm-0002" 1)
+        decision (assoc (raised-by "rm-0001")
+                        :blocks (vec (clone (:id blocked))))
+        snapshot (snapshot-of (vec raiser (clone blocked))
+                              (vec)))
+    (assert (= (urgency-of-decision snapshot decision)
+               (item-urgency (ref blocked))))))
+
+(deftest a-decision-blocking-an-epic-holds-its-children
+  (let (child (child-of (with-priority "rm-0002" 0) "rm-0001")
+        decision (assoc (sample-decision decision-status/proposed)
+                        :blocks (vec (->item-id :value (str "rm-0001"))))
+        snapshot (snapshot-of (vec (assoc (epic-item "rm-0001") :priority 4)
+                                   (clone child))
+                              (vec)))
+    (assert (= (urgency-of-decision snapshot decision)
+               (item-urgency (ref child))))))
+
+(deftest a-decision-that-holds-nothing-comes-last
+  (let (snapshot (snapshot-of (vec (with-priority "rm-0001" 4))
+                              (vec)))
+    (assert (= (urgency-of-decision snapshot
+                                    (sample-decision decision-status/proposed))
+               urgency/holds-nothing))
+    (assert (< (item-urgency (ref (with-priority "rm-0001" 4)))
+               urgency/holds-nothing))))
+
+(deftest a-finished-item-holds-no-urgency
+  (let (snapshot (snapshot-of (vec
+                                (work-item "rm-0001" kind/build status/merged))
+                              (vec)))
+    (assert (= (urgency-of-decision snapshot (raised-by "rm-0001"))
+               urgency/holds-nothing))))
+
+(deftest a-ruling-takes-the-urgency-of-its-item
+  (let (item (with-priority "rm-0001" 2)
+        snapshot (snapshot-of (vec (clone item)) (vec)))
+    (assert (= (ruling-urgency (ref snapshot)
+                               (ref (clone (:id item))))
+               (item-urgency (ref item))))))

@@ -1,5 +1,5 @@
 (module
-  "Lists the next actions for each item, with the notices about it sent to the manager, each proposed decision and each decision or ruling the manager has not read, roadmap by roadmap, in the order ready uses.")
+  "Lists the next actions for each started item, with the notices about it sent to the manager, each proposed decision, each rejected decision awaiting a replan and each decision or ruling the manager has not read, roadmap by roadmap, in the order ready uses.")
 
 (use ledger/model item roadmap snapshot)
 (use ledger/model/decisions decision)
@@ -13,9 +13,12 @@
 (use ledger/core/item-notices item-notices-of)
 (use ledger/core/actions next-action)
 (use ledger/core/report-actions with-reports)
-(use ledger/core/ready readiness-of)
-(use ledger/core/snapshot scope work-items-in)
-(use ledger/core/order ordered)
+(use ledger/core/snapshot work-items-in)
+(use ledger/core/phases active?)
+
+(use ledger/core/next-order decision-urgency item-urgency
+                            ruling-urgency urgency)
+
 (use ledger/core/item-next status-actions)
 
 (use ledger/core/decision-next decision-entries
@@ -54,31 +57,50 @@
     (vec next-entry)))
 
 (defn next-of (snapshot roadmaps deliveries decisions)
-  (let (readiness (readiness-of snapshot (ref scope/every-roadmap))
-        listed (vec))
+  (let (listed (vec))
     (for-each roadmaps
       (fn (roadmap)
-        (for-each (roadmap-next-items snapshot
-                                      (ref readiness)
-                                      deliveries decisions
-                                      roadmap)
-                  (fn (entry)
-                    (push! listed (clone entry))))))
+        (for-each (roadmap-next-items snapshot deliveries decisions roadmap)
+          (fn (entry)
+            (push! listed (clone entry))))))
     listed))
 
-(defn roadmap-next-items (snapshot readiness deliveries decisions roadmap)
+(defn roadmap-next-items (snapshot deliveries decisions roadmap)
   (let (entries (collect (map (iter (decision-entries roadmap decisions))
                            (fn (entry)
                              (next-entry/listed-decision (clone entry))))))
     (for-each (ruling-deliveries roadmap deliveries)
       (fn (entry)
         (push! entries (clone entry))))
-    (for-each (roadmap-item-entries snapshot readiness
-                                    deliveries decisions
-                                    roadmap)
-              (fn (entry)
-                (push! entries (clone entry))))
-    entries))
+    (for-each (roadmap-item-entries snapshot deliveries decisions roadmap)
+      (fn (entry)
+        (push! entries (clone entry))))
+    (in-next-order snapshot decisions entries)))
+
+(defn in-next-order (snapshot decisions entries)
+  (let (sorted entries)
+    (sort-by! sorted
+      (fn (entry) (entry-key snapshot decisions entry)))
+    sorted))
+
+(type entry-key
+  (fn ((ref snapshot)
+       (ref (vec decision))
+       (ref next-entry))
+    (pair urgency int)))
+
+(defn entry-key (snapshot decisions entry)
+  (match entry
+    ((next-entry/listed-decision listed)
+     (pair (decision-urgency snapshot decisions
+                             (ref (:decision listed)))
+           0))
+    ((next-entry/listed-ruling listed)
+     (pair (ruling-urgency snapshot (ref (:item listed)))
+           1))
+    ((next-entry/listed-item listed)
+     (pair (item-urgency (ref (:item listed)))
+           2))))
 
 (type ruling-deliveries
   (fn ((ref roadmap) (ref deliveries))
@@ -89,9 +111,10 @@
              (fn (entry)
                (next-entry/listed-ruling (clone entry))))))
 
-(defn roadmap-item-entries (snapshot readiness deliveries decisions roadmap)
-  (-> (ordered (work-items-in snapshot roadmap))
+(defn roadmap-item-entries (snapshot deliveries decisions roadmap)
+  (-> (work-items-in snapshot roadmap)
       iter
+      (filter (fn (item) (active? (:status item))))
       (map (fn (item)
              (next-entry/listed-item
                (->next-item
@@ -100,9 +123,7 @@
                  :actions (held-actions
                             decisions item
                             (with-reports
-                              (actions-of readiness snapshot
-                                          deliveries
-                                          decisions item)
+                              (actions-of snapshot deliveries decisions item)
                               (ref (:reports deliveries))
                               item))
                  :notices (item-notices-of (ref (:item-notices deliveries))
@@ -119,10 +140,9 @@
     ((next-entry/listed-ruling ruling)
      (not (empty? (:actions ruling))))))
 
-(defn actions-of (readiness snapshot deliveries decisions item)
-  (with-decision-actions readiness decisions item
-                         (status-actions readiness snapshot
-                                         (ref (:pull-requests deliveries))
+(defn actions-of (snapshot deliveries decisions item)
+  (with-decision-actions snapshot decisions item
+                         (status-actions (ref (:pull-requests deliveries))
                                          (ref (:criterion-verdicts deliveries))
                                          (ref (:live-reviews deliveries))
                                          item)))

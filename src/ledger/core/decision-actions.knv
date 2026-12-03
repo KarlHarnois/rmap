@@ -1,147 +1,103 @@
 (module
-  "Replaces the next action a raised decision holds, once a decision is proposed or rejected.")
+  "Replaces the move a decision holds on a started item with a wait that names the decisions: those it raised that are proposed or rejected, and those that block it.")
 
-(use ledger/model ->blockage blockage decision-id
-                  decision-status item snapshot)
+(use ledger/model ->blockage blockage decision-id item
+                  snapshot)
 
 (use ledger/model/roadmap-pauses roadmap-pause)
 (use ledger/model/decisions decision)
 (use ledger/core/actions action next-action planned)
 (use ledger/core/phases finished?)
-(use ledger/core/ready blockage-in readiness)
+(use ledger/core/new-items distinct)
+(use ledger/core/decision-blocks blocking-decisions)
 
 (use ledger/core/decision-next raised-proposed
-                               raised-reasons
                                raised-rejected)
 
-(export blocked-only-by-rejected? with-decision-actions)
-
-(defenum hold
-  proposed
-  rejected)
+(export decision-wait with-decision-actions)
 
 (type with-decision-actions
-  (fn ((ref readiness)
+  (fn ((ref snapshot)
        (ref (vec decision))
        (ref item)
        (vec next-action))
     (vec next-action)))
 
-(defn with-decision-actions (readiness decisions item actions)
+(defn with-decision-actions (snapshot decisions item actions)
   (if (finished? (:status item))
     actions
-    (raised-actions readiness decisions item actions)))
+    (held-by (holding-decisions snapshot decisions item)
+             actions)))
 
-(type blocked-only-by-rejected?
-  (fn ((ref snapshot) (ref blockage))
-    bool))
+(defn decision-wait (ids)
+  (planned action/wait none (some (decision-reasons ids))))
 
-(defn blocked-only-by-rejected? (snapshot blockage)
-  (and (not (empty? (:decisions blockage)))
-       (empty? (:blockers blockage))
-       (empty? (:dropped-blockers blockage))
-       (empty? (:external-blockers blockage))
-       (none? (:capacity blockage))
-       (none? (:exclusive blockage))
-       (= (:pause blockage) roadmap-pause/not-paused)
-       (every? (iter (:decisions blockage))
-         (fn (id) (rejected-in? snapshot id)))))
+(type holding-decisions
+  (fn ((ref snapshot)
+       (ref (vec decision))
+       (ref item))
+    (vec decision-id)))
 
-(defn raised-actions (readiness decisions item actions)
-  (let (rejected (raised-rejected decisions item))
-    (if (empty? rejected)
-      (proposed-actions readiness decisions item actions)
-      (replace-or-append actions hold/rejected
-                         (replan-action readiness item rejected)))))
+(defn holding-decisions (snapshot decisions item)
+  (let (ids (raised-proposed decisions item))
+    (for-each (raised-rejected decisions item)
+      (fn (id) (push! ids (clone id))))
+    (for-each (blocking-decisions snapshot item)
+      (fn (id) (push! ids (clone id))))
+    (sorted-ids (distinct (ref ids)))))
 
-(defn proposed-actions (readiness decisions item actions)
-  (let (proposed (raised-proposed decisions item))
-    (if (empty? proposed)
-      actions
-      (replace-held actions hold/proposed
-                    (raised-wait readiness item proposed)))))
+(type held-by
+  (fn ((vec decision-id) (vec next-action))
+    (vec next-action)))
 
-(defn replace-or-append (actions mode replacement)
-  (if (any-hold? actions mode)
-    (replace-held actions mode replacement)
-    (appended actions replacement)))
+(defn held-by (holding actions)
+  (if (empty? holding)
+    actions
+    (replace-held (ref actions)
+                  (ref (decision-wait holding)))))
 
 (type replace-held
   (fn ((ref (vec next-action))
-       hold
        (ref next-action))
     (vec next-action)))
 
-(defn replace-held (actions mode replacement)
+(defn replace-held (actions wait)
   (collect (map (iter actions)
-             (fn (planned) (substitute planned mode replacement)))))
+             (fn (planned) (substitute planned wait)))))
 
-(defn any-hold? (actions mode)
-  (any? (iter actions)
-    (fn (planned) (holds? planned mode))))
+(type substitute
+  (fn ((ref next-action) (ref next-action))
+    next-action))
 
-(type appended
-  (fn ((vec next-action) (ref next-action))
-    (vec next-action)))
+(defn substitute (planned wait)
+  (if (held-move? planned)
+    (clone wait)
+    (clone planned)))
 
-(defn appended (actions replacement)
-  (let (all actions)
-    (push! all (clone replacement))
-    all))
-
-(defn holds? (planned mode)
+(defn held-move? (planned)
   (match (:action planned)
     (accept-report true)
     (merge true)
-    (wait (= mode hold/rejected))
-    (replan (= mode hold/rejected))
     (_ false)))
 
-(type substitute
-  (fn ((ref next-action) hold (ref next-action))
-    next-action))
+(type decision-reasons
+  (fn ((vec decision-id)) blockage))
 
-(defn substitute (planned mode replacement)
-  (if (holds? planned mode)
-    (clone replacement)
-    (clone planned)))
-
-(defn replan-action (readiness item rejected)
-  (planned action/replan none
-           (some (raised-reasons (blockage-for readiness item) rejected))))
-
-(defn raised-wait (readiness item proposed)
-  (planned action/wait none
-           (some (raised-reasons (blockage-for readiness item) proposed))))
-
-(type blockage-for
-  (fn ((ref readiness) (ref item))
-    blockage))
-
-(defn blockage-for (readiness item)
-  (unwrap-or (blockage-in readiness (ref (:id item)))
-             (empty-blockage)))
-
-(defn empty-blockage ()
+(defn decision-reasons (ids)
   (->blockage :pause roadmap-pause/not-paused
               :blockers (vec)
               :dropped-blockers (vec)
-              :decisions (vec)
+              :decisions ids
               :capacity none
               :external-blockers (vec)
               :exclusive none))
 
-(defn rejected-in? (snapshot id)
-  (= (decision-status-in snapshot id)
-     (some decision-status/rejected)))
+(type sorted-ids
+  (fn ((vec decision-id))
+    (vec decision-id)))
 
-(type decision-status-in
-  (fn ((ref snapshot) (ref decision-id))
-    (option decision-status)))
-
-(defn decision-status-in (snapshot id)
-  (-> (:decision-blocks snapshot)
-      iter
-      (find (fn (block)
-              (= (ref (:decision block)) id)))
-      (map-some (fn (block) (clone (:status block))))))
+(defn sorted-ids (ids)
+  (let (sorted ids)
+    (sort-by! sorted
+      (fn (id) (clone (:value id))))
+    sorted))

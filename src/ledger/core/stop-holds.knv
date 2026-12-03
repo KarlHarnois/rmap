@@ -1,12 +1,10 @@
 (module
-  "Holds a build on its stop decision: while a stop it raised is asked and not yet answered, the build's only next action is the owner's await-decision; once the owner rejected a stop, its only next action is the manager's replan.")
+  "Holds a build on its stop decisions: while a stop it raised is asked and not yet answered, or once the owner rejected it, the build's only next action is a wait that names the stops.")
 
-(use ledger/model ->blockage decision-id decision-status
-                  item)
-
-(use ledger/model/roadmap-pauses roadmap-pause)
+(use ledger/model decision-id decision-status item)
 (use ledger/model/decisions decision)
-(use ledger/core/actions action next-action planned)
+(use ledger/core/actions next-action)
+(use ledger/core/decision-actions decision-wait)
 (use ledger/core/phases finished?)
 (use ledger/core/stop-decisions open-stop? stop-decision?)
 
@@ -30,29 +28,28 @@
     (vec next-action)))
 
 (defn stop-actions (decisions item actions)
-  (let (open (stops-in decisions item open-stop?)
-        rejected (stops-in decisions item rejected-stop?))
-    (cond
-      ((not (empty? open))
-       (vec (planned action/await-decision none
-                     (some (stop-reasons open)))))
-      ((not (empty? rejected))
-       (vec (planned action/replan none (some (stop-reasons rejected)))))
-      (else actions))))
+  (let (holding (stops-in decisions item))
+    (if (empty? holding)
+      actions
+      (vec (decision-wait holding)))))
 
 (type stops-in
-  (fn ((ref (vec decision))
-       (ref item)
-       (fn ((ref decision)) bool))
+  (fn ((ref (vec decision)) (ref item))
     (vec decision-id)))
 
-(defn stops-in (decisions item wanted?)
+(defn stops-in (decisions item)
   (collect (map (filter (iter decisions)
                   (fn (decision)
                     (and (= (:item decision)
                             (some (clone (:id item))))
-                         (wanted? decision))))
+                         (holding-stop? decision))))
                 (fn (decision) (clone (:id decision))))))
+
+(type holding-stop?
+  (fn ((ref decision)) bool))
+
+(defn holding-stop? (decision)
+  (or (open-stop? decision) (rejected-stop? decision)))
 
 (type rejected-stop?
   (fn ((ref decision)) bool))
@@ -60,12 +57,3 @@
 (defn rejected-stop? (decision)
   (and (= (:status decision) decision-status/rejected)
        (stop-decision? decision)))
-
-(defn stop-reasons (ids)
-  (->blockage :pause roadmap-pause/not-paused
-              :blockers (vec)
-              :dropped-blockers (vec)
-              :decisions ids
-              :capacity none
-              :external-blockers (vec)
-              :exclusive none))

@@ -94,16 +94,22 @@
   (json->text (ref (unwrap (field (ref (:json reply)) "raised_decision")))))
 
 (defn item-actions (database id)
+  (subject-actions database "item" id))
+
+(defn decision-actions (database id)
+  (subject-actions database "decision" id))
+
+(defn subject-actions (database subject id)
   (let (next (run-rmap (clone database) (vec "next")))
     (collect (map (filter (iter (entries-of (ref (:json next))))
-                    (fn (entry) (item-entry? entry id)))
+                    (fn (entry) (subject-entry? entry subject id)))
                   action-names))))
 
 (defn entries-of (document)
   (unwrap (json->items (ref (unwrap (field document "next"))))))
 
-(defn item-entry? (entry id)
-  (= (then-some (field entry "item")
+(defn subject-entry? (entry subject id)
+  (= (then-some (field entry subject)
        (fn (item) (json->text (ref item))))
      (some (clone id))))
 
@@ -129,7 +135,7 @@
 (defn item-review-kind (database id)
   (let (next (run-rmap (clone database) (vec "next"))
         entry (unwrap (find (iter (entries-of (ref (:json next))))
-                        (fn (entry) (item-entry? entry id))))
+                        (fn (entry) (subject-entry? entry "item" id))))
         action (unwrap (first (unwrap (json->items (ref (unwrap (field entry
                                                                        "actions"))))))))
     (then-some (field action "review_kind")
@@ -165,6 +171,8 @@
         id (at stopped 1)
         decision (at stopped 2))
     (assert (= (item-actions database id)
+               (vec (vec (str "wait")))))
+    (assert (= (decision-actions database decision)
                (vec (vec (str "await-decision")))))
     (let (shown (run-rmap (clone database)
                           (vec "decision" "show" (as-str decision))))
@@ -231,10 +239,11 @@
       (assert (= (text-at (ref shown) "item" "status")
                  (str "dropped"))))))
 
-(deftest rejecting-the-stop-leaves-only-replan
+(deftest rejecting-the-stop-holds-the-build-for-a-replan
   (let (stopped (stopped-ledger "e2e-stop-reject")
         database (at stopped 0)
-        id (at stopped 1))
+        id (at stopped 1)
+        decision (at stopped 2))
     (assert (= (:exit-code (run-rmap (clone database)
                                      (vec "decision"
                                           "reject"
@@ -242,7 +251,9 @@
                                           "--reason" "no")))
                0))
     (assert (= (item-actions database id)
-               (vec (vec (str "replan")))))))
+               (vec (vec (str "wait")))))
+    (assert (= (decision-actions database decision)
+               (vec (vec (str "deliver-decision") (str "replan")))))))
 
 (deftest findings-that-do-not-fall-go-on-below-the-limit
   (let-match ((pair database id) (stopping-ledger "e2e-stop-flat"))
