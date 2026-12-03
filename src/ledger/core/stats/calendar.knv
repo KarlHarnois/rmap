@@ -1,19 +1,13 @@
 (module
-  "Names the local days and clock hours of a time zone that end at an instant. Each hour starts at a local :00, or at the change when a change skips it, and ends where the next one starts, so a local day lasts 23 or 25 hours at a daylight saving change and an hour 30 or 90 minutes at a half-hour change.")
+  "Names the local days of a time zone that end at an instant. Each day starts at its first local midnight, or at the change when a change skips midnight, so a local day lasts 23 or 25 hours at a daylight saving change.")
 
-(use ledger/model ->instant)
+(use ledger/model/calendar days->civil-date seconds-per-day)
+(use ledger/model/periods ->day day)
 
-(use ledger/model/calendar days->civil-date seconds-per-day
-                           seconds-per-hour)
+(use ledger/model/zones local-midnight local-seconds
+                        time-zone zoned-instant)
 
-(use ledger/model/periods ->day ->hour day hour)
-
-(use ledger/model/zones first-instant-showing
-                        instants-showing local-midnight
-                        local-seconds offset-at time-zone
-                        zoned-instant)
-
-(export days-back hours-back)
+(export days-back)
 
 (type days-back
   (fn ((ref zoned-instant) int) (vec day)))
@@ -27,22 +21,6 @@
                  (day-numbered (ref (:zone now))
                                (- today (- (dec count) index))))))))
 
-(type hours-back
-  (fn ((ref zoned-instant) int)
-    (vec hour)))
-
-(defn hours-back (now count)
-  (let (starts (hour-starts-back (ref (:zone now))
-                                 (:epoch-seconds (:instant now))
-                                 count)
-        ends (hour-ends (ref (:zone now))
-                        (ref starts)))
-    (collect (map (zip (iter starts) (iter ends))
-               (fn (bounds)
-                 (hour-between (ref (:zone now))
-                               (deref (first bounds))
-                               (deref (second bounds))))))))
-
 (type day-numbered
   (fn ((ref time-zone) int) day))
 
@@ -50,79 +28,3 @@
   (->day :date (days->civil-date day-number)
          :day-start (local-midnight zone day-number)
          :day-end (local-midnight zone (inc day-number))))
-
-(type hour-starts-back
-  (fn ((ref time-zone) int int) (vec int)))
-
-(defn hour-starts-back (zone seconds count)
-  (let (starts (vec (hour-start-containing zone seconds)))
-    (for-each (range 1 count)
-      (fn (_)
-        (push! starts
-               (hour-start-containing zone
-                                      (dec (deref (unwrap-or (last (ref starts))
-                                                             (ref
-                                                               seconds))))))))
-    (reverse! starts)
-    starts))
-
-(type hour-ends
-  (fn ((ref time-zone) (ref (vec int)))
-    (vec int)))
-
-(defn hour-ends (zone starts)
-  (let (ends (clone starts))
-    (remove-at! ends 0)
-    (match (last starts)
-      ((some latest)
-       (push! ends (next-hour-start zone (deref latest))))
-      (none (do)))
-    ends))
-
-(type hour-start-containing
-  (fn ((ref time-zone) int) int))
-
-(defn hour-start-containing (zone seconds)
-  (let (wall (whole-hour (local-seconds zone
-                                        (ref (->instant
-                                               :epoch-seconds seconds))))
-        starts (whole-hour-starts zone wall))
-    (unwrap-or (-> (copied (ref starts))
-                   (filter (fn (start) (<= (deref start) seconds)))
-                   max)
-               (:epoch-seconds (first-instant-showing zone wall)))))
-
-(type next-hour-start
-  (fn ((ref time-zone) int) int))
-
-(defn next-hour-start (zone start)
-  (let (wall (whole-hour (local-seconds zone
-                                        (ref (->instant :epoch-seconds start))))
-        next-wall (+ wall seconds-per-hour)
-        starts (whole-hour-starts zone wall))
-    (unwrap-or (-> (copied (ref starts))
-                   (filter (fn (seconds) (> (deref seconds) start)))
-                   min)
-               (:epoch-seconds (first-instant-showing zone next-wall)))))
-
-(type whole-hour-starts
-  (fn ((ref time-zone) int) (vec int)))
-
-(defn whole-hour-starts (zone wall)
-  (let (starts (instants-showing zone wall))
-    (for-each (iter (instants-showing zone (+ wall seconds-per-hour)))
-      (fn (at) (push! starts (clone at))))
-    (collect (map (iter starts)
-               (fn (at) (:epoch-seconds at))))))
-
-(defn whole-hour (local)
-  (- local (rem local seconds-per-hour)))
-
-(type hour-between
-  (fn ((ref time-zone) int int) hour))
-
-(defn hour-between (zone start end)
-  (let (at (->instant :epoch-seconds start))
-    (->hour :offset (offset-at zone (ref at))
-            :hour-start at
-            :hour-end (->instant :epoch-seconds end))))
