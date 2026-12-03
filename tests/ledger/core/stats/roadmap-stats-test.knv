@@ -7,12 +7,15 @@
 (use support/factories/pull-requests a-review on-new-head)
 
 (use ledger/model ->decision-id ->duration ->roadmap-id
-                  ->timestamp decision-status kind status)
+                  ->session ->timestamp decision-status kind
+                  status)
 
 (use ledger/model/pull-requests ->carried-review ->carry-id
-                                ->head ->review-id)
+                                ->head ->review-id
+                                ->review-session)
 
 (use ledger/model/events ->status-change)
+(use support/factories/sessions a-session-end)
 (use ledger/model/stats-sources ->stats-ledger)
 
 (use ledger/model/stats build-stage day-merges hour-merges
@@ -25,10 +28,11 @@
 (def now "2026-12-02T12:30:00Z")
 
 (defn fixture-stats ()
-  (road-stats (sources-of (fixture-items)
-                          (fixture-changes)
-                          (fixture-reviews)
-                          (fixture-decisions))))
+  (road-stats (assoc (sources-of (fixture-items)
+                                 (fixture-changes)
+                                 (fixture-reviews)
+                                 (fixture-decisions))
+                     :source-review-sessions (fixture-review-sessions))))
 
 (defn items-only (items)
   (road-stats (sources-of items (vec) (vec) (vec))))
@@ -44,6 +48,7 @@
 (defn sources-of (items changes reviews decisions)
   (->stats-ledger :source-items items
                   :source-changes changes
+                  :source-review-sessions (vec)
                   :source-reviews reviews
                   :source-decisions decisions))
 
@@ -92,6 +97,19 @@
   (->status-change :moved-item (id-of item)
                    :moved-at (at moved-at)
                    :moved-to status))
+
+(defn fixture-review-sessions ()
+  (vec (review-session "b1" "2026-12-02T10:50:00Z"
+                       "2026-12-02T10:55:00Z")
+       (review-session "b2" "2026-12-01T08:35:00Z"
+                       "2026-12-01T09:10:00Z")))
+
+(defn review-session (item started ended)
+  (->review-session :item (id-of item)
+                    :reviewer (->session :name (str "r1"))
+                    :kind none
+                    :started-at (at started)
+                    :end (some (assoc (a-session-end) :at (at ended)))))
 
 (defn fixture-reviews ()
   (vec (reviewed "b1")
@@ -253,13 +271,15 @@
     (assert (= (:build-count builds) 4))
     (assert (= (:median-dispatch-to-merge builds) (seconds 3600)))
     (assert (= (:median-review-rounds builds) (some 1.5)))
-    (assert (= (len shares) 5))
+    (assert (= (len shares) 6))
     (assert (= (share-of (ref shares) build-stage/building)
                (/ 4800.0 14700.0)))
     (assert (= (share-of (ref shares) build-stage/awaiting-review)
                (/ 1500.0 14700.0)))
     (assert (= (share-of (ref shares) build-stage/reviewing)
-               (/ 3300.0 14700.0)))
+               (/ 1200.0 14700.0)))
+    (assert (= (share-of (ref shares) build-stage/between-reviews)
+               (/ 2100.0 14700.0)))
     (assert (= (share-of (ref shares) build-stage/fixing)
                (/ 1800.0 14700.0)))
     (assert (= (share-of (ref shares) build-stage/merging)

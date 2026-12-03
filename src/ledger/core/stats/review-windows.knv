@@ -1,0 +1,107 @@
+(module
+  "Finds the windows of time in which each review session was live, from its start to its end, or until now while it is live, and how many seconds of a span an item's windows cover. Overlapping windows count once, as their union.")
+
+(use ledger/model instant item-id timestamp->instant)
+(use ledger/model/pull-requests review-session)
+
+(export covered-seconds item-windows review-window
+        review-windows-of)
+
+(defstruct review-window
+  :window-item item-id
+  :window-start instant
+  :window-end instant)
+
+(defstruct clipped-window
+  :start-second int
+  :end-second int)
+
+(type review-windows-of
+  (fn ((ref (vec review-session))
+       (ref instant))
+    (vec review-window)))
+
+(defn review-windows-of (sessions now)
+  (let (windows (vec))
+    (for-each (iter sessions)
+      (fn (session)
+        (match (window-of session now)
+          ((some window) (push! windows window))
+          (none (do)))))
+    windows))
+
+(type item-windows
+  (fn ((ref (vec review-window))
+       (ref item-id))
+    (vec review-window)))
+
+(defn item-windows (windows item)
+  (collect (map (filter (iter windows)
+                  (fn (window)
+                    (= (ref (:window-item window)) item)))
+                clone)))
+
+(type covered-seconds
+  (fn ((ref (vec review-window))
+       (ref instant)
+       (ref instant))
+    int))
+
+(defn covered-seconds (windows from until)
+  (let (bounds (clipped-windows windows
+                                (:epoch-seconds from)
+                                (:epoch-seconds until)))
+    (sort-by! bounds :start-second)
+    (loop (index 0
+           reach (:epoch-seconds from)
+           covered 0)
+      (if (< index (len bounds))
+        (recur (inc index)
+               (max reach (:end-second (at bounds index)))
+               (+ covered (fresh-seconds (at bounds index) reach)))
+        covered))))
+
+(type clipped-windows
+  (fn ((ref (vec review-window)) int int)
+    (vec clipped-window)))
+
+(defn clipped-windows (windows from until)
+  (collect
+    (filter
+      (map (iter windows)
+        (fn (window)
+          (->clipped-window
+            :start-second (max (:epoch-seconds (:window-start window)) from)
+            :end-second (min (:epoch-seconds (:window-end window)) until))))
+      (fn (bound)
+        (< (:start-second bound) (:end-second bound))))))
+
+(type fresh-seconds
+  (fn ((ref clipped-window) int) int))
+
+(defn fresh-seconds (bound reach)
+  (max 0
+       (- (:end-second bound)
+          (max reach (:start-second bound)))))
+
+(type window-of
+  (fn ((ref review-session) (ref instant))
+    (option review-window)))
+
+(defn window-of (session now)
+  (then-some (timestamp->instant (ref (:started-at session)))
+    (fn (start)
+      (map-some (end-of session now)
+        (fn (end)
+          (->review-window :window-item (clone (:item session))
+                           :window-start start
+                           :window-end end))))))
+
+(type end-of
+  (fn ((ref review-session) (ref instant))
+    (option instant)))
+
+(defn end-of (session now)
+  (match (:end session)
+    ((some end) (timestamp->instant (ref (:at end))))
+    (none (some (clone now)))))

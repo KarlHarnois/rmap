@@ -1,9 +1,10 @@
 (module
-  "Measures the most recently merged builds: the median time from dispatch to merge, the median review rounds, where a round is one reviewed head, and the share of their time spent in each build stage.")
+  "Measures the most recently merged builds: the median time from dispatch to merge, the median review rounds, where a round is one reviewed head, and the share of their time spent in each build stage, where review splits into time with a review session live and time between reviews.")
 
 (use ledger/model ->duration item item-id)
-(use ledger/model/events status-change)
 (use ledger/model/pull-requests review)
+(use ledger/model/events status-change)
+(use ledger/core/stats/review-windows review-window)
 
 (use ledger/model/stats ->recent-builds ->stage-share
                         build-stage recent-builds
@@ -15,20 +16,23 @@
 (use ledger/core/stats/merged-builds latest-merged-builds)
 
 (use ledger/core/stats/build-spans build-span
-                                   dispatch-to-merge span-of
-                                   status-seconds)
+                                   dispatch-to-merge
+                                   span-of)
+
+(use ledger/core/stats/stage-seconds stage-seconds)
 
 (export recent-builds-of)
 
 (type recent-builds-of
   (fn ((ref (vec item))
        (ref (vec status-change))
+       (ref (vec review-window))
        (ref (vec review)))
     recent-builds))
 
-(defn recent-builds-of (items changes reviews)
+(defn recent-builds-of (items changes windows reviews)
   (let (builds (latest-merged-builds items)
-        spans (spans-of (ref builds) changes)
+        spans (spans-of (ref builds) changes windows)
         rounds (collect (map (iter builds)
                           (fn (build)
                             (review-rounds reviews (ref (:build-item build))))))
@@ -42,11 +46,11 @@
       :median-review-rounds (median (ref rounds))
       :stage-shares (stage-shares-of (ref spans)))))
 
-(defn spans-of (builds changes)
+(defn spans-of (builds changes windows)
   (let (spans (vec))
     (for-each (iter builds)
       (fn (build)
-        (match (span-of build changes)
+        (match (span-of build changes windows)
           ((some span) (push! spans span))
           (none (do)))))
     spans))
@@ -71,30 +75,32 @@
     (option (vec stage-share))))
 
 (defn stage-shares-of (spans)
-  (let (stage-seconds (collect (map (iter stage-statuses)
-                                 (fn (entry)
-                                   (pair (first (deref entry))
-                                         (seconds-in spans
-                                                     (second (deref entry)))))))
-        total (-> stage-seconds iter
+  (let (seconds-by-stage (collect (map (iter stage-statuses)
+                                    (fn (entry)
+                                      (pair (first (deref entry))
+                                            (seconds-in spans
+                                                        (first (deref entry))
+                                                        (second (deref
+                                                                  entry)))))))
+        total (-> seconds-by-stage iter
                   (map (fn (entry) (second (deref entry))))
                   sum))
     (cond
       ((= total 0) none)
-      (else (some (stage-shares-from (ref stage-seconds) total))))))
+      (else (some (stage-shares-from (ref seconds-by-stage) total))))))
 
 (type stage-shares-from
   (fn ((ref (vec (pair build-stage int))) int)
     (vec stage-share)))
 
-(defn stage-shares-from (stage-seconds total)
-  (collect (map (iter stage-seconds)
+(defn stage-shares-from (seconds-by-stage total)
+  (collect (map (iter seconds-by-stage)
              (fn (entry)
                (->stage-share :stage (first (deref entry))
                               :share (/ (int->float (second (deref entry)))
                                         (int->float total)))))))
 
-(defn seconds-in (spans status)
+(defn seconds-in (spans stage status)
   (-> spans iter
-      (map (fn (span) (status-seconds span status)))
+      (map (fn (span) (stage-seconds span stage status)))
       sum))

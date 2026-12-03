@@ -1,0 +1,71 @@
+(use ledger/model ->session ->timestamp timestamp->instant)
+(use ledger/model/pull-requests ->review-session)
+
+(use ledger/core/stats/review-windows covered-seconds
+                                      item-windows
+                                      review-windows-of)
+
+(use support/items id-of)
+(use support/factories/sessions a-session-end)
+
+(def now "2026-12-02T12:00:00Z")
+
+(defn ended (item started ended-at)
+  (assoc (live item started)
+         :end (some (assoc (a-session-end) :at (at ended-at)))))
+
+(defn live (item started)
+  (->review-session :item (id-of item)
+                    :reviewer (->session :name (str "r1"))
+                    :kind none
+                    :started-at (at started)
+                    :end none))
+
+(defn seconds-covered (sessions from until)
+  (covered-seconds (ref (item-windows (ref (review-windows-of (ref sessions)
+                                                              (ref (instant-at
+                                                                     now))))
+                                      (ref (id-of "b1"))))
+                   (ref (instant-at from))
+                   (ref (instant-at until))))
+
+(defn instant-at (text)
+  (unwrap (timestamp->instant (ref (at text)))))
+
+(defn at (text)
+  (->timestamp :value (str text)))
+
+(deftest an-ended-session-covers-its-time-inside-the-span
+  (assert (= (seconds-covered
+               (vec (ended "b1" "2026-12-02T10:00:00Z" "2026-12-02T10:30:00Z"))
+               "2026-12-02T09:00:00Z"
+               "2026-12-02T11:00:00Z")
+             1800)))
+
+(deftest a-span-clips-the-session-it-cuts
+  (assert (= (seconds-covered
+               (vec (ended "b1" "2026-12-02T10:00:00Z" "2026-12-02T10:30:00Z"))
+               "2026-12-02T10:20:00Z"
+               "2026-12-02T11:00:00Z")
+             600)))
+
+(deftest a-live-session-lasts-until-now
+  (assert (= (seconds-covered (vec (live "b1" "2026-12-02T11:00:00Z"))
+                              "2026-12-02T10:00:00Z"
+                              "2026-12-02T13:00:00Z")
+             3600)))
+
+(deftest overlapping-sessions-count-once
+  (assert (= (seconds-covered
+               (vec (ended "b1" "2026-12-02T10:00:00Z" "2026-12-02T10:30:00Z")
+                    (ended "b1" "2026-12-02T10:10:00Z" "2026-12-02T10:40:00Z"))
+               "2026-12-02T09:00:00Z"
+               "2026-12-02T11:00:00Z")
+             2400)))
+
+(deftest another-items-sessions-cover-nothing
+  (assert (= (seconds-covered
+               (vec (ended "b2" "2026-12-02T10:00:00Z" "2026-12-02T10:30:00Z"))
+               "2026-12-02T09:00:00Z"
+               "2026-12-02T11:00:00Z")
+             0)))

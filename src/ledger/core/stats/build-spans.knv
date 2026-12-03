@@ -1,32 +1,39 @@
 (module
-  "Follows a merged build's status changes from its first dispatch to its merge.")
+  "Follows a merged build's status changes and review sessions from its first dispatch to its merge.")
 
-(use ledger/model duration elapsed instant status)
+(use ledger/model duration elapsed instant)
+(use ledger/model/stats build-stage stage-status)
 (use ledger/model/events status-change)
 (use ledger/core/stats/merged-builds merged-build)
 
-(use ledger/core/stats/status-timeline status-step steps-of
-                                       timed-steps)
+(use ledger/core/stats/review-windows item-windows
+                                      review-window)
 
-(export build-span dispatch-to-merge span-of status-seconds)
+(use ledger/core/stats/status-timeline status-step steps-of)
+
+(export build-span dispatch-to-merge span-of)
 
 (defstruct build-span
   :dispatched-at instant
   :merged-at instant
-  :span-steps (vec status-step))
+  :span-steps (vec status-step)
+  :review-windows (vec review-window))
 
 (type span-of
   (fn ((ref merged-build)
-       (ref (vec status-change)))
+       (ref (vec status-change))
+       (ref (vec review-window)))
     (option build-span)))
 
-(defn span-of (build changes)
+(defn span-of (build changes windows)
   (let (steps (steps-of (ref (:build-item build)) changes))
     (map-some (first-dispatch (ref steps))
       (fn (dispatched-at)
         (->build-span :span-steps (steps-between (ref steps)
                                                  (ref dispatched-at)
                                                  (ref (:merged-at build)))
+                      :review-windows (item-windows windows
+                                                    (ref (:build-item build)))
                       :dispatched-at dispatched-at
                       :merged-at (clone (:merged-at build)))))))
 
@@ -37,30 +44,17 @@
   (elapsed (ref (:dispatched-at span))
            (ref (:merged-at span))))
 
-(type status-seconds
-  (fn ((ref build-span) status) int))
-
-(defn status-seconds (span status)
-  (-> (timed-steps (ref (:span-steps span))
-                   (ref (:merged-at span)))
-      iter
-      (filter (fn (timed)
-                (= (:step-status (:step timed)) status)))
-      (map (fn (timed)
-             (max 0
-                  (:seconds (elapsed (ref (:step-at (:step timed)))
-                                     (ref (:step-end timed)))))))
-      sum))
-
 (type first-dispatch
   (fn ((ref (vec status-step)))
     (option instant)))
 
 (defn first-dispatch (steps)
-  (map-some (find (iter steps)
-              (fn (step)
-                (= (:step-status step) status/dispatched)))
-            (fn (step) (clone (:step-at step)))))
+  (then-some (stage-status build-stage/building)
+    (fn (dispatched)
+      (map-some (find (iter steps)
+                  (fn (step)
+                    (= (:step-status step) dispatched)))
+                (fn (step) (clone (:step-at step)))))))
 
 (type steps-between
   (fn ((ref (vec status-step))
