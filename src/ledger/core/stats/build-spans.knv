@@ -1,32 +1,43 @@
 (module
-  "Follows a merged build's status changes from its first dispatch to its merge.")
+  "Follows a merged build's status changes and review sessions from its first dispatch to its merge, and the seconds it spent in each build stage.")
 
 (use ledger/model duration elapsed instant status)
-(use ledger/model/events status-change)
+(use ledger/model/stats build-stage)
+(use ledger/model/stats-sources stats-ledger)
 (use ledger/core/stats/merged-builds merged-build)
 
+(use ledger/core/stats/review-windows covered-seconds
+                                      review-window
+                                      review-windows-of)
+
 (use ledger/core/stats/status-timeline status-step steps-of
+                                       timed-step
                                        timed-steps)
 
-(export build-span dispatch-to-merge span-of status-seconds)
+(export build-span dispatch-to-merge span-of stage-seconds)
 
 (defstruct build-span
   :dispatched-at instant
   :merged-at instant
-  :span-steps (vec status-step))
+  :span-steps (vec status-step)
+  :review-windows (vec review-window))
 
 (type span-of
-  (fn ((ref merged-build)
-       (ref (vec status-change)))
+  (fn ((ref merged-build) (ref stats-ledger))
     (option build-span)))
 
-(defn span-of (build changes)
-  (let (steps (steps-of (ref (:build-item build)) changes))
+(defn span-of (build ledger)
+  (let (steps (steps-of (ref (:build-item build))
+                        (ref (:source-changes ledger))))
     (map-some (first-dispatch (ref steps))
       (fn (dispatched-at)
         (->build-span :span-steps (steps-between (ref steps)
                                                  (ref dispatched-at)
                                                  (ref (:merged-at build)))
+                      :review-windows (review-windows-of
+                                        (ref (:build-item build))
+                                        (ref (:source-review-marks ledger))
+                                        (ref (:merged-at build)))
                       :dispatched-at dispatched-at
                       :merged-at (clone (:merged-at build)))))))
 
@@ -37,20 +48,48 @@
   (elapsed (ref (:dispatched-at span))
            (ref (:merged-at span))))
 
-(type status-seconds
-  (fn ((ref build-span) status) int))
+(type stage-seconds
+  (fn ((ref build-span) build-stage) int))
+
+(defn stage-seconds (span stage)
+  (match stage
+    (building (status-seconds span status/dispatched))
+    (awaiting-review (status-seconds span status/reported))
+    (reviewing (reviewing-seconds span))
+    (between-reviews (- (status-seconds span status/in-review)
+                        (reviewing-seconds span)))
+    (fixing (status-seconds span status/fixing))
+    (merging (status-seconds span status/merging))))
 
 (defn status-seconds (span status)
-  (-> (timed-steps (ref (:span-steps span))
-                   (ref (:merged-at span)))
+  (-> (steps-in span status)
       iter
-      (filter (fn (timed)
-                (= (:step-status (:step timed)) status)))
       (map (fn (timed)
              (max 0
                   (:seconds (elapsed (ref (:step-at (:step timed)))
                                      (ref (:step-end timed)))))))
       sum))
+
+(defn reviewing-seconds (span)
+  (-> (steps-in span status/in-review)
+      iter
+      (map (fn (timed)
+             (covered-seconds (ref (:review-windows span))
+                              (ref (:step-at (:step timed)))
+                              (ref (:step-end timed)))))
+      sum))
+
+(type steps-in
+  (fn ((ref build-span) status)
+    (vec timed-step)))
+
+(defn steps-in (span status)
+  (let (timed (timed-steps (ref (:span-steps span))
+                           (ref (:merged-at span))))
+    (collect (map (filter (iter timed)
+                    (fn (step)
+                      (= (:step-status (:step step)) status)))
+                  clone))))
 
 (type first-dispatch
   (fn ((ref (vec status-step)))

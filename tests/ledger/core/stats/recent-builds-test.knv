@@ -1,12 +1,21 @@
 (use support/items id-of work-item)
 (use support/factories/pull-requests a-review on-new-head)
 (use ledger/model ->timestamp kind status)
+
+(use ledger/model/events ->review-mark ->status-change
+                         review-edge)
+
 (use ledger/model/pull-requests review review-kind)
+(use ledger/model/stats build-stage stage-share)
+(use ledger/model/stats-sources ->stats-ledger)
 (use ledger/core/stats/recent-builds recent-builds-of)
 
 (defn merged (id)
   (assoc (work-item id kind/build status/merged)
-         :closed-at (some (->timestamp :value (str "2026-12-02T12:05:00Z")))))
+         :closed-at (some (at "2026-12-02T12:00:00Z"))))
+
+(defn at (text)
+  (->timestamp :value (str text)))
 
 (defn reviewed (item)
   (assoc (a-review) :item (id-of item)))
@@ -15,13 +24,80 @@
 
 (defn of-kind (review kind) (assoc review :kind kind))
 
+(defn ledger-of (changes marks reviews)
+  (->stats-ledger :source-items (vec)
+                  :source-changes changes
+                  :source-review-marks marks
+                  :source-reviews reviews
+                  :source-decisions (vec)))
+
+(defn two-hours-in-review ()
+  (vec (moved status/dispatched "2026-12-02T08:00:00Z")
+       (moved status/in-review "2026-12-02T09:00:00Z")
+       (moved status/merging "2026-12-02T11:00:00Z")
+       (moved status/merged "2026-12-02T12:00:00Z")))
+
+(defn moved (status moved-at)
+  (->status-change :moved-item (id-of "b1")
+                   :moved-at (at moved-at)
+                   :moved-to status))
+
+(defn marked (edge marked-at)
+  (->review-mark :marked-item (id-of "b1")
+                 :marked-at (at marked-at)
+                 :edge edge))
+
+(type share-of
+  (fn ((ref (vec stage-share)) build-stage)
+    float))
+
+(defn share-of (shares stage)
+  (unwrap-or (map-some (find (iter shares)
+                         (fn (share) (= (:stage share) stage)))
+                       (fn (share) (:share share)))
+             -1.0))
+
 (deftest every-review-on-one-head-counts-as-one-round
-  (let (builds (recent-builds-of (ref (vec (merged "b1")))
-                                 (ref (vec))
-                                 (ref (vec (reviewed "b1")
-                                           (of-kind (reviewed "b1")
-                                                    review-kind/design)
-                                           (on-new-head (reviewed "b1"))
-                                           (on-new-head (of-kind (reviewed "b1")
-                                                                 review-kind/design))))))
+  (let (builds (recent-builds-of
+                 (ref (vec (merged "b1")))
+                 (ref (ledger-of
+                        (vec)
+                        (vec)
+                        (vec (reviewed "b1")
+                             (of-kind (reviewed "b1") review-kind/design)
+                             (on-new-head (reviewed "b1"))
+                             (on-new-head (of-kind (reviewed "b1")
+                                                   review-kind/design)))))))
     (assert (= (:median-review-rounds builds) (some 2.0)))))
+
+(deftest a-live-review-session-splits-review-time-into-reviewing-and-between-reviews
+  (let (builds (recent-builds-of
+                 (ref (vec (merged "b1")))
+                 (ref (ledger-of
+                        (two-hours-in-review)
+                        (vec (marked review-edge/opened "2026-12-02T09:45:00Z")
+                             (marked review-edge/closed "2026-12-02T10:15:00Z"))
+                        (vec))))
+        shares (unwrap (clone (:stage-shares builds))))
+    (assert (= (share-of (ref shares) build-stage/reviewing)
+               (/ 1800.0 14400.0)))
+    (assert (= (share-of (ref shares) build-stage/between-reviews)
+               (/ 5400.0 14400.0)))))
+
+(deftest the-phase-shares-name-six-stages-in-order
+  (let (builds (recent-builds-of (ref (vec (merged "b1")))
+                                 (ref (ledger-of (two-hours-in-review)
+                                                 (vec)
+                                                 (vec))))
+        shares (unwrap (clone (:stage-shares builds))))
+    (assert
+      (= (collect (map (iter shares)
+                    (fn (share) (:stage share))))
+         (vec
+           build-stage/building build-stage/awaiting-review
+           build-stage/reviewing build-stage/between-reviews
+           build-stage/fixing build-stage/merging)))
+    (assert (= (-> shares iter
+                   (map (fn (share) (:share share)))
+                   sum)
+               1.0))))
