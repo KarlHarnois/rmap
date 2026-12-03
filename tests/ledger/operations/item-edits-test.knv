@@ -1,21 +1,23 @@
 (use ledger/model/events event-type)
-(use ledger/model kind)
+(use ledger/model ->session kind)
 
-(use ledger/api ->item-edit criteria-input description-input
-                failure-code)
+(use ledger/api criteria-input description-input
+                failure-code parent-edit)
 
-(use ledger/state close-item edit-item show-item)
+(use ledger/state add-proposals close-item edit-item
+                  show-item)
 
 (use support/ledger added-id all-events item-draft
                     refusal-code-of reported-research
                     scratch-ledger)
 
-(defn edit (title priority description)
-  (->item-edit :title title
-               :priority priority
-               :description description
-               :criteria criteria-input/unspecified
-               :exclusive none))
+(use support/payloads columns side side-text)
+(use support/item-edits unchanged-edit)
+(use support/follow-ups draft)
+(use json/value null?)
+
+(defn added-epic (settings)
+  (added-id (ref settings) (item-draft kind/epic)))
 
 (defn shown (settings id)
   (clone (:item (unwrap-ok (show-item (ref settings) id)))))
@@ -23,22 +25,16 @@
 (defn events (settings)
   (unwrap-ok (all-events (ref settings))))
 
-(defn edit-criteria (criteria)
-  (->item-edit :title none
-               :priority none
-               :description description-input/unspecified
-               :criteria criteria
-               :exclusive none))
-
 (deftest an-edit-changes-title-priority-and-description
   (let (settings (scratch-ledger "edit-fields")
         id (added-id (ref settings) (item-draft kind/research))
         _ (unwrap-ok (edit-item (ref settings)
                                 (clone id)
-                                (edit (some (str "new title"))
-                                      (some 4)
-                                      (description-input/text (str
-                                                                "new spec")))))
+                                (assoc (unchanged-edit)
+                                       :title (some (str "new title"))
+                                       :priority (some 4)
+                                       :description (description-input/text (str
+                                                                              "new spec")))))
         item (shown (ref settings) id))
     (assert (= (:title item) (str "new title")))
     (assert (= (:priority item) 4))
@@ -53,7 +49,9 @@
         before (events (ref settings))
         outcome (edit-item (ref settings)
                            (clone id)
-                           (edit none none (description-input/text (str "")))))
+                           (assoc (unchanged-edit)
+                                  :description (description-input/text (str
+                                                                         "")))))
     (assert (= (refusal-code-of outcome)
                (some (str "description-required"))))
     (assert (= (:description (shown (ref settings) id))
@@ -68,9 +66,9 @@
         before (events (ref settings))
         outcome (edit-item (ref settings)
                            (clone id)
-                           (edit none none
-                                 (description-input/from-file (str
-                                                                "/dev/null")))))
+                           (assoc (unchanged-edit)
+                                  :description (description-input/from-file (str
+                                                                              "/dev/null")))))
     (assert (= (refusal-code-of outcome)
                (some (str "description-required"))))
     (assert (= (:description (shown (ref settings) id))
@@ -84,9 +82,8 @@
         before (len (events (ref settings)))
         _ (unwrap-ok (edit-item (ref settings)
                                 (clone id)
-                                (edit (some (str "renamed"))
-                                      none
-                                      description-input/unspecified)))
+                                (assoc (unchanged-edit)
+                                       :title (some (str "renamed")))))
         after (events (ref settings))
         last (unwrap (get after (- (len after) 1))))
     (assert (= (len after) (+ before 1)))
@@ -98,7 +95,7 @@
         before (events (ref settings))
         _ (unwrap-ok (edit-item (ref settings)
                                 (clone id)
-                                (edit none none description-input/unspecified)))
+                                (unchanged-edit)))
         after (events (ref settings)))
     (assert (= (len after) (len before)))))
 
@@ -108,10 +105,8 @@
         _ (unwrap-ok (close-item (ref settings) (clone id))))
     (assert (= (refusal-code-of (edit-item (ref settings)
                                            id
-                                           (edit
-                                             (some (str "again"))
-                                             none
-                                             description-input/unspecified)))
+                                           (assoc (unchanged-edit)
+                                                  :title (some (str "again")))))
                (some (str "item-closed"))))))
 
 (deftest a-closed-item-takes-a-description-edit
@@ -120,9 +115,9 @@
         _ (unwrap-ok (close-item (ref settings) (clone id)))
         _ (unwrap-ok (edit-item (ref settings)
                                 (clone id)
-                                (edit none none
-                                      (description-input/text (str
-                                                                "new spec")))))
+                                (assoc (unchanged-edit)
+                                       :description (description-input/text (str
+                                                                              "new spec")))))
         latest (unwrap (last (events (ref settings)))))
     (assert (= (:description (shown (ref settings) id))
                (some (str "new spec"))))
@@ -131,10 +126,10 @@
 (deftest a-priority-outside-the-range-is-refused
   (let (settings (scratch-ledger "edit-priority-range")
         id (added-id (ref settings) (item-draft kind/research)))
-    (assert (= (refusal-code-of
-                 (edit-item (ref settings)
-                            id
-                            (edit none (some 5) description-input/unspecified)))
+    (assert (= (refusal-code-of (edit-item (ref settings)
+                                           id
+                                           (assoc (unchanged-edit)
+                                                  :priority (some 5))))
                (some (str "priority-out-of-range"))))))
 
 (deftest an-unreadable-description-file-fails
@@ -142,8 +137,9 @@
         id (added-id (ref settings) (item-draft kind/research))
         outcome (edit-item (ref settings)
                            id
-                           (edit none none
-                                 (description-input/from-file (str "/nonexistent/description.txt")))))
+                           (assoc (unchanged-edit)
+                                  :description (description-input/from-file (str
+                                                                              "/nonexistent/description.txt")))))
     (match outcome
       ((err error)
        (assert (= (failure-code (ref error))
@@ -158,8 +154,10 @@
                                                                   (str "second")))))
         _ (unwrap-ok (edit-item (ref settings)
                                 (clone id)
-                                (edit-criteria (criteria-input/values (vec (str "third")
-                                                                           (str "fourth"))))))
+                                (assoc (unchanged-edit)
+                                       :criteria (criteria-input/values (vec
+                                                                          (str "third")
+                                                                          (str "fourth"))))))
         item (shown (ref settings) id))
     (assert (= (:criteria item)
                (vec (str "third") (str "fourth"))))))
@@ -170,7 +168,8 @@
         before (events (ref settings))
         outcome (edit-item (ref settings)
                            (clone id)
-                           (edit-criteria (criteria-input/from-file (str "/dev/null")))))
+                           (assoc (unchanged-edit)
+                                  :criteria (criteria-input/from-file (str "/dev/null")))))
     (assert (= (refusal-code-of outcome)
                (some (str "criteria-required"))))
     (assert (= (:criteria (shown (ref settings) id))
@@ -184,6 +183,81 @@
         _ (unwrap-ok (close-item (ref settings) (clone id)))
         _ (unwrap-ok (edit-item (ref settings)
                                 (clone id)
-                                (edit-criteria (criteria-input/values (vec (str "new criterion")))))))
+                                (assoc (unchanged-edit)
+                                       :criteria (criteria-input/values (vec (str
+                                                                               "new criterion")))))))
     (assert (= (:criteria (shown (ref settings) id))
                (vec (str "new criterion"))))))
+
+(deftest a-parent-edit-moves-an-item-under-an-epic-in-one-event
+  (let (settings (scratch-ledger "edit-parent-move")
+        epic (added-epic (ref settings))
+        id (added-id (ref settings) (item-draft kind/build))
+        before (len (events (ref settings)))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (assoc (unchanged-edit)
+                                       :parent (parent-edit/move-under (clone epic)))))
+        latest (unwrap (last (events (ref settings)))))
+    (assert (= (:parent (shown (ref settings) id))
+               (some (clone epic))))
+    (assert (= (len (events (ref settings)))
+               (+ before 1)))
+    (assert (= (:type latest) event-type/edited))
+    (assert (= (columns (:payload latest))
+               (vec (str "parent_id"))))
+    (assert (null? (ref (side (:payload latest) "parent_id" "old"))))
+    (assert (= (side-text (:payload latest) "parent_id" "new")
+               (some (clone (:value epic)))))))
+
+(deftest a-leave-epic-edit-clears-the-parent-in-one-event
+  (let (settings (scratch-ledger "edit-parent-leave")
+        epic (added-epic (ref settings))
+        id (added-id (ref settings)
+                     (assoc (item-draft kind/build)
+                            :parent (some (clone epic))))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (assoc (unchanged-edit)
+                                       :parent parent-edit/leave-epic)))
+        latest (unwrap (last (events (ref settings)))))
+    (assert (= (:parent (shown (ref settings) id))
+               none))
+    (assert (= (side-text (:payload latest) "parent_id" "old")
+               (some (clone (:value epic)))))
+    (assert (null? (ref (side (:payload latest) "parent_id" "new"))))))
+
+(deftest a-parent-that-is-not-an-epic-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "edit-parent-not-epic")
+        other (added-id (ref settings) (item-draft kind/build))
+        id (added-id (ref settings) (item-draft kind/build))
+        before (len (events (ref settings)))
+        outcome (edit-item (ref settings)
+                           (clone id)
+                           (assoc (unchanged-edit)
+                                  :parent (parent-edit/move-under other))))
+    (assert (= (refusal-code-of outcome)
+               (some (str "parent-not-epic"))))
+    (assert (= (:parent (shown (ref settings) id))
+               none))
+    (assert (= (len (events (ref settings))) before))))
+
+(deftest a-move-under-an-epic-of-an-item-with-an-epic-proposal-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "edit-parent-epic-proposal")
+        epic (added-epic (ref settings))
+        id (reported-research (ref settings))
+        _ (unwrap-ok (add-proposals (ref settings)
+                                    (clone id)
+                                    (->session :name (str "manager"))
+                                    (vec (assoc (draft "rm-next")
+                                                :kind kind/epic))))
+        before (len (events (ref settings)))
+        outcome (edit-item (ref settings)
+                           (clone id)
+                           (assoc (unchanged-edit)
+                                  :parent (parent-edit/move-under epic))))
+    (assert (= (refusal-code-of outcome)
+               (some (str "epic-proposal-under-epic"))))
+    (assert (= (:parent (shown (ref settings) id))
+               none))
+    (assert (= (len (events (ref settings))) before))))

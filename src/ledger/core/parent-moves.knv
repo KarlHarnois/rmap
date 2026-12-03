@@ -1,0 +1,88 @@
+(module
+  "Holds a change of an item's epic, and checks a parent against the ledger.")
+
+(use ledger/model item item-id kind roadmap-id snapshot)
+(use ledger/model/follow-ups follow-up)
+(use ledger/refusal item-refusal refusal)
+(use ledger/core/snapshot existing)
+
+(export check-kind-takes-parent check-parent
+        check-parent-move parent-edit)
+
+(defenum parent-edit
+  keep
+  (move-under item-id)
+  leave-epic)
+
+(type check-parent-move
+  (fn ((ref snapshot)
+       (ref item)
+       (ref (vec follow-up))
+       (ref parent-edit))
+    (result unit refusal)))
+
+(defn check-parent-move (snapshot item proposals parent)
+  (match parent
+    (parent-edit/keep (ok (do)))
+    ((parent-edit/move-under epic-id)
+     (check-move-under snapshot item proposals epic-id))
+    (parent-edit/leave-epic (ok (do)))))
+
+(type check-parent
+  (fn ((ref snapshot)
+       kind
+       (ref roadmap-id)
+       (ref item-id))
+    (result unit refusal)))
+
+(defn check-parent (snapshot kind roadmap-id parent-id)
+  (let-try (_ (check-kind-takes-parent kind
+                                       (ref (some (clone parent-id)))))
+    (check-parent-item (existing snapshot parent-id) roadmap-id)))
+
+(type check-kind-takes-parent
+  (fn (kind (ref (option item-id)))
+    (result unit refusal)))
+
+(defn check-kind-takes-parent (kind parent)
+  (if (and (= kind kind/epic) (some? parent))
+    (err (refusal/item item-refusal/epic-has-parent))
+    (ok (do))))
+
+(type check-parent-item
+  (fn ((result item refusal) (ref roadmap-id))
+    (result unit refusal)))
+
+(defn check-parent-item (found roadmap-id)
+  (let-try (parent found)
+    (cond
+      ((not= (:kind parent) kind/epic)
+       (err (refusal/item (item-refusal/parent-not-epic (clone (:id parent))))))
+      ((not= (ref (:roadmap-id parent)) roadmap-id)
+       (err (refusal/item (item-refusal/parent-in-other-roadmap (clone (:id parent))))))
+      (else (ok (do))))))
+
+(type check-move-under
+  (fn ((ref snapshot)
+       (ref item)
+       (ref (vec follow-up))
+       (ref item-id))
+    (result unit refusal)))
+
+(defn check-move-under (snapshot item proposals epic-id)
+  (let-try (_ (check-parent snapshot
+                            (clone (:kind item))
+                            (ref (:roadmap-id item))
+                            epic-id))
+    (check-no-epic-proposal proposals)))
+
+(type check-no-epic-proposal
+  (fn ((ref (vec follow-up)))
+    (result unit refusal)))
+
+(defn check-no-epic-proposal (proposals)
+  (if (any? proposals
+        (fn (proposal)
+          (= (:kind proposal) kind/epic)))
+    (err (refusal/item item-refusal/epic-proposal-under-epic))
+    (ok (do))))
