@@ -1,10 +1,11 @@
 (module
-  "Holds a time zone by its name and rules, an instant read in a zone, and the UTC offset a zone gives at an instant. States the one rule that turns an instant into local seconds, finds the instant a local day starts, and writes an offset as text.")
+  "Holds a time zone by its name and rules, an instant read in a zone, and the UTC offset a zone gives at an instant. States the one rule that turns an instant into local seconds, finds the instants that show a wall time, and writes an offset as text. A wall time a change skips resolves to the change, and a repeated one starts at its earliest instant.")
 
 (use ledger/model/instants ->instant instant)
 (use ledger/model/calendar seconds-per-day two-digits)
 
 (export ->time-zone ->utc-offset ->zoned-instant
+        first-instant-showing instants-showing
         local-midnight local-seconds offset->text offset-at
         time-zone time-zone-copy utc-offset wall-seconds
         zone-rules zoned-instant)
@@ -70,12 +71,29 @@
   (fn ((ref time-zone) int) instant))
 
 (defn local-midnight (zone day-number)
-  (let (wall (* day-number seconds-per-day)
-        first-guess (- wall (offset-seconds zone wall))
-        second-guess (- wall (offset-seconds zone first-guess)))
-    (->instant :epoch-seconds (if (shows-wall-time? zone second-guess wall)
-                                second-guess
-                                (max first-guess second-guess)))))
+  (first-instant-showing zone (* day-number seconds-per-day)))
+
+(type first-instant-showing
+  (fn ((ref time-zone) int) instant))
+
+(defn first-instant-showing (zone wall)
+  (let (showing (instants-showing zone wall))
+    (unwrap-or (map-some (first (ref showing)) clone)
+               (skipped-wall-change zone wall))))
+
+(type instants-showing
+  (fn ((ref time-zone) int) (vec instant)))
+
+(defn instants-showing (zone wall)
+  (let (candidates (wall-candidates zone wall)
+        showing (collect (filter (copied (ref candidates))
+                           (fn (seconds)
+                             (shows-wall-time? zone (deref seconds) wall)))))
+    (sort! showing)
+    (dedup! showing)
+    (collect (map (iter showing)
+               (fn (seconds)
+                 (->instant :epoch-seconds (deref seconds)))))))
 
 (type offset->text
   (fn ((ref utc-offset)) string))
@@ -98,6 +116,21 @@
   (= (local-seconds zone
                     (ref (->instant :epoch-seconds seconds)))
      wall))
+
+(type skipped-wall-change
+  (fn ((ref time-zone) int) instant))
+
+(defn skipped-wall-change (zone wall)
+  (->instant :epoch-seconds (unwrap-or
+                              (max (copied (ref (wall-candidates zone wall))))
+                              wall)))
+
+(type wall-candidates
+  (fn ((ref time-zone) int) (vec int)))
+
+(defn wall-candidates (zone wall)
+  (vec (- wall (offset-seconds zone (- wall seconds-per-day)))
+       (- wall (offset-seconds zone (+ wall seconds-per-day)))))
 
 (type offset-seconds
   (fn ((ref time-zone) int) int))
