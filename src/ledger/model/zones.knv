@@ -2,7 +2,9 @@
   "Holds a time zone by its name and rules, an instant read in a zone, and the UTC offset a zone gives at an instant. States the one rule that turns an instant into local seconds, finds the instants that show a wall time, and writes an offset as text. A wall time a change skips resolves to the change, and a repeated one starts at its earliest instant.")
 
 (use ledger/model/instants ->instant instant)
-(use ledger/model/calendar seconds-per-day two-digits)
+
+(use ledger/model/calendar minutes-per-hour seconds-per-day
+                           seconds-per-minute two-digits)
 
 (export ->time-zone ->utc-offset ->zoned-instant
         first-instant-showing instants-showing
@@ -16,15 +18,15 @@
   (rust "jiff::Timestamp::from_second({1}).ok().map(|at| {0}.to_offset(at).seconds() as i64)"
     (fn ((ref zone-rules) int) (option int))))
 
+(def change-after
+  (rust "jiff::Timestamp::from_second({1}).ok().and_then(|at| {0}.following(at).next()).map(|change| change.timestamp().as_second())"
+    (fn ((ref zone-rules) int) (option int))))
+
 (def rules-copy
   (rust "{0}.clone()"
     (fn ((ref zone-rules)) zone-rules)))
 
 (def utc-offset-seconds 0)
-
-(def minutes-per-hour 60)
-
-(def seconds-per-minute 60)
 
 (defstruct zoned-instant
   :instant instant
@@ -121,9 +123,12 @@
   (fn ((ref time-zone) int) instant))
 
 (defn skipped-wall-change (zone wall)
-  (->instant :epoch-seconds (unwrap-or
-                              (max (copied (ref (wall-candidates zone wall))))
-                              wall)))
+  (let (before-change (unwrap-or (min (copied (ref (wall-candidates zone
+                                                                    wall))))
+                                 wall))
+    (->instant :epoch-seconds (unwrap-or (change-after (ref (:rules zone))
+                                                       before-change)
+                                         before-change))))
 
 (type wall-candidates
   (fn ((ref time-zone) int) (vec int)))
