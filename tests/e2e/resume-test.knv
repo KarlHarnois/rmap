@@ -1,8 +1,9 @@
 (use json/value copy-of field json json->int json->items
                 json->text)
 
-(use support/rmap database-with-roadmap reported-done
-                  research-id run-rmap text-at)
+(use support/rmap database-with-roadmap error-code reply
+                  reported-done research-id run-rmap
+                  text-at)
 
 (defstruct blocked-ledger
   :database string
@@ -81,6 +82,18 @@
                        (some (str "resume")))))
                 copy-of)))
 
+(type notify
+  (fn ((ref blocked-ledger)
+       (ref str)
+       (ref str))
+    reply))
+
+(defn notify (ledger session kind)
+  (run-rmap (clone (:database ledger))
+            (vec "item" "notify"
+                 (as-str (:build ledger))
+                 "--session" session "--notice" kind)))
+
 (deftest next-names-no-resume-while-a-dependency-is-unfinished
   (let (ledger (blocked-ledger "e2e-resume-waits")
         actions (build-actions (ref ledger)))
@@ -99,3 +112,27 @@
                  (some (str "w1"))))
       (assert (some? (then-some (field (at resumes 0) "report")
                        (fn (id) (json->int id))))))))
+
+(deftest a-resume-notice-to-the-worker-stops-the-resume
+  (let (ledger (blocked-ledger "e2e-resume-notified"))
+    (delivered (ref ledger))
+    (assert (= (:exit-code (notify (ref ledger) "w1" "resume"))
+               0))
+    (assert (empty? (resumes-in (ref (build-actions (ref ledger))))))))
+
+(deftest another-notice-kind-to-the-worker-is-refused
+  (let (ledger (blocked-ledger "e2e-resume-other-kind"))
+    (delivered (ref ledger))
+    (assert (= (error-code (ref (notify (ref ledger) "w1" "stall")))
+               (str "notice-not-manager")))))
+
+(deftest a-resume-notice-to-another-session-is-refused
+  (let (ledger (blocked-ledger "e2e-resume-other-session"))
+    (delivered (ref ledger))
+    (assert (= (error-code (ref (notify (ref ledger) "w2" "resume")))
+               (str "notice-not-manager")))))
+
+(deftest a-resume-notice-before-the-dependency-is-done-is-refused
+  (let (ledger (blocked-ledger "e2e-resume-early"))
+    (assert (= (error-code (ref (notify (ref ledger) "w1" "resume")))
+               (str "notice-not-manager")))))

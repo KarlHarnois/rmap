@@ -1,13 +1,18 @@
 (module
-  "Records that the roadmap's manager was sent a notice of some kind about an item, in one transaction with its event, and shows the item.")
+  "Records that the roadmap's manager, or the worker a resume names, was sent a notice of some kind about an item, in one transaction with its event, and shows the item.")
 
 (use ledger/model item item-id session)
 (use ledger/model/item-notices item-notice)
 (use ledger/model/notice-kinds notice-kind)
 
-(use ledger/core/item-notices check-notice-to-manager
+(use ledger/core/item-notices check-notice-recipient
                               next-item-notice)
 
+(use ledger/core/resumes resumable-reports
+                         resume-recipients)
+
+(use ledger/model/reports ->report-query report-reading)
+(use ledger/sqlite/reports reports-matching)
 (use ledger/core/notice-kinds notice-kind-of)
 (use ledger/core/index index-of with-shown-status)
 (use ledger/core/snapshot existing)
@@ -34,7 +39,10 @@
 (defn notify-item (settings id notified kind)
   (in-transaction settings
     (fn (transaction)
-      (let-try (owner (notifiable-item transaction (ref id) (ref notified))
+      (let-try (owner (notifiable-item transaction
+                                       (ref id)
+                                       (ref notified)
+                                       (ref kind))
                 kind (notice-kind-of (as-str kind)))
         (let-try (_ (store-notice transaction (ref owner) (ref kind)))
           (detail-within (ref (:connection transaction))
@@ -43,16 +51,31 @@
 (type notifiable-item
   (fn ((ref transaction)
        (ref item-id)
-       (ref session))
+       (ref session)
+       (ref string))
     (result item failure)))
 
-(defn notifiable-item (transaction id notified)
+(defn notifiable-item (transaction id notified kind)
   (let-try (snapshot (load-snapshot (ref (:connection transaction)))
             found (existing (ref snapshot) id)
-            manager (manager-of (ref snapshot) (ref found)))
-    (let (shown (with-shown-status (ref (index-of (ref snapshot)))
-                                   (ref found)))
-      (let-try (_ (check-notice-to-manager (ref shown) (ref manager) notified))
+            manager (manager-of (ref snapshot) (ref found))
+            reports (reports-matching
+                      (ref (:connection transaction))
+                      (ref (->report-query
+                             :item (some (clone id))
+                             :reading report-reading/every-report))))
+    (let (index (index-of (ref snapshot))
+          shown (with-shown-status (ref index) (ref found))
+          resumed-workers (resume-recipients (as-str kind)
+                                             (ref (resumable-reports
+                                                    (ref snapshot)
+                                                    (ref index)
+                                                    (ref reports)
+                                                    (ref shown)))))
+      (let-try (_ (check-notice-recipient (ref shown)
+                                          (ref manager)
+                                          notified
+                                          (ref resumed-workers)))
         (ok shown)))))
 
 (type store-notice
