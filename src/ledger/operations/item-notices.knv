@@ -5,14 +5,14 @@
 (use ledger/model/item-notices item-notice)
 (use ledger/model/notice-kinds notice-kind)
 
-(use ledger/core/item-notices check-notice-recipient
+(use ledger/core/item-notices ->notice-recipients
+                              check-notice-recipient
                               next-item-notice)
 
-(use ledger/core/resumes resumable-reports
-                         resume-recipients)
-
-(use ledger/model/reports ->report-query report-reading)
-(use ledger/sqlite/reports reports-matching)
+(use ledger/core/worker-notices worker-recipients)
+(use ledger/core/next next-entry)
+(use ledger/operations/next-listing every-next-entry)
+(use ledger/refusal refusal)
 (use ledger/core/notice-kinds notice-kind-of)
 (use ledger/core/index index-of with-shown-status)
 (use ledger/core/snapshot existing)
@@ -39,44 +39,57 @@
 (defn notify-item (settings id notified kind)
   (in-transaction settings
     (fn (transaction)
-      (let-try (owner (notifiable-item transaction
-                                       (ref id)
-                                       (ref notified)
-                                       (ref kind))
-                kind (notice-kind-of (as-str kind)))
-        (let-try (_ (store-notice transaction (ref owner) (ref kind)))
-          (detail-within (ref (:connection transaction))
-                         (ref id)))))))
+      (let (parsed (notice-kind-of (as-str kind)))
+        (let-try (owner (notifiable-item transaction
+                                         (ref id)
+                                         (ref notified)
+                                         (ref (valid-kind (ref parsed))))
+                  kind parsed)
+          (let-try (_ (store-notice transaction (ref owner) (ref kind)))
+            (detail-within (ref (:connection transaction))
+                           (ref id))))))))
+
+(type valid-kind
+  (fn ((ref (result notice-kind refusal)))
+    (option notice-kind)))
+
+(defn valid-kind (parsed)
+  (match parsed
+    ((ok kind) (some (clone kind)))
+    ((err _) none)))
 
 (type notifiable-item
   (fn ((ref transaction)
        (ref item-id)
        (ref session)
-       (ref string))
+       (ref (option notice-kind)))
     (result item failure)))
 
 (defn notifiable-item (transaction id notified kind)
   (let-try (snapshot (load-snapshot (ref (:connection transaction)))
             found (existing (ref snapshot) id)
             manager (manager-of (ref snapshot) (ref found))
-            reports (reports-matching
-                      (ref (:connection transaction))
-                      (ref (->report-query
-                             :item (some (clone id))
-                             :reading report-reading/every-report))))
-    (let (index (index-of (ref snapshot))
-          shown (with-shown-status (ref index) (ref found))
-          resumed-workers (resume-recipients (as-str kind)
-                                             (ref (resumable-reports
-                                                    (ref snapshot)
-                                                    (ref index)
-                                                    (ref reports)
-                                                    (ref shown)))))
+            entries (every-next-entry (ref (:connection transaction))))
+    (let (shown (with-shown-status (ref (index-of (ref snapshot)))
+                                   (ref found))
+          recipients (->notice-recipients
+                       :manager manager
+                       :workers (workers-for kind (ref entries) id)))
       (let-try (_ (check-notice-recipient (ref shown)
-                                          (ref manager)
-                                          notified
-                                          (ref resumed-workers)))
+                                          (ref recipients)
+                                          notified))
         (ok shown)))))
+
+(type workers-for
+  (fn ((ref (option notice-kind))
+       (ref (vec next-entry))
+       (ref item-id))
+    (vec session)))
+
+(defn workers-for (kind entries id)
+  (match kind
+    ((some present) (worker-recipients present entries id))
+    (none (vec))))
 
 (type store-notice
   (fn ((ref transaction)

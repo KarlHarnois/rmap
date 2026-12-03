@@ -1,0 +1,58 @@
+(module
+  "Decides which blocked reports may resume their item: each from the session that claims it, while a blocked report is still allowed, once every item it comes after is finished and one was delivered after the report.")
+
+(use ledger/model item snapshot timestamp)
+(use ledger/model/reports report report-kind)
+(use ledger/core/blockages waiting-blockers)
+(use ledger/core/index delivered-id? ledger-index)
+(use ledger/core/snapshot blocked-by)
+(use ledger/core/claims claimed-by?)
+(use ledger/core/transitions reportable?)
+(use ledger/core/delivery-times delivered-after?)
+
+(export resumable-reports)
+
+(type resumable-reports
+  (fn ((ref snapshot)
+       (ref ledger-index)
+       (ref (vec report))
+       (ref item))
+    (vec report)))
+
+(defn resumable-reports (snapshot index reports item)
+  (if (waiting-on-dependencies? snapshot index item)
+    (vec)
+    (collect (map (filter (iter reports)
+                    (fn (report)
+                      (and (blocked-by-claimant? report item)
+                           (dependency-delivered-after?
+                             snapshot index item
+                             (ref (:created-at report))))))
+                  clone))))
+
+(defn waiting-on-dependencies? (snapshot index item)
+  (not (empty? (waiting-blockers snapshot index item))))
+
+(type blocked-by-claimant?
+  (fn ((ref report) (ref item)) bool))
+
+(defn blocked-by-claimant? (report item)
+  (and (= (:kind report) report-kind/blocked)
+       (= (ref (:item report))
+          (ref (:id item)))
+       (reportable? item report-kind/blocked)
+       (claimed-by? (ref (:claim item))
+                    (ref (:session report)))))
+
+(type dependency-delivered-after?
+  (fn ((ref snapshot)
+       (ref ledger-index)
+       (ref item)
+       (ref timestamp))
+    bool))
+
+(defn dependency-delivered-after? (snapshot index item at)
+  (any? (iter (blocked-by snapshot (ref (:id item))))
+    (fn (blocker)
+      (and (delivered-id? index blocker)
+           (delivered-after? snapshot blocker at)))))

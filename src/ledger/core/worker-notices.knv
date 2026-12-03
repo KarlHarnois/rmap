@@ -1,0 +1,94 @@
+(module
+  "Names the notice kinds a worker may be sent, each with the action in rmap next whose session takes it, and finds the sessions a notice of a kind may go to about an item.")
+
+(use ledger/model item-id session)
+
+(use ledger/model/notice-kinds notice-kind
+                               resume-notice-kind)
+
+(use ledger/core/actions action next-action)
+(use ledger/core/next-entry next-entry next-item)
+
+(export worker-recipients)
+
+(defstruct worker-notice
+  :kind notice-kind
+  :action action)
+
+(type worker-recipients
+  (fn ((ref notice-kind)
+       (ref (vec next-entry))
+       (ref item-id))
+    (vec session)))
+
+(defn worker-recipients (kind entries id)
+  (let (taken (actions-taking kind)
+        recipients (vec))
+    (for-each (item-actions entries id)
+      (fn (planned)
+        (for-each (taking-sessions (ref taken) planned)
+          (fn (session)
+            (push! recipients (clone session))))))
+    recipients))
+
+(type actions-taking
+  (fn ((ref notice-kind)) (vec action)))
+
+(defn actions-taking (kind)
+  (collect (map (filter (iter (worker-notices))
+                  (fn (notice)
+                    (= (ref (:kind notice)) kind)))
+                (fn (notice) (:action notice)))))
+
+(defn worker-notices ()
+  (vec (->worker-notice :kind (resume-notice-kind)
+                        :action action/resume)))
+
+(type item-actions
+  (fn ((ref (vec next-entry)) (ref item-id))
+    (vec next-action)))
+
+(defn item-actions (entries id)
+  (let (actions (vec))
+    (for-each entries
+      (fn (entry)
+        (for-each (entry-actions-for entry id)
+          (fn (planned)
+            (push! actions (clone planned))))))
+    actions))
+
+(type entry-actions-for
+  (fn ((ref next-entry) (ref item-id))
+    (vec next-action)))
+
+(defn entry-actions-for (entry id)
+  (match entry
+    ((next-entry/listed-item listed) (listed-actions listed id))
+    (_ (vec))))
+
+(type listed-actions
+  (fn ((ref next-item) (ref item-id))
+    (vec next-action)))
+
+(defn listed-actions (listed id)
+  (if (= (ref (:id (:item listed))) id)
+    (clone (:actions listed))
+    (vec)))
+
+(type taking-sessions
+  (fn ((ref (vec action)) (ref next-action))
+    (vec session)))
+
+(defn taking-sessions (taken planned)
+  (if (contains? taken (:action planned))
+    (session-list (ref (:session planned)))
+    (vec)))
+
+(type session-list
+  (fn ((ref (option session)))
+    (vec session)))
+
+(defn session-list (session)
+  (match session
+    ((some present) (vec (clone present)))
+    (none (vec))))

@@ -1,0 +1,68 @@
+(use ledger/model ->session ->timestamp kind status)
+(use ledger/model/reports report-kind)
+(use ledger/core/index index-of)
+(use ledger/core/resumable-reports resumable-reports)
+(use support/reports report-on)
+(use support/items blocks-dep claimed snapshot-of work-item)
+
+(def before-report "2026-01-01T00:00:00Z")
+
+(def after-report "2026-01-05T00:00:00Z")
+
+(defn blocked-build (status)
+  (claimed (work-item "rm-0001" kind/build status)))
+
+(defn dependency (status closed-at)
+  (assoc (work-item "rm-0002" kind/build status)
+         :closed-at (some (->timestamp :value (str closed-at)))))
+
+(defn blocked-report (id)
+  (report-on id "rm-0001" report-kind/blocked))
+
+(defn resumable-with (build dependency reports)
+  (let (snapshot (snapshot-of (vec (clone build) dependency)
+                              (vec (blocks-dep "rm-0001" "rm-0002"))))
+    (resumable-reports (ref snapshot)
+                       (ref (index-of (ref snapshot)))
+                       (ref reports)
+                       (ref build))))
+
+(deftest a-blocked-report-resumes-once-its-dependency-merged-after-it
+  (assert (= (len (resumable-with (blocked-build status/dispatched)
+                                  (dependency status/merged after-report)
+                                  (vec (blocked-report 1))))
+             1)))
+
+(deftest each-blocked-report-may-resume
+  (assert (= (len (resumable-with (blocked-build status/dispatched)
+                                  (dependency status/merged after-report)
+                                  (vec (blocked-report 1) (blocked-report 2))))
+             2)))
+
+(deftest an-unfinished-dependency-holds-the-resume
+  (assert (empty? (resumable-with
+                    (blocked-build status/dispatched)
+                    (work-item "rm-0002" kind/build status/in-review)
+                    (vec (blocked-report 1))))))
+
+(deftest a-dependency-merged-before-the-report-does-not-resume-it
+  (assert (empty? (resumable-with (blocked-build status/dispatched)
+                                  (dependency status/merged before-report)
+                                  (vec (blocked-report 1))))))
+
+(deftest a-report-from-an-earlier-session-does-not-resume
+  (assert (empty? (resumable-with (blocked-build status/dispatched)
+                                  (dependency status/merged after-report)
+                                  (vec (assoc (blocked-report 1)
+                                              :session (->session :name (str "earlier"))))))))
+
+(deftest a-question-does-not-resume
+  (assert (empty? (resumable-with
+                    (blocked-build status/dispatched)
+                    (dependency status/merged after-report)
+                    (vec (report-on 1 "rm-0001" report-kind/question))))))
+
+(deftest an-item-past-dispatched-does-not-resume
+  (assert (empty? (resumable-with (blocked-build status/in-review)
+                                  (dependency status/merged after-report)
+                                  (vec (blocked-report 1))))))

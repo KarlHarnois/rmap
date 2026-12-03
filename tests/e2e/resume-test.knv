@@ -3,7 +3,7 @@
 
 (use support/rmap database-with-roadmap error-code reply
                   reported-done research-id run-rmap
-                  text-at)
+                  run-rmap-text text-at)
 
 (defstruct blocked-ledger
   :database string
@@ -53,6 +53,16 @@
   (fn ((ref blocked-ledger)) (vec json)))
 
 (defn build-actions (ledger)
+  (-> (build-entry ledger)
+      (field "actions")
+      unwrap json->items unwrap iter
+      (map copy-of)
+      collect))
+
+(type build-entry
+  (fn ((ref blocked-ledger)) json))
+
+(defn build-entry (ledger)
   (let (reply (run-rmap (clone (:database ledger))
                         (vec "next"))
         entries (unwrap (json->items (ref (unwrap (field (ref (:json reply))
@@ -61,11 +71,8 @@
         (find (fn (entry)
                 (= (text-field entry "item")
                    (some (clone (:build ledger))))))
-        unwrap
-        (field "actions")
-        unwrap json->items unwrap iter
-        (map copy-of)
-        collect)))
+        (map-some copy-of)
+        unwrap)))
 
 (type text-field
   (fn ((ref json) (ref str))
@@ -94,6 +101,42 @@
                  (as-str (:build ledger))
                  "--session" session "--notice" kind)))
 
+(defn added-id (database args)
+  (text-at (ref (run-rmap (clone database) args))
+           "item" "id"))
+
+(type resume-notice-of
+  (fn ((ref blocked-ledger)) json))
+
+(defn resume-notice-of (ledger)
+  (-> (build-notices ledger)
+      iter
+      (find (fn (notice)
+              (= (text-field notice "kind")
+                 (some (str "resume")))))
+      (map-some copy-of)
+      unwrap))
+
+(type build-notices
+  (fn ((ref blocked-ledger)) (vec json)))
+
+(defn build-notices (ledger)
+  (-> (build-entry ledger)
+      (field "notices")
+      unwrap json->items unwrap iter
+      (map copy-of)
+      collect))
+
+(type resume-text-line
+  (fn ((ref blocked-ledger)) string))
+
+(defn resume-text-line (ledger)
+  (let (output (run-rmap-text (vec "--db" (as-str (:database ledger)) "next")))
+    (-> (lines (as-str (:stdout output)))
+        (find (fn (line) (starts-with? line "resume")))
+        (map-some str)
+        unwrap)))
+
 (deftest next-names-no-resume-while-a-dependency-is-unfinished
   (let (ledger (blocked-ledger "e2e-resume-waits")
         actions (build-actions (ref ledger)))
@@ -113,12 +156,68 @@
       (assert (some? (then-some (field (at resumes 0) "report")
                        (fn (id) (json->int id))))))))
 
-(deftest a-resume-notice-to-the-worker-stops-the-resume
+(deftest a-notified-resume-stays-listed-with-the-notice-count-and-time
   (let (ledger (blocked-ledger "e2e-resume-notified"))
     (delivered (ref ledger))
     (assert (= (:exit-code (notify (ref ledger) "w1" "resume"))
                0))
-    (assert (empty? (resumes-in (ref (build-actions (ref ledger))))))))
+    (assert (= (:exit-code (notify (ref ledger) "w1" "resume"))
+               0))
+    (assert (= (len (resumes-in (ref (build-actions (ref ledger)))))
+               1))
+    (let (notice (resume-notice-of (ref ledger)))
+      (assert (= (json->int (ref (unwrap (field (ref notice) "count"))))
+                 (some 2)))
+      (assert (some? (text-field (ref notice) "notified_at"))))
+    (assert (contains? (resume-text-line (ref ledger))
+                       "(notices resume: 2, last 20"))))
+
+(deftest a-resume-notice-keeps-an-earlier-notice-to-the-manager
+  (let (ledger (blocked-ledger "e2e-resume-beside-stall"))
+    (delivered (ref ledger))
+    (assert (= (:exit-code (notify (ref ledger) "m1" "stall"))
+               0))
+    (assert (= (:exit-code (notify (ref ledger) "w1" "resume"))
+               0))
+    (assert (= (len (build-notices (ref ledger))) 2))))
+
+(deftest a-blocked-build-after-an-epic-resumes-once-an-item-in-it-is-delivered
+  (let (database (database-with-roadmap "e2e-resume-epic")
+        epic (added-id (ref database)
+                       (vec "item" "add" "--roadmap" "road"
+                            "--title" "e" "--kind" "epic"
+                            "--description" "an epic"
+                            "--criterion" "a criterion"))
+        child (added-id (ref database)
+                        (vec "item" "add" "--roadmap" "road"
+                             "--title" "r" "--kind"
+                             "research" "--description"
+                             "a spec" "--criterion"
+                             "a criterion" "--parent"
+                             (as-str epic)))
+        build (added-id (ref database)
+                        (vec "item" "add" "--roadmap" "road"
+                             "--title" "b" "--kind" "build"
+                             "--description" "a spec"
+                             "--criterion" "a criterion"))
+        ledger (->blocked-ledger :database (clone database)
+                                 :build (clone build)
+                                 :dependency (clone child)))
+    (succeeds (ref database)
+              (vec "item" "claim" (as-str build) "--session" "w1"))
+    (succeeds (ref database)
+              (vec "item" "claim" (as-str child) "--session" "s1"))
+    (succeeds (ref database)
+              (vec "dep" "add" (as-str build) (as-str epic)))
+    (succeeds (ref database)
+              (vec "report" "add"
+                   (as-str build)
+                   "--session" "w1" "--kind" "blocked"
+                   "--text" "waiting"))
+    (assert (empty? (resumes-in (ref (build-actions (ref ledger))))))
+    (delivered (ref ledger))
+    (assert (= (len (resumes-in (ref (build-actions (ref ledger)))))
+               1))))
 
 (deftest another-notice-kind-to-the-worker-is-refused
   (let (ledger (blocked-ledger "e2e-resume-other-kind"))
