@@ -1,10 +1,10 @@
 (module
-  "Applies pending migrations in version order, records each version in `PRAGMA user_version` and reports the version it started from.")
+  "Applies pending migrations in version order, records each version in `PRAGMA user_version` and reports the version it started from. A ledger already at the newest version is read without the write lock.")
 
 (use ledger/sqlite/rows int-cell single-row try-each)
 
 (use ledger/sqlite/schema-versions ->schema-versions
-                                   ledger-newer?)
+                                   schema-standing standing)
 
 (use ledger/sqlite/connection ->database-error
                               database-failure
@@ -23,29 +23,41 @@
   :sql string)
 
 (defn migrate (connection migrations)
-  (in-write-transaction connection
-    (fn (locked)
-      (apply-pending-after-version locked migrations))))
+  (let-try (_ (check-unique-versions migrations)
+            stored (schema-version connection))
+    (let (versions (versions-of stored migrations))
+      (match (standing versions)
+        (current (ok stored))
+        (newer (err (too-new-failure versions)))
+        (behind (upgrade-ledger connection migrations))))))
 
 (defn schema-version (connection)
   (let-try (rows (query connection "PRAGMA user_version" (ref (vec)))
             row (single-row (ref rows)))
     (int-cell row 0)))
 
+(defn upgrade-ledger (connection migrations)
+  (in-write-transaction connection
+    (fn (locked)
+      (apply-pending-after-version locked migrations))))
+
 (defn apply-pending-after-version (connection migrations)
-  (let-try (_ (check-unique-versions migrations)
-            current (schema-version connection)
+  (let-try (current (schema-version connection)
             _ (check-not-newer current migrations)
             _ (apply-pending connection
                              (pending-after migrations current)))
     (ok current)))
 
-(defn check-not-newer (current migrations)
-  (let (versions (->schema-versions :ledger current
-                                    :binary (newest-version migrations)))
-    (if (ledger-newer? versions)
-      (err (too-new-failure versions))
-      (ok (do)))))
+(defn check-not-newer (stored migrations)
+  (let (versions (versions-of stored migrations))
+    (match (standing versions)
+      (newer (err (too-new-failure versions)))
+      (current (ok (do)))
+      (behind (ok (do))))))
+
+(defn versions-of (stored migrations)
+  (->schema-versions :ledger stored
+                     :binary (newest-version migrations)))
 
 (defn newest-version (migrations)
   (-> migrations iter
