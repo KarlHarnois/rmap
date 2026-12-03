@@ -123,6 +123,12 @@ INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, 
 INSERT INTO item_proposal_criteria (source_item_id, proposal_id, position, text) VALUES ('rm-0002', 'p1', 0, 'criterion');
 COMMIT;")
 
+(def version-twenty-five-rows
+  "INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
+INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-0002', 'rm-0001', 'old', 'build', 'dispatched', 't');
+INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('w1', 'rm-0002', 'work', 't');
+INSERT INTO reports (id, item_id, session_id, kind, body, created_at, read_at) VALUES (7, 'rm-0002', 1, 'question', 'why?', 't1', 't2');")
+
 (def proposal-row
   "INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, priority, description) VALUES ('rm-0002', 'p1', 0, 'title', 'build', 2, 'desc');")
 
@@ -286,6 +292,31 @@ COMMIT;")
     (unwrap-ok (run-batch (ref connection) version-twenty-rows))
     (unwrap-ok (migrate (ref connection) (migration-sources)))
     connection))
+
+(defn upgraded-from-version-twenty-five (name)
+  (let (connection (opened name))
+    (unwrap-ok (migrate (ref connection) (migrations-through 25)))
+    (unwrap-ok (run-batch (ref connection) version-twenty-five-rows))
+    (unwrap-ok (migrate (ref connection) (migration-sources)))
+    connection))
+
+(deftest the-blocked-reports-migration-keeps-each-report-with-its-id
+  (let (connection (upgraded-from-version-twenty-five "blocked-reports-keep"))
+    (assert (= (row-count (ref connection)
+                          "reports WHERE id = 7 AND kind = 'question' AND read_at = 't2'")
+               1))))
+
+(deftest the-blocked-reports-migration-allows-a-blocked-report
+  (let (connection (upgraded-from-version-twenty-five "blocked-reports-kind"))
+    (assert (ok? (run-batch (ref connection)
+                            "INSERT INTO reports (item_id, session_id, kind, body, created_at) VALUES ('rm-0002', 1, 'blocked', 'waiting', 't3');")))
+    (assert (= (row-count (ref connection) "reports WHERE id = 8") 1))))
+
+(deftest the-blocked-reports-migration-still-refuses-an-unknown-kind
+  (let (connection (upgraded-from-version-twenty-five
+                     "blocked-reports-unknown"))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO reports (item_id, session_id, kind, body, created_at) VALUES ('rm-0002', 1, 'praise', 'nice', 't3');")))))
 
 (deftest the-decision-effects-migration-gives-each-option-an-id-by-its-number
   (let (connection (upgraded-from-version-twenty "effects-option-ids"))

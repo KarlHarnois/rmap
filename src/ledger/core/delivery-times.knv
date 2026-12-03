@@ -1,0 +1,55 @@
+(module
+  "Answers whether an item was delivered after a time: a work item when it closed, an epic when any item in it closed, since an epic's own status is computed and never closes.")
+
+(use ledger/model item item-id snapshot timestamp)
+(use ledger/core/snapshot find-item)
+
+(export delivered-after?)
+
+(type delivered-after?
+  (fn ((ref snapshot)
+       (ref item-id)
+       (ref timestamp))
+    bool))
+
+(defn delivered-after? (snapshot id at)
+  (any? (iter (closings-within snapshot id))
+    (fn (closed)
+      (> (:value closed) (:value at)))))
+
+(type closings-within
+  (fn ((ref snapshot) (ref item-id))
+    (vec timestamp)))
+
+(defn closings-within (snapshot id)
+  (let (closings (as-closings (own-closing snapshot id)))
+    (for-each (children-of snapshot id)
+      (fn (child)
+        (for-each (closings-within snapshot (ref (:id child)))
+          (fn (closed)
+            (push! closings (clone closed))))))
+    closings))
+
+(type own-closing
+  (fn ((ref snapshot) (ref item-id))
+    (option timestamp)))
+
+(defn own-closing (snapshot id)
+  (then-some (find-item snapshot id)
+    (fn (item) (clone (:closed-at item)))))
+
+(defn as-closings (closing)
+  (match closing
+    ((some closed) (vec closed))
+    (none (vec))))
+
+(type children-of
+  (fn ((ref snapshot) (ref item-id))
+    (vec item)))
+
+(defn children-of (snapshot id)
+  (collect (map (filter (iter (:items snapshot))
+                  (fn (item)
+                    (= (ref (:parent item))
+                       (ref (some (clone id))))))
+                clone)))

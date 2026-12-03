@@ -4,8 +4,8 @@
                                      a-review)
 
 (use ledger/model ->decision-id ->item-id ->roadmap-id
-                  ->session decision-status item kind origin
-                  session-kind status)
+                  ->session ->timestamp decision-status item
+                  kind origin session-kind status)
 
 (use support/factories/criteria a-criterion-verdict)
 (use ledger/model/criteria criterion-result)
@@ -63,7 +63,8 @@
                 :criterion-verdicts (vec)
                 :live-reviews (vec)
                 :rulings (vec)
-                :item-notices (vec)))
+                :item-notices (vec)
+                :blocked-reports (vec)))
 
 (defn ids-of (listed)
   (collect (map (filter (iter listed) item-listed?)
@@ -134,7 +135,8 @@
                               :criterion-verdicts verdicts
                               :live-reviews live-reviews
                               :rulings (vec)
-                              :item-notices (vec)))
+                              :item-notices (vec)
+                              :blocked-reports (vec)))
            (ref (vec))))
 
 (defn approved-deliveries ()
@@ -143,7 +145,8 @@
                 :criterion-verdicts (vec)
                 :live-reviews (vec)
                 :rulings (vec)
-                :item-notices (vec)))
+                :item-notices (vec)
+                :blocked-reports (vec)))
 
 (defn pull-request-with (verdict)
   (pull-request-with-review first-sha first-sha verdict))
@@ -249,6 +252,21 @@
 (defn criterion-build ()
   (assoc (claimed (work-item "rm-0001" kind/build status/in-review))
          :criteria (vec (str "a criterion"))))
+
+(defn blocked-build-actions (dependency-status)
+  (let (build (claimed (work-item "rm-0001" kind/build status/dispatched))
+        dependency (assoc (work-item "rm-0002" kind/build dependency-status)
+                          :closed-at (some (->timestamp :value (str "2026-01-05T00:00:00Z"))))
+        listed (next-of (ref (snapshot-of (vec build dependency)
+                                          (vec (blocks-dep "rm-0001"
+                                                           "rm-0002"))))
+                        (ref (vec (road)))
+                        (ref (assoc (reports-only (vec))
+                                    :blocked-reports (vec (report-on 1
+                                                                     "rm-0001"
+                                                                     report-kind/blocked))))
+                        (ref (vec))))
+    (entry-actions (at listed 0))))
 
 (deftest an-open-ready-item-is-not-listed
   (assert (empty? (next-in
@@ -604,8 +622,21 @@
                                            :criterion-verdicts (vec)
                                            :live-reviews (vec)
                                            :rulings (vec)
-                                           :item-notices (vec)))
+                                           :item-notices (vec)
+                                           :blocked-reports (vec)))
                         (ref (vec)))
         planned (clone (at (entry-actions (at listed 0)) 0)))
     (assert (= (:action planned) action/review))
     (assert (= (:actor planned) actor/controller))))
+
+(deftest a-blocked-build-whose-dependency-merged-lists-a-resume-for-its-worker
+  (let (actions (blocked-build-actions status/merged))
+    (assert (= (len actions) 2))
+    (assert (= (:action (at actions 1)) action/resume))
+    (assert (= (:actor (at actions 1)) actor/worker))
+    (assert (= (:session (at actions 1)) (worker)))))
+
+(deftest a-blocked-build-with-an-unfinished-dependency-only-waits
+  (let (actions (blocked-build-actions status/in-review))
+    (assert (= (len actions) 1))
+    (assert (= (:action (at actions 0)) action/wait))))

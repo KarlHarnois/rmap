@@ -1,13 +1,18 @@
 (module
-  "Records that the roadmap's manager was sent a notice of some kind about an item, in one transaction with its event, and shows the item.")
+  "Records that the roadmap's manager, or the worker a resume names, was sent a notice of some kind about an item, in one transaction with its event, and shows the item.")
 
 (use ledger/model item item-id session)
 (use ledger/model/item-notices item-notice)
 (use ledger/model/notice-kinds notice-kind)
 
-(use ledger/core/item-notices check-notice-to-manager
+(use ledger/core/item-notices ->notice-recipients
+                              check-notice-recipient
                               next-item-notice)
 
+(use ledger/core/worker-notices worker-recipients)
+(use ledger/core/next next-entry)
+(use ledger/operations/next-listing every-next-entry)
+(use ledger/refusal refusal)
 (use ledger/core/notice-kinds notice-kind-of)
 (use ledger/core/index index-of with-shown-status)
 (use ledger/core/snapshot existing)
@@ -34,26 +39,57 @@
 (defn notify-item (settings id notified kind)
   (in-transaction settings
     (fn (transaction)
-      (let-try (owner (notifiable-item transaction (ref id) (ref notified))
-                kind (notice-kind-of (as-str kind)))
-        (let-try (_ (store-notice transaction (ref owner) (ref kind)))
-          (detail-within (ref (:connection transaction))
-                         (ref id)))))))
+      (let (parsed (notice-kind-of (as-str kind)))
+        (let-try (owner (notifiable-item transaction
+                                         (ref id)
+                                         (ref notified)
+                                         (ref (valid-kind (ref parsed))))
+                  kind parsed)
+          (let-try (_ (store-notice transaction (ref owner) (ref kind)))
+            (detail-within (ref (:connection transaction))
+                           (ref id))))))))
+
+(type valid-kind
+  (fn ((ref (result notice-kind refusal)))
+    (option notice-kind)))
+
+(defn valid-kind (parsed)
+  (match parsed
+    ((ok kind) (some (clone kind)))
+    ((err _) none)))
 
 (type notifiable-item
   (fn ((ref transaction)
        (ref item-id)
-       (ref session))
+       (ref session)
+       (ref (option notice-kind)))
     (result item failure)))
 
-(defn notifiable-item (transaction id notified)
+(defn notifiable-item (transaction id notified kind)
   (let-try (snapshot (load-snapshot (ref (:connection transaction)))
             found (existing (ref snapshot) id)
-            manager (manager-of (ref snapshot) (ref found)))
+            manager (manager-of (ref snapshot) (ref found))
+            entries (every-next-entry (ref (:connection transaction))))
     (let (shown (with-shown-status (ref (index-of (ref snapshot)))
-                                   (ref found)))
-      (let-try (_ (check-notice-to-manager (ref shown) (ref manager) notified))
+                                   (ref found))
+          recipients (->notice-recipients
+                       :manager manager
+                       :workers (workers-for kind (ref entries) id)))
+      (let-try (_ (check-notice-recipient (ref shown)
+                                          (ref recipients)
+                                          notified))
         (ok shown)))))
+
+(type workers-for
+  (fn ((ref (option notice-kind))
+       (ref (vec next-entry))
+       (ref item-id))
+    (vec session)))
+
+(defn workers-for (kind entries id)
+  (match kind
+    ((some present) (worker-recipients present entries id))
+    (none (vec))))
 
 (type store-notice
   (fn ((ref transaction)
