@@ -1,0 +1,118 @@
+(use json/value copy-of field json json->items json->text)
+
+(use support/rmap database-with-roadmap error-code run-rmap
+                  run-rmap-text run-rmap-with-stdin text-at)
+
+(use support/decision-commands proposed-decision)
+
+(def proposal
+  "{\"title\": \"Where do sessions live?\", \"context\": \"Sessions must survive a restart.\", \"options\": [{\"title\": \"Postgres\"}, {\"title\": \"Redis\"}], \"recommendation\": {\"option\": 1, \"reason\": \"Postgres already runs.\"}}")
+
+(defn blocking-id (database)
+  (let (build (run-rmap (clone database)
+                        (vec "item" "add" "--roadmap" "road"
+                             "--title" "b" "--kind" "build"
+                             "--description" "a spec"
+                             "--criterion" "a criterion"))
+        reply (run-rmap-with-stdin (clone database)
+                                   (vec (str "decision")
+                                        (str "propose")
+                                        (str "--roadmap")
+                                        (str "road")
+                                        (str "--file")
+                                        (str "-")
+                                        (str "--blocks")
+                                        (text-at (ref build) "item" "id"))
+                                   (str proposal)))
+    (assert (= (:exit-code reply) 0))
+    (text-at (ref reply) "decision" "id")))
+
+(defn rejected (database id)
+  (assert (= (:exit-code
+               (run-rmap
+                 (clone database)
+                 (vec "decision" "reject" (as-str id) "--reason" "Not now.")))
+             0)))
+
+(type replan-in (fn ((ref json)) json))
+
+(defn replan-in (reply)
+  (let (entry (copy-of (unwrap (first (unwrap (json->items (ref (unwrap (field
+                                                                          reply
+                                                                          "next")))))))))
+    (-> (unwrap (json->items (ref (unwrap (field (ref entry) "actions")))))
+        iter
+        (find (fn (action)
+                (= (json->text (ref (unwrap (field action "action"))))
+                   (some (str "replan")))))
+        (map-some copy-of)
+        unwrap)))
+
+(defn notify (database id session kind)
+  (run-rmap (clone database)
+            (vec "decision" "notify"
+                 (as-str id)
+                 "--session" session "--notice" kind)))
+
+(deftest a-replan-notice-shows-on-the-replan-of-a-rejected-decision
+  (let (database (database-with-roadmap "e2e-decision-replan-notice")
+        id (blocking-id (ref database)))
+    (rejected (ref database) (ref id))
+    (assert (= (:exit-code (notify (ref database) (ref id) "m1" "replan"))
+               0))
+    (let (replan (replan-in (ref (:json (run-rmap (clone database)
+                                                  (vec "next"))))))
+      (assert (some? (json->text (ref (unwrap (field (ref replan)
+                                                     "notified_at"))))))
+      (assert (= (json->text (ref (unwrap (field (ref replan) "actor"))))
+                 (some (str "manager")))))
+    (assert (contains? (clone (:stdout (run-rmap-text (vec "--db"
+                                                           (as-str database)
+                                                           "next"))))
+                       "replan (notified 20"))))
+
+(deftest a-replan-notice-about-a-rejected-decision-that-holds-no-item-is-refused
+  (let (database (database-with-roadmap "e2e-decision-replan-none")
+        id (proposed-decision (ref database)
+                              "e2e-decision-replan-proposed"))
+    (rejected (ref database) (ref id))
+    (let (reply (notify (ref database) (ref id) "m1" "replan"))
+      (assert (= (:exit-code reply) 1))
+      (assert (= (error-code (ref reply))
+                 (str "notice-decision-settled"))))))
+
+(deftest another-notice-about-a-rejected-decision-awaiting-a-replan-is-refused
+  (let (database (database-with-roadmap "e2e-decision-replan-other")
+        id (blocking-id (ref database)))
+    (rejected (ref database) (ref id))
+    (let (reply (notify (ref database) (ref id) "m1" "ask"))
+      (assert (= (:exit-code reply) 1))
+      (assert (= (error-code (ref reply))
+                 (str "notice-decision-settled"))))))
+
+(deftest a-replan-notice-to-another-session-is-refused
+  (let (database (database-with-roadmap "e2e-decision-replan-worker")
+        id (blocking-id (ref database)))
+    (rejected (ref database) (ref id))
+    (let (reply (notify (ref database) (ref id) "worker" "replan"))
+      (assert (= (:exit-code reply) 1))
+      (assert (= (error-code (ref reply))
+                 (str "notice-not-manager"))))))
+
+(deftest an-invalid-kind-about-a-rejected-decision-awaiting-a-replan-is-settled
+  (let (database (database-with-roadmap "e2e-decision-replan-invalid")
+        id (blocking-id (ref database)))
+    (rejected (ref database) (ref id))
+    (let (reply (notify (ref database) (ref id) "m1" "Not-A-Kind"))
+      (assert (= (:exit-code reply) 1))
+      (assert (= (error-code (ref reply))
+                 (str "notice-decision-settled"))))))
+
+(deftest an-invalid-kind-about-a-proposed-decision-is-refused-as-invalid
+  (let (database (database-with-roadmap "e2e-decision-kind-invalid")
+        id (proposed-decision (ref database)
+                              "e2e-decision-kind-invalid-doc")
+        reply (notify (ref database) (ref id) "m1" "Not-A-Kind"))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "notice-kind-invalid")))))

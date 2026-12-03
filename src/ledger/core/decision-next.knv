@@ -1,14 +1,21 @@
 (module
-  "Builds the next entries for proposed decisions, with the notices about them sent to the manager, for rejected decisions awaiting a replan and for settled decisions the manager has not read.")
+  "Builds the next entries for proposed decisions, with the notices about them sent to the manager, for rejected decisions awaiting a replan while they hold an unfinished item, with the replan notice taken from their notices, and for settled decisions the manager has not read.")
 
-(use ledger/model decision-id decision-status roadmap)
+(use ledger/model decision-id decision-status roadmap
+                  snapshot)
+
 (use ledger/model/decisions decision decision-option)
-(use ledger/model/decision-notices decision-notice)
+
+(use ledger/model/decision-notices decision-notice
+                                   kind-notice)
+
+(use ledger/model/notice-kinds replan?)
 
 (use ledger/core/actions action next-action planned
                          planned-delivery)
 
 (use ledger/core/manager-reads awaited-read-of)
+(use ledger/core/decision-replans replan-due?)
 
 (export ->decision-next decision-entries decision-next)
 
@@ -21,18 +28,26 @@
   :actions (vec next-action)
   :notices (vec decision-notice))
 
-(defn decision-entries (roadmap decisions)
-  (collect (map (iter (listed-in roadmap decisions))
-             (fn (decision) (entry-of roadmap decision)))))
+(type decision-entries
+  (fn ((ref snapshot)
+       (ref roadmap)
+       (ref (vec decision)))
+    (vec decision-next)))
+
+(defn decision-entries (snapshot roadmap decisions)
+  (collect (map (iter (listed-in snapshot roadmap decisions))
+             (fn (decision) (entry-of snapshot roadmap decision)))))
 
 (type listed-in
-  (fn ((ref roadmap) (ref (vec decision)))
+  (fn ((ref snapshot)
+       (ref roadmap)
+       (ref (vec decision)))
     (vec decision)))
 
-(defn listed-in (roadmap decisions)
+(defn listed-in (snapshot roadmap decisions)
   (let (chosen (collect (map (filter (iter decisions)
                                (fn (decision)
-                                 (and (listed? decision)
+                                 (and (listed? snapshot decision)
                                       (= (:roadmap-id decision)
                                          (:id roadmap)))))
                              clone)))
@@ -42,31 +57,35 @@
     chosen))
 
 (type listed?
-  (fn ((ref decision)) bool))
+  (fn ((ref snapshot) (ref decision))
+    bool))
 
-(defn listed? (decision)
-  (not (empty? (listed-actions decision))))
+(defn listed? (snapshot decision)
+  (not (empty? (listed-actions snapshot decision))))
 
 (type entry-of
-  (fn ((ref roadmap) (ref decision))
+  (fn ((ref snapshot)
+       (ref roadmap)
+       (ref decision))
     decision-next))
 
-(defn entry-of (roadmap decision)
+(defn entry-of (snapshot roadmap decision)
   (->decision-next :decision (clone (:id decision))
                    :roadmap (clone roadmap)
                    :status (:status decision)
                    :title (clone (:title decision))
                    :options (clone (:options decision))
-                   :actions (listed-actions decision)
+                   :actions (listed-actions snapshot decision)
                    :notices (clone (:notices decision))))
 
 (type listed-actions
-  (fn ((ref decision)) (vec next-action)))
+  (fn ((ref snapshot) (ref decision))
+    (vec next-action)))
 
-(defn listed-actions (decision)
+(defn listed-actions (snapshot decision)
   (match (:status decision)
     (proposed (or-asked (delivery-actions decision) decision))
-    (rejected (with-replan (delivery-actions decision)))
+    (rejected (with-replan (delivery-actions decision) snapshot decision))
     (_ (delivery-actions decision))))
 
 (type delivery-actions
@@ -83,10 +102,29 @@
     (vec (planned (ask-action decision) none none))
     deliveries))
 
-(defn with-replan (actions)
-  (let (listed actions)
-    (push! listed (planned action/replan none none))
-    listed))
+(defn with-replan (actions snapshot decision)
+  (if (replan-due? snapshot decision)
+    (let (listed actions)
+      (push! listed (replan-action decision))
+      listed)
+    actions))
+
+(type replan-action
+  (fn ((ref decision)) next-action))
+
+(defn replan-action (decision)
+  (assoc (planned action/replan none none)
+         :kind-notice (some (sent-replan (ref (:notices decision))))))
+
+(type sent-replan
+  (fn ((ref (vec decision-notice)))
+    kind-notice))
+
+(defn sent-replan (notices)
+  (match (find (iter notices)
+           (fn (sent) (replan? (ref (:kind sent)))))
+    ((some sent) (kind-notice/sent (clone sent)))
+    (none kind-notice/unsent)))
 
 (defn ask-action (decision)
   (match (:asked-at decision)

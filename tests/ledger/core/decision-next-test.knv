@@ -1,5 +1,12 @@
-(use ledger/model ->decision-id ->roadmap-id ->session
-                  ->timestamp decision-status)
+(use ledger/model ->decision-id ->item-id ->roadmap-id
+                  ->session ->timestamp decision-status kind
+                  status)
+
+(use ledger/model/decisions decision)
+(use ledger/model/notice-kinds ->notice-kind)
+
+(use ledger/model/decision-notices ->decision-notice
+                                   kind-notice)
 
 (use ledger/core/actions action actor next-action)
 (use ledger/model/deliveries ->manager-read delivery notice)
@@ -9,13 +16,32 @@
                                decision-next)
 
 (use support/decisions sample-decision)
-(use support/items roadmap-of)
+(use support/items roadmap-of snapshot-of work-item)
 
 (defn decision-with (id status created)
   (assoc (sample-decision status)
          :id (->decision-id :value (str id))
          :created-at (->timestamp :value (str created))
          :asked-at none))
+
+(defn notice-of (kind at)
+  (->decision-notice :decision (->decision-id :value (str "rm-d1"))
+                     :kind (->notice-kind :value (str kind))
+                     :count 1
+                     :notified-at (->timestamp :value (str at))))
+
+(defn no-items ()
+  (snapshot-of (vec) (vec)))
+
+(defn open-build ()
+  (work-item "rm-0001" kind/build status/open))
+
+(type holding
+  (fn (decision (ref str)) decision))
+
+(defn holding (decision id)
+  (assoc decision
+         :blocks (vec (->item-id :value (str id)))))
 
 (defn asked (decision at)
   (assoc decision
@@ -53,7 +79,9 @@
                        (decision-with "rm-d1"
                                       decision-status/proposed
                                       "2026-01-01T00:00:00Z")))
-    (assert (= (entry-ids (ref (decision-entries (ref road) (ref decisions))))
+    (assert (= (entry-ids (ref (decision-entries (ref (no-items))
+                                                 (ref road)
+                                                 (ref decisions))))
                (vec (str "rm-d1") (str "rm-d2"))))))
 
 (deftest settled-decisions-other-than-rejected-become-no-entry
@@ -67,14 +95,18 @@
                        (decision-with "rm-d4"
                                       decision-status/superseded
                                       "2026-01-01T00:00:00Z")))
-    (assert (empty? (decision-entries (ref road) (ref decisions))))))
+    (assert (empty? (decision-entries (ref (no-items))
+                                      (ref road)
+                                      (ref decisions))))))
 
 (deftest an-unasked-decision-asks-the-manager
   (let (road (roadmap-of "rm-road" "manager")
         decisions (vec (decision-with "rm-d1"
                                       decision-status/proposed
                                       "2026-01-01T00:00:00Z"))
-        entry (entry-by (decision-entries (ref road) (ref decisions))
+        entry (entry-by (decision-entries (ref (no-items))
+                                          (ref road)
+                                          (ref decisions))
                         "rm-d1"))
     (assert (= (:action (sole-action entry)) action/ask))))
 
@@ -84,7 +116,9 @@
                                              decision-status/proposed
                                              "2026-01-01T00:00:00Z")
                               "2026-01-02T00:00:00Z"))
-        entry (entry-by (decision-entries (ref road) (ref decisions))
+        entry (entry-by (decision-entries (ref (no-items))
+                                          (ref road)
+                                          (ref decisions))
                         "rm-d1"))
     (assert (= (:action (sole-action entry)) action/await-decision))))
 
@@ -94,7 +128,8 @@
                                   decision-status/proposed
                                   "2026-01-01T00:00:00Z"))
     (assert (= (:item standalone) none))
-    (assert (= (entry-ids (ref (decision-entries (ref road)
+    (assert (= (entry-ids (ref (decision-entries (ref (no-items))
+                                                 (ref road)
                                                  (ref (vec standalone)))))
                (vec (str "rm-d1"))))))
 
@@ -104,7 +139,8 @@
                                     decision-status/proposed
                                     "2026-01-01T00:00:00Z")
                      :roadmap-id (->roadmap-id (str "rm-other"))))
-    (assert (empty? (decision-entries (ref road)
+    (assert (empty? (decision-entries (ref (no-items))
+                                      (ref road)
                                       (ref (vec other)))))))
 
 (deftest a-settled-decision-the-manager-has-not-read-is-listed-for-delivery
@@ -114,7 +150,8 @@
                                      "2026-01-01T00:00:00Z")
                       :delivery (due-to (ref (->session :name (str
                                                                 "manager")))))
-        entries (decision-entries (ref road)
+        entries (decision-entries (ref (no-items))
+                                  (ref road)
                                   (ref (vec unread)))
         planned (sole-action (ref (entry-by (ref entries) "rm-d1"))))
     (assert (= (:action planned) action/deliver-decision))
@@ -123,16 +160,39 @@
                (some (->session :name (str "manager")))))
     (assert (= (:notice planned) (some notice/unsent)))))
 
-(deftest a-rejected-decision-awaits-the-managers-replan
+(deftest a-rejected-decision-that-holds-an-open-item-awaits-the-managers-replan
   (let (road (roadmap-of "rm-road" "manager")
-        decisions (vec (decision-with "rm-d1"
-                                      decision-status/rejected
-                                      "2026-01-01T00:00:00Z"))
-        planned (sole-action (ref (entry-by (decision-entries (ref road)
+        decisions (vec (holding (decision-with "rm-d1"
+                                               decision-status/rejected
+                                               "2026-01-01T00:00:00Z")
+                                "rm-0001"))
+        planned (sole-action (ref (entry-by (decision-entries (ref (snapshot-of
+                                                                     (vec (open-build))
+                                                                     (vec)))
+                                                              (ref road)
                                                               (ref decisions))
                                             "rm-d1"))))
     (assert (= (:action planned) action/replan))
-    (assert (= (:actor planned) actor/manager))))
+    (assert (= (:actor planned) actor/manager))
+    (assert (= (:notice planned) none))
+    (assert (= (:kind-notice planned) (some kind-notice/unsent)))))
+
+(deftest a-replan-shows-the-replan-notice-of-its-decision
+  (let (road (roadmap-of "rm-road" "manager")
+        decisions (vec (assoc (holding (decision-with "rm-d1"
+                                                      decision-status/rejected
+                                                      "2026-01-01T00:00:00Z")
+                                       "rm-0001")
+                              :notices (vec (notice-of "ask" "t1")
+                                            (notice-of "replan" "t2"))))
+        planned (sole-action (ref (entry-by (decision-entries (ref (snapshot-of
+                                                                     (vec (open-build))
+                                                                     (vec)))
+                                                              (ref road)
+                                                              (ref decisions))
+                                            "rm-d1"))))
+    (assert (= (:kind-notice planned)
+               (some (kind-notice/sent (notice-of "replan" "t2")))))))
 
 (deftest an-unread-rejected-decision-is-delivered-then-replanned
   (let (road (roadmap-of "rm-road" "manager")
@@ -141,12 +201,49 @@
                                      "2026-01-01T00:00:00Z")
                       :delivery (due-to (ref (->session :name (str
                                                                 "manager")))))
-        entry (entry-by (decision-entries (ref road)
-                                          (ref (vec unread)))
+        entry (entry-by (decision-entries
+                          (ref (snapshot-of (vec (open-build)) (vec)))
+                          (ref road)
+                          (ref (vec (holding unread "rm-0001"))))
                         "rm-d1"))
     (assert (= (collect (map (iter (:actions entry))
                           (fn (planned) (:action planned))))
                (vec action/deliver-decision action/replan)))))
+
+(deftest a-rejected-decision-that-holds-no-item-is-not-listed
+  (let (road (roadmap-of "rm-road" "manager")
+        decisions (vec (decision-with "rm-d1"
+                                      decision-status/rejected
+                                      "2026-01-01T00:00:00Z")))
+    (assert (empty? (decision-entries (ref (no-items))
+                                      (ref road)
+                                      (ref decisions))))))
+
+(deftest a-rejected-decision-whose-held-items-finished-is-not-listed
+  (let (road (roadmap-of "rm-road" "manager")
+        merged (work-item "rm-0001" kind/build status/merged)
+        decisions (vec (holding (decision-with "rm-d1"
+                                               decision-status/rejected
+                                               "2026-01-01T00:00:00Z")
+                                "rm-0001")))
+    (assert (empty? (decision-entries (ref (snapshot-of (vec merged) (vec)))
+                                      (ref road)
+                                      (ref decisions))))))
+
+(deftest an-unread-rejected-decision-that-holds-no-item-is-only-delivered
+  (let (road (roadmap-of "rm-road" "manager")
+        unread (assoc (decision-with "rm-d1"
+                                     decision-status/rejected
+                                     "2026-01-01T00:00:00Z")
+                      :delivery (due-to (ref (->session :name (str
+                                                                "manager")))))
+        entry (entry-by (decision-entries (ref (no-items))
+                                          (ref road)
+                                          (ref (vec unread)))
+                        "rm-d1"))
+    (assert (= (collect (map (iter (:actions entry))
+                          (fn (planned) (:action planned))))
+               (vec action/deliver-decision)))))
 
 (deftest a-settled-decision-the-manager-has-read-is-not-listed
   (let (road (roadmap-of "rm-road" "manager")
@@ -157,5 +254,6 @@
                                                :session (->session :name (str "manager"))
                                                :at (->timestamp :value (str "2026-01-02T00:00:00Z"))
                                                :notice notice/unsent))))
-    (assert (empty? (decision-entries (ref road)
+    (assert (empty? (decision-entries (ref (no-items))
+                                      (ref road)
                                       (ref (vec read)))))))
