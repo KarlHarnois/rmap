@@ -1,17 +1,19 @@
-(use ledger/model ->decision-id ->session ->timestamp
-                  decision-status)
+(use ledger/model ->decision-id ->item-id ->session
+                  ->timestamp decision-status kind session
+                  status)
 
+(use ledger/model/decisions decision)
 (use ledger/model/notice-kinds ->notice-kind)
 (use ledger/model/decision-notices ->decision-notice)
 
-(use ledger/core/decision-notices check-decision-notice
+(use ledger/core/decision-notices ->decision-notice-request
+                                  check-decision-notice
+                                  decision-notice-request
                                   next-decision-notice)
 
 (use ledger/refusal delivery-refusal refusal)
 (use support/decisions sample-decision)
-
-(defn manager ()
-  (->session :name (str "manager")))
+(use support/items snapshot-of work-item)
 
 (defn notice-of (count value)
   (->decision-notice :decision (->decision-id :value (str "rm-d001"))
@@ -19,23 +21,91 @@
                      :count count
                      :notified-at (->timestamp :value (str value))))
 
+(type request-for
+  (fn (decision (ref str) session) decision-notice-request))
+
+(defn request-for (decision kind notified)
+  (->decision-notice-request :decision decision
+                             :kind (some (->notice-kind :value (str kind)))
+                             :manager (manager)
+                             :notified notified))
+
+(defn manager ()
+  (->session :name (str "manager")))
+
+(defn no-items ()
+  (snapshot-of (vec) (vec)))
+
+(defn held-build ()
+  (snapshot-of (vec (work-item "rm-0001" kind/build status/open))
+               (vec)))
+
+(defn rejected-holding-build ()
+  (assoc (sample-decision decision-status/rejected)
+         :blocks (vec (->item-id :value (str "rm-0001")))))
+
+(defn settled ()
+  (refusal/delivery (delivery-refusal/notice-decision-settled (->decision-id
+                                                                :value (str "rm-d001")))))
+
 (deftest the-manager-may-be-sent-a-notice-about-a-proposed-decision
-  (assert (ok? (check-decision-notice (ref (sample-decision
-                                             decision-status/proposed))
-                                      (ref (manager))
-                                      (ref (manager))))))
+  (assert (ok? (check-decision-notice (ref (no-items))
+                                      (ref (request-for (sample-decision decision-status/proposed)
+                                                        "ask"
+                                                        (manager)))))))
 
 (deftest a-notice-about-a-settled-decision-is-refused
-  (assert (= (unwrap-err (check-decision-notice (ref (sample-decision decision-status/accepted))
-                                                (ref (manager))
-                                                (ref (manager))))
-             (refusal/delivery (delivery-refusal/notice-decision-settled
-                                 (->decision-id :value (str "rm-d001")))))))
+  (assert (= (unwrap-err (check-decision-notice (ref (no-items))
+                                                (ref (request-for (sample-decision
+                                                                    decision-status/accepted)
+                                                                  "ask"
+                                                                  (manager)))))
+             (settled))))
 
 (deftest a-notice-to-another-session-is-refused
-  (assert (= (unwrap-err (check-decision-notice (ref (sample-decision decision-status/proposed))
-                                                (ref (manager))
-                                                (ref (->session :name (str "worker")))))
+  (assert (= (unwrap-err (check-decision-notice (ref (no-items))
+                                                (ref (request-for
+                                                       (sample-decision decision-status/proposed)
+                                                       "ask"
+                                                       (->session :name (str "worker"))))))
+             (refusal/delivery (delivery-refusal/notice-not-manager
+                                 (->session :name (str "worker")))))))
+
+(deftest a-replan-notice-about-a-rejected-decision-awaiting-a-replan-is-allowed
+  (assert (ok? (check-decision-notice (ref (held-build))
+                                      (ref (request-for (rejected-holding-build)
+                                                        "replan"
+                                                        (manager)))))))
+
+(deftest a-replan-notice-about-a-rejected-decision-that-holds-no-item-is-refused
+  (assert (= (unwrap-err (check-decision-notice (ref (no-items))
+                                                (ref (request-for (rejected-holding-build)
+                                                                  "replan"
+                                                                  (manager)))))
+             (settled))))
+
+(deftest another-notice-about-a-rejected-decision-awaiting-a-replan-is-refused
+  (assert (= (unwrap-err (check-decision-notice (ref (held-build))
+                                                (ref (request-for (rejected-holding-build)
+                                                                  "ask"
+                                                                  (manager)))))
+             (settled))))
+
+(deftest a-replan-notice-about-an-accepted-decision-is-refused
+  (assert (= (unwrap-err (check-decision-notice (ref (held-build))
+                                                (ref (request-for (assoc
+                                                                    (rejected-holding-build)
+                                                                    :status decision-status/accepted)
+                                                                  "replan"
+                                                                  (manager)))))
+             (settled))))
+
+(deftest a-replan-notice-to-another-session-is-refused
+  (assert (= (unwrap-err (check-decision-notice (ref (held-build))
+                                                (ref (request-for (rejected-holding-build)
+                                                                  "replan"
+                                                                  (->session
+                                                                    :name (str "worker"))))))
              (refusal/delivery (delivery-refusal/notice-not-manager
                                  (->session :name (str "worker")))))))
 
