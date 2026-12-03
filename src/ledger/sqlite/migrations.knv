@@ -4,8 +4,7 @@
 (use ledger/sqlite/rows int-cell single-row try-each)
 
 (use ledger/sqlite/schema-versions ->schema-versions
-                                   ledger-current?
-                                   ledger-newer?)
+                                   schema-standing standing)
 
 (use ledger/sqlite/connection ->database-error
                               database-failure
@@ -25,12 +24,12 @@
 
 (defn migrate (connection migrations)
   (let-try (_ (check-unique-versions migrations)
-            current (schema-version connection))
-    (if (ledger-current? (->schema-versions :ledger current
-                                            :binary (newest-version
-                                                      migrations)))
-      (ok current)
-      (migrate-under-write-lock connection migrations))))
+            stored (schema-version connection))
+    (let (versions (versions-of stored migrations))
+      (match (standing versions)
+        (current (ok stored))
+        (newer (err (too-new-failure versions)))
+        (behind (migrate-under-write-lock connection migrations))))))
 
 (defn schema-version (connection)
   (let-try (rows (query connection "PRAGMA user_version" (ref (vec)))
@@ -49,12 +48,16 @@
                              (pending-after migrations current)))
     (ok current)))
 
-(defn check-not-newer (current migrations)
-  (let (versions (->schema-versions :ledger current
-                                    :binary (newest-version migrations)))
-    (if (ledger-newer? versions)
-      (err (too-new-failure versions))
-      (ok (do)))))
+(defn check-not-newer (stored migrations)
+  (let (versions (versions-of stored migrations))
+    (match (standing versions)
+      (newer (err (too-new-failure versions)))
+      (current (ok (do)))
+      (behind (ok (do))))))
+
+(defn versions-of (stored migrations)
+  (->schema-versions :ledger stored
+                     :binary (newest-version migrations)))
 
 (defn newest-version (migrations)
   (-> migrations iter
