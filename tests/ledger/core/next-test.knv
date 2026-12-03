@@ -4,25 +4,21 @@
                                      a-review)
 
 (use ledger/model ->decision-id ->item-id ->roadmap-id
-                  ->session decision-status item kind
+                  ->session decision-status item kind origin
                   session-kind status)
 
-(use ledger/model/roadmap-pauses roadmap-pause)
 (use support/factories/criteria a-criterion-verdict)
 (use ledger/model/criteria criterion-result)
 (use ledger/core/actions action actor actor-of)
 (use ledger/core/next ->deliveries next-entry next-of)
 (use ledger/model/sessions ->live-session ->session-id)
 (use ledger/model/pull-requests ->head verdict)
-(use ledger/core/ready readiness-of)
-(use ledger/core/snapshot scope)
 (use ledger/model/reports ->report-id report-kind)
 (use support/reports report-on)
 
-(use support/items blocks-dep child-of claimed
-                   decision-block-on epic-item id-of
-                   in-roadmap paused-snapshot-of roadmap-of
-                   snapshot-of work-item)
+(use support/items blocks-dep child-of claimed epic-item
+                   id-of in-roadmap paused-snapshot-of
+                   roadmap-of snapshot-of work-item)
 
 (use support/decisions sample-decision)
 
@@ -53,15 +49,6 @@
             (pair (:actor present)
                   (clone (:session present)))))))
 
-(defn blocked-pair ()
-  (snapshot-of (vec (work-item "rm-0001" kind/design status/open)
-                    (work-item "rm-0002" kind/build status/in-review))
-               (vec (blocks-dep "rm-0001" "rm-0002"))))
-
-(defn action-of-first (snapshot)
-  (let (entry (unwrap (first (next-in (clone snapshot)))))
-    (clone (unwrap (first (entry-actions entry))))))
-
 (defn next-in (snapshot)
   (next-of (ref snapshot)
            (ref (vec (road)))
@@ -88,23 +75,6 @@
     ((some _) true)
     (none false)))
 
-(defn wait-reasons-match-ready? (snapshot)
-  (let (blocked (:blocked (readiness-of snapshot (ref scope/every-roadmap))))
-    (every? (iter (generated-next snapshot))
-      (fn (entry)
-        (every? (iter (entry-actions entry))
-          (fn (planned)
-            (or (not= (:action planned) action/wait)
-                (match (entry-item entry)
-                  ((some item)
-                   (any? (iter blocked)
-                     (fn (held)
-                       (and (= (:id (:item held))
-                               (:id (:item item)))
-                            (= (:reasons planned)
-                               (some (clone (:blockage held))))))))
-                  (none false)))))))))
-
 (defn actors-from-table? (snapshot)
   (every? (iter (generated-next snapshot))
     (fn (entry)
@@ -115,13 +85,20 @@
                  (= (:actor planned)
                     (actor-of (:action planned))))))))))
 
-(defn dispatch-order-matches-ready? (snapshot)
-  (let (listed (generated-next snapshot)
-        ready (:ready (readiness-of snapshot (ref scope/every-roadmap))))
-    (every? (iter generated-roadmap-ids)
-      (fn (roadmap-id)
-        (= (dispatched-ids-in (ref listed) (deref roadmap-id))
-           (ready-ids-in ready (deref roadmap-id)))))))
+(defn only-started-items? (snapshot)
+  (every? (iter (generated-next snapshot))
+    (fn (entry)
+      (match (entry-item entry)
+        ((some item) (started? (ref (:item item))))
+        (none true)))))
+
+(type started? (fn ((ref item)) bool))
+
+(defn started? (item)
+  (and (not= (:status item) status/open)
+       (not= (:status item) status/merged)
+       (not= (:status item) status/accepted)
+       (not= (:status item) status/dropped)))
 
 (defn generated-next (snapshot)
   (next-of snapshot
@@ -133,33 +110,6 @@
   (collect (map (iter generated-roadmap-ids)
              (fn (id)
                (roadmap-of (deref id) "manager")))))
-
-(defn dispatched-ids-in (listed roadmap-id)
-  (collect (map (filter (iter listed)
-                  (fn (entry) (dispatched-entry? entry roadmap-id)))
-                (fn (entry)
-                  (clone (:value (:id (:item (unwrap (entry-item entry))))))))))
-
-(defn dispatched-entry? (entry roadmap-id)
-  (match (entry-item entry)
-    ((some item)
-     (and (= (as-str (:value (:id (:roadmap item))))
-             roadmap-id)
-          (any? (iter (entry-actions entry))
-            (fn (planned)
-              (= (:action planned) action/dispatch)))))
-    (none false)))
-
-(type ready-ids-in
-  (fn ((ref (vec item)) (ref str))
-    (vec string)))
-
-(defn ready-ids-in (ready roadmap-id)
-  (collect (map (filter (iter ready)
-                  (fn (item)
-                    (= (as-str (:value (:roadmap-id item)))
-                       roadmap-id)))
-                (fn (item) (clone (:value (:id item)))))))
 
 (defn in-review-action (verdict)
   (build-action status/in-review verdict))
@@ -221,6 +171,27 @@
                        ((some item) (= (:id (:item item)) (id-of id)))
                        (none false)))))))
 
+(defn names-of (listed)
+  (collect (map (iter listed) entry-name)))
+
+(defn entry-name (entry)
+  (match entry
+    ((next-entry/listed-item item)
+     (clone (:value (:id (:item item)))))
+    ((next-entry/listed-decision decision)
+     (clone (:value (:decision decision))))
+    ((next-entry/listed-ruling ruling) (clone (:ruling ruling)))))
+
+(defn started-build (id priority)
+  (assoc (claimed (work-item id kind/build status/dispatched))
+         :priority priority))
+
+(defn listed-with (snapshot decisions)
+  (next-of (ref snapshot)
+           (ref (vec (road)))
+           (ref (reports-only (vec)))
+           (ref decisions)))
+
 (defn decision-listed? (entry)
   (match entry
     ((next-entry/listed-item _) false)
@@ -230,12 +201,6 @@
 (defn reason-ids (planned)
   (collect (map (iter (:decisions (unwrap (clone (:reasons planned)))))
              (fn (id) (clone (:value id))))))
-
-(defn blocked-snapshot (status)
-  (let (item (work-item "rm-0001" kind/build status/open))
-    (assoc (snapshot-of (vec item) (vec))
-           :decision-blocks (vec
-                              (decision-block-on "rm-d1" "rm-0001" status)))))
 
 (defn entry-item (entry)
   (match entry
@@ -285,37 +250,29 @@
   (assoc (claimed (work-item "rm-0001" kind/build status/in-review))
          :criteria (vec (str "a criterion"))))
 
-(deftest an-open-ready-item-is-dispatched-by-the-controller
-  (assert (= (taken-by (sole-action
-                         (work-item "rm-0001" kind/research status/open)))
-             (some (pair action/dispatch (pair actor/controller none))))))
+(deftest an-open-ready-item-is-not-listed
+  (assert (empty? (next-in
+                    (alone (work-item "rm-0001" kind/research status/open))))))
 
-(deftest an-open-blocked-item-waits-on-the-controller
-  (assert (= (taken-by (some (action-of-first (ref (blocked-pair)))))
-             (some (pair action/wait (pair actor/controller none))))))
+(deftest an-open-blocked-item-is-not-listed
+  (assert (empty? (next-in (snapshot-of
+                             (vec
+                               (work-item "rm-0001" kind/design status/open)
+                               (work-item "rm-0002" kind/research status/open))
+                             (vec (blocks-dep "rm-0001" "rm-0002")))))))
 
-(deftest a-blocked-item-waits-for-the-reasons-ready-gives
-  (let (snapshot (blocked-pair)
-        readiness (readiness-of (ref snapshot) (ref scope/every-roadmap)))
-    (assert (= (:reasons (action-of-first (ref snapshot)))
-               (some (clone (:blockage (unwrap (first (:blocked
-                                                        readiness))))))))))
-
-(deftest an-open-item-in-a-paused-roadmap-waits-with-the-pause-reason
-  (let (snapshot (paused-snapshot-of
-                   (vec (work-item "rm-0001" kind/design status/open))
-                   (vec))
-        action (action-of-first (ref snapshot)))
-    (assert (= (:action action) action/wait))
-    (assert (= (:pause (unwrap (clone (:reasons action))))
-               roadmap-pause/paused))))
+(deftest an-open-item-in-a-paused-roadmap-is-not-listed
+  (assert (empty? (next-in (paused-snapshot-of
+                             (vec (work-item "rm-0001" kind/design status/open))
+                             (vec))))))
 
 (deftest a-started-item-keeps-its-action-in-a-paused-roadmap
   (let (snapshot (paused-snapshot-of
                    (vec (claimed
                           (work-item "rm-0001" kind/build status/dispatched)))
                    (vec))
-        action (action-of-first (ref snapshot)))
+        action (clone (at (entry-actions (at (next-in snapshot) 0))
+                          0)))
     (assert (= (:action action) action/work))))
 
 (deftest a-dispatched-item-is-worked-by-its-session
@@ -355,23 +312,17 @@
                     (alone (work-item "rm-0001" kind/build status/dropped))))))
 
 (deftest a-lower-priority-number-comes-first-as-in-ready
-  (let (listed (next-in
-                 (snapshot-of
-                   (vec (assoc (work-item "rm-0001" kind/research status/open)
-                               :priority 4)
-                        (assoc (work-item "rm-0002" kind/research status/open)
-                               :priority 0))
-                   (vec))))
+  (let (listed (next-in (snapshot-of (vec (started-build "rm-0001" 4)
+                                          (started-build "rm-0002" 0))
+                                     (vec))))
     (assert (= (ids-of (ref listed))
                (vec (str "rm-0002") (str "rm-0001"))))))
 
 (deftest items-follow-the-order-of-the-roadmaps-given
-  (let (snapshot (snapshot-of
-                   (vec (work-item "rm-0001" kind/research status/open)
-                        (in-roadmap
-                          (work-item "rm-0002" kind/research status/open)
-                          "rm-other"))
-                   (vec))
+  (let (snapshot (snapshot-of (vec (started-build "rm-0001" 2)
+                                   (in-roadmap (started-build "rm-0002" 2)
+                                               "rm-other"))
+                              (vec))
         listed (next-of (ref snapshot)
                         (ref (vec (roadmap-of "rm-other" "manager") (road)))
                         (ref (reports-only (vec)))
@@ -380,40 +331,20 @@
                (vec (str "rm-0002") (str "rm-0001"))))))
 
 (deftest a-roadmap-not-given-is-not-listed
-  (assert (empty? (next-of (ref (alone (work-item "rm-0001"
-                                                  kind/research
-                                                  status/open)))
+  (assert (empty? (next-of (ref (alone (started-build "rm-0001" 2)))
                            (ref (vec (roadmap-of "rm-other" "manager")))
                            (ref (reports-only (vec)))
                            (ref (vec))))))
 
-(deftest a-waiting-item-gives-the-reasons-ready-gives
+(deftest only-started-items-are-listed
   (for-each (range 0 seed-count)
     (fn (seed)
-      (assert (wait-reasons-match-ready? (ref (generated-snapshot seed)))))))
+      (assert (only-started-items? (ref (generated-snapshot seed)))))))
 
 (deftest every-actor-comes-from-the-actions-table
   (for-each (range 0 seed-count)
     (fn (seed)
       (assert (actors-from-table? (ref (generated-snapshot seed)))))))
-
-(deftest within-each-roadmap-dispatch-follows-the-order-of-ready
-  (for-each (range 0 seed-count)
-    (fn (seed)
-      (assert (dispatch-order-matches-ready? (ref (generated-snapshot
-                                                    seed)))))))
-
-(deftest generated-graphs-dispatch-items-in-both-roadmaps
-  (let (listed (vec))
-    (for-each (range 0 seed-count)
-      (fn (seed)
-        (for-each (generated-next (ref (generated-snapshot seed)))
-          (fn (entry)
-            (push! listed (clone entry))))))
-    (assert (every? (iter generated-roadmap-ids)
-              (fn (roadmap-id)
-                (not (empty? (dispatched-ids-in (ref listed)
-                                                (deref roadmap-id)))))))))
 
 (deftest an-accepted-item-has-no-next-action
   (assert (= (claimed-in status/accepted) none)))
@@ -465,17 +396,59 @@
   (assert (= (:action (build-action status/merging verdict/changes))
              action/send-fixes)))
 
-(deftest a-proposed-decision-is-listed-before-the-roadmaps-items
-  (let (snapshot (snapshot-of (vec (work-item "rm-0001" kind/build status/open))
-                              (vec))
+(deftest a-decision-comes-before-the-item-that-raised-it
+  (let (item (started-build "rm-0001" 2)
+        decisions (vec (assoc (sample-decision decision-status/proposed)
+                              :item (some (clone (:id item)))))
+        listed (listed-with (snapshot-of (vec item) (vec))
+                            decisions))
+    (assert (= (names-of (ref listed))
+               (vec (str "rm-d001") (str "rm-0001"))))))
+
+(deftest a-decision-takes-the-place-of-the-most-urgent-item-it-holds
+  (let (urgent (started-build "rm-0001" 1)
+        raiser (started-build "rm-0002" 3)
+        held (assoc (work-item "rm-0003" kind/build status/open)
+                    :priority 0)
+        raised (assoc (sample-decision decision-status/proposed)
+                      :item (some (clone (:id raiser))))
+        blocking (assoc (sample-decision decision-status/proposed)
+                        :id (->decision-id :value (str "rm-d002"))
+                        :item (some (clone (:id raiser)))
+                        :blocks (vec (clone (:id held))))
+        listed (listed-with (snapshot-of (vec urgent raiser held) (vec))
+                            (vec raised blocking)))
+    (assert (= (names-of (ref listed))
+               (vec (str "rm-d002")
+                    (str "rm-0001")
+                    (str "rm-d001")
+                    (str "rm-0002"))))))
+
+(deftest a-user-bug-comes-before-a-lower-priority-number
+  (let (bug (assoc (started-build "rm-0001" 4) :origin origin/user-bug)
+        planned (started-build "rm-0002" 0)
+        listed (listed-with (snapshot-of (vec planned bug) (vec))
+                            (vec)))
+    (assert (= (names-of (ref listed))
+               (vec (str "rm-0001") (str "rm-0002"))))))
+
+(deftest a-decision-that-holds-nothing-comes-last
+  (let (item (started-build "rm-0001" 4)
         decisions (vec (sample-decision decision-status/proposed))
-        listed (next-of (ref snapshot)
-                        (ref (vec (road)))
-                        (ref (reports-only (vec)))
-                        (ref decisions)))
-    (assert (= (len listed) 2))
-    (assert (decision-listed? (at listed 0)))
-    (assert (item-listed? (at listed 1)))))
+        listed (listed-with (snapshot-of (vec item) (vec))
+                            decisions))
+    (assert (= (names-of (ref listed))
+               (vec (str "rm-0001") (str "rm-d001"))))))
+
+(deftest a-decision-held-only-by-a-finished-item-comes-last
+  (let (merged (work-item "rm-0001" kind/build status/merged)
+        item (started-build "rm-0002" 4)
+        decisions (vec (assoc (sample-decision decision-status/proposed)
+                              :item (some (clone (:id merged)))))
+        listed (listed-with (snapshot-of (vec merged item) (vec))
+                            decisions))
+    (assert (= (names-of (ref listed))
+               (vec (str "rm-0002") (str "rm-d001"))))))
 
 (deftest a-standalone-decision-is-listed-without-items
   (let (snapshot (snapshot-of (vec) (vec))
@@ -497,61 +470,57 @@
                         (ref decisions)))
     (assert (empty? listed))))
 
-(deftest an-item-held-only-by-a-proposed-decision-waits-on-it
-  (let (listed (next-in (blocked-snapshot decision-status/proposed))
-        entry (item-entry-for listed "rm-0001")
-        planned (clone (unwrap (first (entry-actions entry)))))
-    (assert (= (:action planned) action/wait))
-    (assert (= (reason-ids planned)
-               (vec (str "rm-d1"))))))
+(deftest an-open-item-held-by-a-proposed-decision-lists-only-the-decision
+  (let (item (work-item "rm-0001" kind/build status/open)
+        decision (assoc (sample-decision decision-status/proposed)
+                        :blocks (vec (clone (:id item))))
+        listed (listed-with (snapshot-of (vec item) (vec))
+                            (vec decision)))
+    (assert (= (names-of (ref listed))
+               (vec (str "rm-d001"))))
+    (assert (= (:action (at (entry-actions (at listed 0)) 0))
+               action/ask))))
 
-(deftest an-item-held-only-by-a-rejected-decision-replans
-  (let (listed (next-in (blocked-snapshot decision-status/rejected))
-        entry (item-entry-for listed "rm-0001"))
-    (assert (= (:action (clone (unwrap (first (entry-actions entry)))))
-               action/replan))
-    (assert (= (:actor (clone (unwrap (first (entry-actions entry)))))
-               actor/manager))))
+(deftest a-rejected-decision-is-replanned-by-the-manager
+  (let (listed (listed-with (snapshot-of (vec) (vec))
+                            (vec (sample-decision decision-status/rejected)))
+        planned (clone (at (entry-actions (at listed 0)) 0)))
+    (assert (decision-listed? (at listed 0)))
+    (assert (= (:action planned) action/replan))
+    (assert (= (:actor planned) actor/manager))))
 
-(deftest an-item-that-raised-a-rejected-decision-replans
+(deftest a-superseded-decision-is-not-listed
+  (assert (empty? (listed-with (snapshot-of (vec) (vec))
+                               (vec (sample-decision
+                                      decision-status/superseded))))))
+
+(deftest an-item-that-raised-a-rejected-decision-waits-on-it
   (let (item (claimed (work-item "rm-0001" kind/design status/reported))
         decision (assoc (sample-decision decision-status/rejected)
                         :item (some (clone (:id item))))
-        listed (next-of (ref (snapshot-of (vec item) (vec)))
-                        (ref (vec (road)))
-                        (ref (reports-only (vec)))
-                        (ref (vec decision)))
-        entry (item-entry-for listed "rm-0001"))
-    (assert (= (:action (clone (unwrap (first (entry-actions entry)))))
-               action/replan))))
+        listed (listed-with (snapshot-of (vec item) (vec))
+                            (vec decision))
+        planned (clone (unwrap (first (entry-actions
+                                        (item-entry-for listed "rm-0001"))))))
+    (assert (= (:action planned) action/wait))
+    (assert (= (reason-ids planned)
+               (vec (str "rm-d001"))))))
 
-(deftest a-dispatched-build-keeps-working-and-replans-a-rejection
+(deftest a-dispatched-build-waits-on-the-decisions-it-raised
   (let (item (claimed (work-item "rm-0001" kind/build status/dispatched))
         proposed (assoc (sample-decision decision-status/proposed)
                         :item (some (clone (:id item))))
         rejected (assoc (sample-decision decision-status/rejected)
                         :id (->decision-id :value (str "rm-d2"))
                         :item (some (clone (:id item))))
-        entry-with-proposed (item-entry-for
-                              (next-of (ref (snapshot-of (vec item) (vec)))
-                                       (ref (vec (road)))
-                                       (ref (reports-only (vec)))
-                                       (ref (vec proposed)))
-                              "rm-0001")
-        item-with-rejected (claimed
-                             (work-item "rm-0001" kind/build status/dispatched))
-        entry-with-rejected (item-entry-for (next-of (ref (snapshot-of (vec item-with-rejected)
-                                                                       (vec)))
-                                                     (ref (vec (road)))
-                                                     (ref (reports-only (vec)))
-                                                     (ref (vec rejected)))
-                                            "rm-0001"))
-    (assert (= (collect (map (iter (entry-actions entry-with-proposed))
+        entry (item-entry-for (listed-with (snapshot-of (vec item) (vec))
+                                           (vec proposed rejected))
+                              "rm-0001"))
+    (assert (= (collect (map (iter (entry-actions entry))
                           (fn (planned) (:action planned))))
-               (vec action/work)))
-    (assert (= (collect (map (iter (entry-actions entry-with-rejected))
-                          (fn (planned) (:action planned))))
-               (vec action/work action/replan)))))
+               (vec action/wait)))
+    (assert (= (reason-ids (clone (unwrap (first (entry-actions entry)))))
+               (vec (str "rm-d001") (str "rm-d2"))))))
 
 (deftest a-merging-build-waits-on-a-proposed-decision-it-raised
   (let (item (claimed (work-item "rm-0001" kind/build status/merging))
@@ -565,7 +534,7 @@
     (assert (= (:action (clone (unwrap (first (entry-actions entry)))))
                action/wait))))
 
-(deftest a-merging-build-replans-a-rejected-decision-it-raised
+(deftest a-merging-build-waits-on-a-rejected-decision-it-raised
   (let (item (claimed (work-item "rm-0001" kind/build status/merging))
         decision (assoc (sample-decision decision-status/rejected)
                         :item (some (clone (:id item))))
@@ -575,86 +544,16 @@
                                        (ref (vec decision)))
                               "rm-0001"))
     (assert (= (:action (clone (unwrap (first (entry-actions entry)))))
-               action/replan))))
-
-(deftest an-open-item-lists-one-replan-when-one-decision-is-raised-and-blocking
-  (let (item (work-item "rm-0001" kind/build status/open)
-        decision (assoc (sample-decision decision-status/rejected)
-                        :id (->decision-id :value (str "rm-d1"))
-                        :item (some (clone (:id item))))
-        snapshot (assoc (snapshot-of (vec item) (vec))
-                        :decision-blocks (vec (decision-block-on
-                                                "rm-d1"
-                                                "rm-0001"
-                                                decision-status/rejected)))
-        entry (item-entry-for (next-of (ref snapshot)
-                                       (ref (vec (road)))
-                                       (ref (reports-only (vec)))
-                                       (ref (vec decision)))
-                              "rm-0001")
-        actions (entry-actions entry))
-    (assert (= (len actions) 1))
-    (assert (= (:action (clone (unwrap (first actions))))
-               action/replan))
-    (assert (= (reason-ids (clone (unwrap (first actions))))
-               (vec (str "rm-d1"))))))
-
-(deftest an-open-item-lists-one-replan-with-both-decisions-when-two-apply
-  (let (item (work-item "rm-0001" kind/build status/open)
-        raised (assoc (sample-decision decision-status/rejected)
-                      :id (->decision-id :value (str "rm-d1"))
-                      :item (some (clone (:id item))))
-        blocking (assoc (sample-decision decision-status/rejected)
-                        :id (->decision-id :value (str "rm-d2")))
-        snapshot (assoc (snapshot-of (vec item) (vec))
-                        :decision-blocks (vec (decision-block-on
-                                                "rm-d2"
-                                                "rm-0001"
-                                                decision-status/rejected)))
-        entry (item-entry-for (next-of (ref snapshot)
-                                       (ref (vec (road)))
-                                       (ref (reports-only (vec)))
-                                       (ref (vec raised blocking)))
-                              "rm-0001")
-        actions (entry-actions entry))
-    (assert (= (len actions) 1))
-    (assert (= (:action (clone (unwrap (first actions))))
-               action/replan))
-    (assert (= (reason-ids (clone (unwrap (first actions))))
-               (vec (str "rm-d1") (str "rm-d2"))))))
+               action/wait))))
 
 (deftest an-accepted-item-with-a-raised-rejection-is-not-listed
-  (assert (empty? (finished-with-rejected status/accepted))))
+  (assert (empty? (ids-of (ref (finished-with-rejected status/accepted))))))
 
 (deftest a-merged-item-with-a-raised-rejection-is-not-listed
-  (assert (empty? (finished-with-rejected status/merged))))
+  (assert (empty? (ids-of (ref (finished-with-rejected status/merged))))))
 
 (deftest a-dropped-item-with-a-raised-rejection-is-not-listed
-  (assert (empty? (finished-with-rejected status/dropped))))
-
-(deftest replan-replaces-a-wait-and-keeps-its-blocker
-  (let (item (work-item "rm-0001" kind/build status/open)
-        blocker (work-item "rm-0002" kind/research status/open)
-        decision (assoc (sample-decision decision-status/rejected)
-                        :id (->decision-id :value (str "rm-d1"))
-                        :item (some (clone (:id item))))
-        snapshot (snapshot-of (vec item blocker)
-                              (vec (blocks-dep "rm-0001" "rm-0002")))
-        entry (item-entry-for (next-of (ref snapshot)
-                                       (ref (vec (road)))
-                                       (ref (reports-only (vec)))
-                                       (ref (vec decision)))
-                              "rm-0001")
-        actions (entry-actions entry)
-        planned (clone (unwrap (first actions)))
-        reasons (unwrap (clone (:reasons planned))))
-    (assert (= (len actions) 1))
-    (assert (= (:action planned) action/replan))
-    (assert (= (reason-ids planned)
-               (vec (str "rm-d1"))))
-    (assert (= (collect (map (iter (:blockers reasons))
-                          (fn (id) (clone (:value id)))))
-               (vec (str "rm-0002"))))))
+  (assert (empty? (ids-of (ref (finished-with-rejected status/dropped))))))
 
 (deftest an-approved-build-without-verdicts-is-verified-by-the-controller
   (let (planned (approved-action (vec)))

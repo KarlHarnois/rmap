@@ -1,20 +1,16 @@
 (module
-  "Builds the next entries for proposed decisions, with the notices about them sent to the manager, and for settled decisions the manager has not read, and finds the decisions an item raised.")
+  "Builds the next entries for proposed decisions, with the notices about them sent to the manager, for rejected decisions awaiting a replan and for settled decisions the manager has not read.")
 
-(use ledger/model ->blockage decision-id decision-status
-                  item roadmap)
-
+(use ledger/model decision-id decision-status roadmap)
 (use ledger/model/decisions decision decision-option)
 (use ledger/model/decision-notices decision-notice)
 
 (use ledger/core/actions action next-action planned
                          planned-delivery)
 
-(use ledger/core/new-items distinct)
 (use ledger/core/manager-reads awaited-read-of)
 
-(export ->decision-next decision-entries decision-next
-        raised-proposed raised-reasons raised-rejected)
+(export ->decision-next decision-entries decision-next)
 
 (defstruct decision-next
   :decision decision-id
@@ -28,21 +24,6 @@
 (defn decision-entries (roadmap decisions)
   (collect (map (iter (listed-in roadmap decisions))
              (fn (decision) (entry-of roadmap decision)))))
-
-(defn raised-proposed (decisions item)
-  (raised-ids decisions item decision-status/proposed))
-
-(defn raised-rejected (decisions item)
-  (raised-ids decisions item decision-status/rejected))
-
-(defn raised-reasons (blockage raised)
-  (->blockage :pause (:pause blockage)
-              :blockers (clone (:blockers blockage))
-              :dropped-blockers (clone (:dropped-blockers blockage))
-              :decisions (merged-ids (ref (:decisions blockage)) raised)
-              :capacity none
-              :external-blockers (clone (:external-blockers blockage))
-              :exclusive (clone (:exclusive blockage))))
 
 (type listed-in
   (fn ((ref roadmap) (ref (vec decision)))
@@ -64,8 +45,7 @@
   (fn ((ref decision)) bool))
 
 (defn listed? (decision)
-  (or (= (:status decision) decision-status/proposed)
-      (some? (awaited-read-of (ref (:delivery decision))))))
+  (not (empty? (listed-actions decision))))
 
 (type entry-of
   (fn ((ref roadmap) (ref decision))
@@ -77,55 +57,38 @@
                    :status (:status decision)
                    :title (clone (:title decision))
                    :options (clone (:options decision))
-                   :actions (vec (listed-action decision))
+                   :actions (listed-actions decision)
                    :notices (clone (:notices decision))))
 
-(type listed-action
-  (fn ((ref decision)) next-action))
+(type listed-actions
+  (fn ((ref decision)) (vec next-action)))
 
-(defn listed-action (decision)
+(defn listed-actions (decision)
+  (match (:status decision)
+    (proposed (or-asked (delivery-actions decision) decision))
+    (rejected (with-replan (delivery-actions decision)))
+    (_ (delivery-actions decision))))
+
+(type delivery-actions
+  (fn ((ref decision)) (vec next-action)))
+
+(defn delivery-actions (decision)
   (match (awaited-read-of (ref (:delivery decision)))
     ((some awaited)
-     (planned-delivery action/deliver-decision (ref awaited)))
-    (none (planned (ask-action decision) none none))))
+     (vec (planned-delivery action/deliver-decision (ref awaited))))
+    (none (vec))))
+
+(defn or-asked (deliveries decision)
+  (if (empty? deliveries)
+    (vec (planned (ask-action decision) none none))
+    deliveries))
+
+(defn with-replan (actions)
+  (let (listed actions)
+    (push! listed (planned action/replan none none))
+    listed))
 
 (defn ask-action (decision)
   (match (:asked-at decision)
     ((some _) action/await-decision)
     (none action/ask)))
-
-(type raised-ids
-  (fn ((ref (vec decision))
-       (ref item)
-       decision-status)
-    (vec decision-id)))
-
-(defn raised-ids (decisions item status)
-  (sorted-ids (collect (map (filter (iter decisions)
-                              (fn (decision)
-                                (and (= (:status decision) status)
-                                     (= (:item decision)
-                                        (some (clone (:id item)))))))
-                            (fn (decision) (clone (:id decision)))))))
-
-(type merged-ids
-  (fn ((ref (vec decision-id))
-       (ref (vec decision-id)))
-    (vec decision-id)))
-
-(defn merged-ids (first second)
-  (let (all (vec))
-    (for-each first
-      (fn (id) (push! all (clone id))))
-    (for-each second
-      (fn (id) (push! all (clone id))))
-    (sorted-ids (distinct (ref all)))))
-
-(type sorted-ids
-  (fn ((vec decision-id))
-    (vec decision-id)))
-
-(defn sorted-ids (ids)
-  (sort-by! ids
-    (fn (id) (clone (:value id))))
-  ids)

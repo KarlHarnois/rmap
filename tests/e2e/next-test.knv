@@ -1,5 +1,5 @@
 (use json/value array copy-of field json json->int
-                json->items json->text object same?)
+                json->items json->text object)
 
 (use support/rmap database-with-roadmap error-code
                   initialized-database reply reported-done
@@ -36,6 +36,14 @@
 (defn first-action (entry)
   (copy-of (unwrap (first (unwrap (json->items (unwrap (field entry
                                                               "actions"))))))))
+
+(defn action-named (entry name)
+  (-> (unwrap (json->items (unwrap (field entry "actions"))))
+      iter
+      (find (fn (action)
+              (= (text-of action "action") (str name))))
+      (map-some copy-of)
+      unwrap))
 
 (defn text-of (value key)
   (unwrap (json->text (unwrap (field value key)))))
@@ -116,6 +124,19 @@
     (reported-done (clone database) (clone design))
     design))
 
+(defn dispatched-build (database)
+  (let (build (added (clone database)
+                     (vec "item" "add" "--roadmap" "road"
+                          "--title" "b" "--kind" "build"
+                          "--description" "a spec"
+                          "--criterion" "a criterion")))
+    (assert (= (:exit-code
+                 (run-rmap
+                   (clone database)
+                   (vec "item" "claim" (as-str build) "--session" "s1")))
+               0))
+    build))
+
 (defn added (database args)
   (text-at (ref (run-rmap database args)) "item" "id"))
 
@@ -151,6 +172,12 @@
   (copy-of (unwrap (first (unwrap (json->items (unwrap (field entry
                                                               "actions"))))))))
 
+(defn blockers-of (action)
+  (collect (map (iter (unwrap (json->items
+                                (unwrap (field (unwrap (field action "reasons"))
+                                               "blockers")))))
+                (fn (id) (unwrap (json->text id))))))
+
 (defn blocking-decisions (action)
   (let (reasons (unwrap-or (field action "reasons")
                            (object (vec)))
@@ -185,24 +212,25 @@
     (assert (= (text-of (ref action) "session")
                (str "s1")))))
 
-(deftest a-waiting-item-gives-the-reasons-rmap-ready-gives
-  (let (ledger (ledger-in-progress "e2e-next-reasons")
+(deftest an-open-item-is-left-to-rmap-ready
+  (let (ledger (ledger-in-progress "e2e-next-open")
         next (run-rmap (clone (:database ledger))
                        (vec "next"))
         ready (run-rmap (clone (:database ledger))
-                        (vec "ready"))
-        reasons (unwrap (field
-                          (ref (first-action (ref (entry-for (ref (:json next))
-                                                             "next"
-                                                             (as-str (:blocked ledger))))))
-                          "reasons"))
-        blocked (entry-for (ref (:json ready))
-                           "blocked"
-                           (as-str (:blocked ledger))))
-    (for-each (vec "blockers" "dropped_blockers")
-      (fn (key)
-        (assert (same? (ref (unwrap (field (ref reasons) (deref key))))
-                       (ref (unwrap (field (ref blocked) (deref key))))))))))
+                        (vec "ready")))
+    (assert (not (listed? (ref (:json next))
+                          (as-str (:blocked ledger)))))
+    (assert (= (entry-id (ref (entry-for (ref (:json ready))
+                                         "blocked"
+                                         (as-str (:blocked ledger)))))
+               (some (clone (:blocked ledger)))))))
+
+(deftest a-roadmap-with-only-open-items-has-nothing-to-do
+  (let (database (database-with-roadmap "e2e-next-only-open")
+        _ready (research-id (clone database))
+        reply (run-rmap-text (vec "--db" (as-str database) "next")))
+    (assert (= (:code reply) 0))
+    (assert (= (:stdout reply) (str "Nothing to do.\n")))))
 
 (deftest a-reported-item-is-listed-for-accept-report
   (let (ledger (reported-research-ledger "e2e-next-reported")
@@ -224,7 +252,7 @@
                                                 (vec "next"))))
                           (as-str (:claimed ledger)))))))
 
-(deftest a-proposed-decision-is-asked-before-the-item-it-holds
+(deftest a-proposed-decision-is-asked-without-the-open-item-it-holds
   (let (database (database-with-roadmap "e2e-next-asks")
         build (added (clone database)
                      (vec "item" "add" "--roadmap" "road"
@@ -237,22 +265,18 @@
         reply (run-rmap (clone database) (vec "next"))
         listed (next-entries (ref reply))
         decision-entry (entry-named (ref reply) "decision" (clone decision))
-        item-entry (entry-named (ref reply) "item" (clone build))
-        asked (action-of decision-entry)
-        waiting (action-of item-entry))
-    (assert (= (len listed) 2))
+        asked (action-of decision-entry))
+    (assert (= (len listed) 1))
     (assert (= (text-of (ref decision-entry) "kind")
                (str "decision")))
     (assert (= (text-of (ref decision-entry) "status")
                (str "proposed")))
+    (assert (= (text-of (ref decision-entry) "title")
+               (str "Where do sessions live?")))
     (assert (= (text-of (ref asked) "action")
                (str "ask")))
     (assert (= (text-of (ref asked) "actor")
-               (str "manager")))
-    (assert (= (text-of (ref waiting) "action")
-               (str "wait")))
-    (assert (= (blocking-decisions waiting)
-               (vec (clone decision))))))
+               (str "manager")))))
 
 (deftest asking-a-decision-awaits-the-user
   (let (database (database-with-roadmap "e2e-next-awaits")
@@ -274,7 +298,7 @@
     (assert (= (text-of (ref asked) "actor")
                (str "user")))))
 
-(deftest a-rejected-decision-sends-its-blocked-item-to-a-replan
+(deftest a-rejected-decision-is-listed-for-the-managers-replan
   (let (database (database-with-roadmap "e2e-next-replan")
         build (added (clone database)
                      (vec "item" "add" "--roadmap" "road"
@@ -288,14 +312,15 @@
             (clone database)
             (vec "decision" "reject" (as-str decision) "--reason" "No."))
         reply (run-rmap (clone database) (vec "next"))
-        item-entry (entry-named (ref reply) "item" (clone build))
-        replan (action-of item-entry))
-    (assert (= (text-of (ref replan) "action")
-               (str "replan")))
+        replan (action-named
+                 (ref (entry-named (ref reply) "decision" (clone decision)))
+                 "replan"))
     (assert (= (text-of (ref replan) "actor")
-               (str "manager")))))
+               (str "manager")))
+    (assert (not (listed? (ref (:json reply))
+                          (as-str build))))))
 
-(deftest a-rejected-raised-decision-replans-the-design
+(deftest a-design-that-raised-a-rejected-decision-waits-for-its-replan
   (let (database (database-with-roadmap "e2e-next-raised-replan")
         design (reported-design (clone database))
         decision (proposed (clone database)
@@ -305,12 +330,19 @@
             (clone database)
             (vec "decision" "reject" (as-str decision) "--reason" "No."))
         reply (run-rmap (clone database) (vec "next"))
-        item-entry (entry-named (ref reply) "item" (clone design))
-        replan (action-of item-entry))
-    (assert (= (text-of (ref replan) "action")
-               (str "replan")))
+        waiting (action-of (entry-named (ref reply) "item" (clone design)))
+        replan (action-named
+                 (ref (entry-named (ref reply) "decision" (clone decision)))
+                 "replan")
+        text (:stdout (run-rmap-text (vec "--db" (as-str database) "next"))))
+    (assert (= (text-of (ref waiting) "action")
+               (str "wait")))
+    (assert (= (blocking-decisions waiting)
+               (vec (clone decision))))
     (assert (= (text-of (ref replan) "actor")
-               (str "manager")))))
+               (str "manager")))
+    (assert (contains? (as-str text)
+                       (as-str (str "wait (decision " decision ")"))))))
 
 (deftest a-proposed-decision-raised-by-a-reported-design-waits-on-it
   (let (database (database-with-roadmap "e2e-next-raised-wait")
@@ -326,35 +358,51 @@
     (assert (= (blocking-decisions waiting)
                (vec (clone decision))))))
 
-(deftest a-dispatched-build-keeps-working-when-it-raised-a-proposed-decision
-  (let (database (database-with-roadmap "e2e-next-dispatched-raised")
-        build (added (clone database)
-                     (vec "item" "add" "--roadmap" "road"
-                          "--title" "b" "--kind" "build"
-                          "--description" "a spec"
-                          "--criterion" "a criterion"))
-        _claim (run-rmap (clone database)
-                         (vec "item" "claim" (as-str build) "--session" "s1"))
-        _decision (proposed (clone database)
-                            "e2e-next-dispatched-raised-doc"
-                            (vec (str "--item") (clone build)))
+(deftest a-dispatched-build-waits-on-an-asked-decision-it-raised
+  (let (database (database-with-roadmap "e2e-next-dispatched-asked")
+        build (dispatched-build (clone database))
+        decision (proposed (clone database)
+                           "e2e-next-dispatched-asked-doc"
+                           (vec (str "--item") (clone build)))
+        _ask (run-rmap (clone database)
+                       (vec "decision" "ask" (as-str decision)))
         reply (run-rmap (clone database) (vec "next"))
-        item-entry (entry-named (ref reply) "item" (clone build))
-        working (action-of item-entry))
-    (assert (= (text-of (ref working) "action")
-               (str "work")))
-    (assert (= (text-of (ref working) "actor")
-               (str "worker")))))
+        waiting (action-of (entry-named (ref reply) "item" (clone build)))
+        awaited (action-of
+                  (entry-named (ref reply) "decision" (clone decision))))
+    (assert (= (text-of (ref waiting) "action")
+               (str "wait")))
+    (assert (= (text-of (ref waiting) "actor")
+               (str "controller")))
+    (assert (= (blocking-decisions waiting)
+               (vec (clone decision))))
+    (assert (= (text-of (ref awaited) "action")
+               (str "await-decision")))))
 
-(deftest a-dispatched-build-keeps-working-and-replans-a-raised-rejection
+(deftest a-dispatched-build-after-an-open-item-waits-on-it
+  (let (database (database-with-roadmap "e2e-next-dispatched-after")
+        build (dispatched-build (clone database))
+        before (research-id (clone database))
+        _dep (assert (= (:exit-code
+                          (run-rmap
+                            (clone database)
+                            (vec "dep" "add" (as-str build) (as-str before))))
+                        0))
+        reply (run-rmap (clone database) (vec "next"))
+        waiting (action-of (entry-named (ref reply) "item" (clone build)))
+        text (:stdout (run-rmap-text (vec "--db" (as-str database) "next"))))
+    (assert (= (text-of (ref waiting) "action")
+               (str "wait")))
+    (assert (= (blockers-of waiting)
+               (vec (clone before))))
+    (assert (not (listed? (ref (:json reply))
+                          (as-str before))))
+    (assert (contains? (as-str text)
+                       (as-str (str "wait (after " before ")"))))))
+
+(deftest a-dispatched-build-waits-on-a-rejected-decision-it-raised
   (let (database (database-with-roadmap "e2e-next-dispatched-rejected")
-        build (added (clone database)
-                     (vec "item" "add" "--roadmap" "road"
-                          "--title" "b" "--kind" "build"
-                          "--description" "a spec"
-                          "--criterion" "a criterion"))
-        _claim (run-rmap (clone database)
-                         (vec "item" "claim" (as-str build) "--session" "s1"))
+        build (dispatched-build (clone database))
         decision (proposed (clone database)
                            "e2e-next-dispatched-rejected-doc"
                            (vec (str "--item") (clone build)))
@@ -362,13 +410,11 @@
                   (clone database)
                   (vec "decision" "reject" (as-str decision) "--reason" "No."))
         reply (run-rmap (clone database) (vec "next"))
-        item-entry (entry-named (ref reply) "item" (clone build))
-        listed (collect (map (iter (unwrap (json->items (unwrap (field
-                                                                  item-entry
-                                                                  "actions")))))
-                             (fn (action) (text-of action "action")))))
-    (assert (= listed
-               (vec (str "work") (str "replan"))))))
+        waiting (action-of (entry-named (ref reply) "item" (clone build))))
+    (assert (= (text-of (ref waiting) "action")
+               (str "wait")))
+    (assert (= (blocking-decisions waiting)
+               (vec (clone decision))))))
 
 (deftest an-approved-in-review-build-waits-on-a-proposed-decision-it-raised
   (let (database (database-with-roadmap "e2e-next-approved-raised")

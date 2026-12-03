@@ -1,0 +1,194 @@
+(use ledger/model ->decision-id ->item-id decision-status
+                  item kind snapshot status)
+
+(use ledger/model/decisions decision)
+(use ledger/core/actions action actor next-action planned)
+(use ledger/core/item-holds with-holds)
+(use ledger/core/index index-of)
+(use support/decisions sample-decision)
+(use support/design-reviews stop-in)
+
+(use support/items blocks-dep child-of claimed snapshot-of
+                   work-item)
+
+(type raised
+  (fn ((ref item) decision-status) decision))
+
+(defn raised (item status)
+  (assoc (sample-decision status)
+         :id (->decision-id :value (str "rm-d1"))
+         :item (some (clone (:id item)))))
+
+(defn actions-for (item decisions normal)
+  (held-in (ref (lone-snapshot item)) decisions item normal))
+
+(type held-in
+  (fn ((ref snapshot)
+       (ref (vec decision))
+       (ref item)
+       (vec next-action))
+    (vec next-action)))
+
+(defn held-in (snapshot decisions item normal)
+  (with-holds snapshot
+              (ref (index-of snapshot))
+              decisions item normal))
+
+(type lone-snapshot
+  (fn ((ref item)) snapshot))
+
+(defn lone-snapshot (item)
+  (snapshot-of (vec (clone item)) (vec)))
+
+(defn actions (values)
+  (collect (map (iter values)
+             (fn (planned) (:action planned)))))
+
+(defn one-action (value)
+  (vec (planned value none none)))
+
+(defn sole-action (values)
+  (clone (unwrap (first values))))
+
+(defn waited-decisions (planned)
+  (clone (:decisions (unwrap (clone (:reasons planned))))))
+
+(defn decision-ids (values)
+  (collect (map (iter values)
+             (fn (value)
+               (->decision-id :value (str value))))))
+
+(defn after-open-item (item)
+  (snapshot-of (vec (clone item)
+                    (work-item "rm-0002" kind/research status/open))
+               (vec (blocks-dep "rm-0001" "rm-0002"))))
+
+(defn waited-blockers (planned)
+  (collect (map (iter (:blockers (unwrap (clone (:reasons planned)))))
+             (fn (id) (clone (:value id))))))
+
+(defn started (kind status)
+  (claimed (work-item "rm-0001" kind status)))
+
+(deftest a-reported-design-waits-on-a-proposed-decision-it-raised
+  (let (item (started kind/design status/reported)
+        decisions (vec (raised item decision-status/proposed))
+        planned (sole-action (actions-for item
+                                          (ref decisions)
+                                          (one-action action/accept-report))))
+    (assert (= (:action planned) action/wait))
+    (assert (= (:actor planned) actor/controller))
+    (assert (= (waited-decisions planned)
+               (decision-ids (vec "rm-d1"))))))
+
+(deftest a-merging-build-waits-on-a-rejected-decision-it-raised
+  (let (item (started kind/build status/merging)
+        decisions (vec (raised item decision-status/rejected)))
+    (assert (= (actions
+                 (actions-for item (ref decisions) (one-action action/merge)))
+               (vec action/wait)))))
+
+(deftest a-dispatched-build-waits-on-a-decision-it-raised
+  (let (item (started kind/build status/dispatched)
+        decisions (vec (raised item decision-status/proposed)))
+    (assert (= (actions
+                 (actions-for item (ref decisions) (one-action action/work)))
+               (vec action/wait)))))
+
+(deftest an-in-review-build-waits-on-a-rejected-decision-it-raised
+  (let (item (started kind/build status/in-review)
+        decisions (vec (raised item decision-status/rejected)))
+    (assert (= (actions (actions-for item
+                                     (ref decisions)
+                                     (one-action action/review)))
+               (vec action/wait)))))
+
+(deftest a-wait-replaces-every-status-action-of-a-held-item
+  (let (item (started kind/build status/merging)
+        decisions (vec (raised item decision-status/proposed))
+        normal (vec (planned action/review none none)
+                    (planned action/merge none none)))
+    (assert (= (actions (actions-for item (ref decisions) normal))
+               (vec action/wait)))))
+
+(deftest a-wait-names-every-decision-that-holds-the-item
+  (let (item (started kind/design status/reported)
+        proposed (raised item decision-status/proposed)
+        rejected (assoc (raised item decision-status/rejected)
+                        :id (->decision-id :value (str "rm-d2")))
+        planned (sole-action (actions-for item
+                                          (ref (vec rejected proposed))
+                                          (one-action action/accept-report))))
+    (assert (= (waited-decisions planned)
+               (decision-ids (vec "rm-d1" "rm-d2"))))))
+
+(deftest a-stop-holds-its-build-like-any-raised-decision
+  (let (item (started kind/build status/in-review)
+        stop (assoc (stop-in decision-status/proposed none 1)
+                    :item (some (clone (:id item))))
+        planned (sole-action (actions-for item
+                                          (ref (vec (clone stop)))
+                                          (one-action action/send-fixes))))
+    (assert (= (:action planned) action/wait))
+    (assert (= (waited-decisions planned)
+               (vec (clone (:id stop)))))))
+
+(deftest no-holding-decision-keeps-every-action
+  (let (item (started kind/design status/reported))
+    (assert (= (actions (actions-for item
+                                     (ref (vec))
+                                     (one-action action/accept-report)))
+               (vec action/accept-report)))))
+
+(deftest an-accepted-raised-decision-holds-nothing
+  (let (item (started kind/design status/reported)
+        decisions (vec (raised item decision-status/accepted)))
+    (assert (= (actions (actions-for item
+                                     (ref decisions)
+                                     (one-action action/accept-report)))
+               (vec action/accept-report)))))
+
+(deftest a-decision-blocking-the-items-epic-holds-it
+  (let (item (child-of (started kind/build status/dispatched) "rm-epic")
+        blocker (assoc (sample-decision decision-status/proposed)
+                       :id (->decision-id :value (str "rm-d3"))
+                       :blocks (vec (->item-id :value (str "rm-epic"))))
+        planned (sole-action (actions-for item
+                                          (ref (vec blocker))
+                                          (one-action action/work))))
+    (assert (= (waited-decisions planned)
+               (decision-ids (vec "rm-d3"))))))
+
+(deftest a-started-item-after-an-unfinished-item-waits-on-it
+  (let (item (started kind/build status/dispatched)
+        planned (sole-action (held-in (ref (after-open-item (ref item)))
+                                      (ref (vec))
+                                      (ref item)
+                                      (one-action action/work))))
+    (assert (= (:action planned) action/wait))
+    (assert (= (waited-blockers planned)
+               (vec (str "rm-0002"))))))
+
+(deftest a-delivered-item-before-it-holds-nothing
+  (let (item (started kind/build status/dispatched)
+        snapshot (snapshot-of
+                   (vec (clone item)
+                        (work-item "rm-0002" kind/research status/accepted))
+                   (vec (blocks-dep "rm-0001" "rm-0002"))))
+    (assert (= (actions (held-in (ref snapshot)
+                                 (ref (vec))
+                                 (ref item)
+                                 (one-action action/work)))
+               (vec action/work)))))
+
+(deftest one-wait-names-both-the-dependency-and-the-decision
+  (let (item (started kind/build status/dispatched)
+        decisions (vec (raised item decision-status/proposed))
+        planned (sole-action (held-in (ref (after-open-item (ref item)))
+                                      (ref decisions)
+                                      (ref item)
+                                      (one-action action/work))))
+    (assert (= (waited-blockers planned)
+               (vec (str "rm-0002"))))
+    (assert (= (waited-decisions planned)
+               (decision-ids (vec "rm-d1"))))))
