@@ -1,7 +1,7 @@
 (use support/items epic-item id-of in-roadmap roadmap-of
                    work-item)
 
-(use support/shas first-sha)
+(use support/shas first-sha second-sha)
 (use support/factories/decisions a-decision)
 (use support/factories/pull-requests a-review)
 
@@ -10,7 +10,8 @@
                   timestamp->instant)
 
 (use ledger/model/pull-requests ->carried-review ->carry-id
-                                ->head ->review-id)
+                                ->head ->review-id review
+                                review-kind)
 
 (use ledger/model/events ->status-change)
 (use ledger/model/stats-sources ->stats-ledger)
@@ -98,14 +99,23 @@
 
 (defn fixture-reviews ()
   (vec (reviewed "b1")
-       (reviewed "b1")
+       (on-second-head (reviewed "b1"))
        (carried-review-of "b1")
        (reviewed "b2")
        (reviewed "b3")
        (reviewed "b3")
-       (reviewed "b3")
+       (on-second-head (reviewed "b3"))
        (reviewed "b4")
        (reviewed "z1")))
+
+(type on-second-head (fn (review) review))
+
+(defn on-second-head (review)
+  (assoc review :head (->head :sha (str second-sha))))
+
+(type of-kind (fn (review review-kind) review))
+
+(defn of-kind (review kind) (assoc review :kind kind))
 
 (defn carried-review-of (item)
   (assoc (reviewed item)
@@ -337,3 +347,18 @@
   (let (stats (items-only (vec (closed "m1" kind/build status/merged "soon"))))
     (assert (= (:build-count (:recent-builds stats)) 0))
     (assert (= (:finished (:roadmap-progress stats)) 1))))
+
+(deftest every-review-on-one-head-counts-as-one-round
+  (let (stats (road-stats (sources-of
+                            (vec (closed "b1" kind/build
+                                         status/merged
+                                         "2026-12-02T12:05:00Z"))
+                            (vec)
+                            (vec (reviewed "b1")
+                                 (of-kind (reviewed "b1") review-kind/design)
+                                 (on-second-head (reviewed "b1"))
+                                 (on-second-head (of-kind (reviewed "b1")
+                                                          review-kind/design)))
+                            (vec))))
+    (assert (= (:median-review-rounds (:recent-builds stats))
+               (some 2.0)))))
