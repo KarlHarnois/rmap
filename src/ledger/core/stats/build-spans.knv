@@ -2,7 +2,7 @@
   "Follows a merged build's status changes and review sessions from its first dispatch to its merge, and the seconds it spent in each build stage.")
 
 (use ledger/model duration elapsed instant status)
-(use ledger/model/stats build-stage)
+(use ledger/model/stats build-stage stage-status)
 (use ledger/model/stats-sources stats-ledger)
 (use ledger/core/stats/merged-builds merged-build)
 
@@ -49,17 +49,14 @@
            (ref (:merged-at span))))
 
 (type stage-seconds
-  (fn ((ref build-span) build-stage) int))
+  (fn ((ref build-span) build-stage status) int))
 
-(defn stage-seconds (span stage)
-  (match stage
-    (building (status-seconds span status/dispatched))
-    (awaiting-review (status-seconds span status/reported))
-    (reviewing (reviewing-seconds span))
-    (between-reviews (- (status-seconds span status/in-review)
-                        (reviewing-seconds span)))
-    (fixing (status-seconds span status/fixing))
-    (merging (status-seconds span status/merging))))
+(defn stage-seconds (span stage status)
+  (let (in-status (status-seconds span status))
+    (match stage
+      (reviewing (reviewing-seconds span status))
+      (between-reviews (- in-status (reviewing-seconds span status)))
+      (_ in-status))))
 
 (defn status-seconds (span status)
   (-> (steps-in span status)
@@ -70,8 +67,8 @@
                                      (ref (:step-end timed)))))))
       sum))
 
-(defn reviewing-seconds (span)
-  (-> (steps-in span status/in-review)
+(defn reviewing-seconds (span status)
+  (-> (steps-in span status)
       iter
       (map (fn (timed)
              (covered-seconds (ref (:review-windows span))
@@ -96,10 +93,12 @@
     (option instant)))
 
 (defn first-dispatch (steps)
-  (map-some (find (iter steps)
-              (fn (step)
-                (= (:step-status step) status/dispatched)))
-            (fn (step) (clone (:step-at step)))))
+  (then-some (stage-status build-stage/building)
+    (fn (dispatched)
+      (map-some (find (iter steps)
+                  (fn (step)
+                    (= (:step-status step) dispatched)))
+                (fn (step) (clone (:step-at step)))))))
 
 (type steps-between
   (fn ((ref (vec status-step))
