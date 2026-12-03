@@ -2,12 +2,12 @@
                    work-item)
 
 (use support/shas first-sha second-sha)
+(use support/zones zoned-at)
 (use support/factories/decisions a-decision)
 (use support/factories/pull-requests a-review)
 
 (use ledger/model ->decision-id ->duration ->roadmap-id
-                  ->timestamp decision-status kind status
-                  timestamp->instant)
+                  ->timestamp decision-status kind status)
 
 (use ledger/model/pull-requests ->carried-review ->carry-id
                                 ->head ->review-id review
@@ -35,15 +35,15 @@
   (road-stats (sources-of items (vec) (vec) (vec))))
 
 (defn road-stats (sources)
+  (road-stats-at sources now "UTC"))
+
+(defn road-stats-at (sources now-text zone)
   (let (all (stats-of (ref sources)
                       (ref (vec (roadmap-of "rm-road" "m")
                                 (roadmap-of "rm-other" "m")))
                       (ref (some (->roadmap-id :value (str "rm-road"))))
-                      (ref (now-instant))))
+                      (ref (zoned-at now-text zone))))
     (clone (unwrap (first all)))))
-
-(defn now-instant ()
-  (unwrap (timestamp->instant (ref (at now)))))
 
 (defn sources-of (items changes reviews decisions)
   (->stats-ledger :source-items items
@@ -254,12 +254,12 @@
     (assert (= (day-totals (ref (:daily-merges pace)))
                (vec 1 0 0 0 0 1 2)))
     (assert (= (hour-texts (ref (:hourly-merges pace)))
-               (vec (str "2026-12-02T07:00:00Z")
-                    (str "2026-12-02T08:00:00Z")
-                    (str "2026-12-02T09:00:00Z")
-                    (str "2026-12-02T10:00:00Z")
-                    (str "2026-12-02T11:00:00Z")
-                    (str "2026-12-02T12:00:00Z"))))
+               (vec (str "2026-12-02T07:00:00+00:00")
+                    (str "2026-12-02T08:00:00+00:00")
+                    (str "2026-12-02T09:00:00+00:00")
+                    (str "2026-12-02T10:00:00+00:00")
+                    (str "2026-12-02T11:00:00+00:00")
+                    (str "2026-12-02T12:00:00+00:00"))))
     (assert (= (hour-totals (ref (:hourly-merges pace)))
                (vec 0 0 0 0 1 1)))
     (assert (= (:hourly-average-7d pace) (some 0.5)))
@@ -334,12 +334,12 @@
                       (ref (vec (roadmap-of "rm-road" "m")
                                 (roadmap-of "rm-other" "m")))
                       (ref none)
-                      (ref (now-instant)))
+                      (ref (zoned-at now "UTC")))
         scoped (stats-of (ref (sources-of (vec) (vec) (vec) (vec)))
                          (ref (vec (roadmap-of "rm-road" "m")
                                    (roadmap-of "rm-other" "m")))
                          (ref (some (->roadmap-id :value (str "rm-other"))))
-                         (ref (now-instant))))
+                         (ref (zoned-at now "UTC"))))
     (assert (= (len all) 2))
     (assert (= (len scoped) 1))
     (assert (= (:stats-roadmap (unwrap (first scoped)))
@@ -350,20 +350,21 @@
     (assert (= (:build-count (:recent-builds stats)) 0))
     (assert (= (:done (:roadmap-progress stats)) 1))))
 
-(deftest every-review-on-one-head-counts-as-one-round
-  (let (stats (road-stats (sources-of
-                            (vec (closed "b1" kind/build
+(deftest a-merge-late-in-the-local-evening-counts-on-the-local-day
+  (let (stats (road-stats-at
+                (sources-of (vec (closed "m1" kind/build
                                          status/merged
-                                         "2026-12-02T12:05:00Z"))
+                                         "2026-12-03T04:30:00Z"))
                             (vec)
-                            (vec (reviewed "b1")
-                                 (of-kind (reviewed "b1") review-kind/design)
-                                 (on-second-head (reviewed "b1"))
-                                 (on-second-head (of-kind (reviewed "b1")
-                                                          review-kind/design)))
-                            (vec))))
-    (assert (= (:median-review-rounds (:recent-builds stats))
-               (some 2.0)))))
+                            (vec)
+                            (vec))
+                "2026-12-03T04:45:00Z" "America/New_York")
+        days (clone (:daily-merges (:merge-pace stats))))
+    (assert (= (:stats-roadmap stats) (str "rm-road")))
+    (assert (= (:zone-name stats) (str "America/New_York")))
+    (assert (= (day->text (ref (:day (unwrap (last days)))))
+               (str "2026-12-02")))
+    (assert (= (:merges (unwrap (last days))) 1))))
 
 (deftest the-hourly-average-counts-active-hours-without-a-merge-as-zero
   (let (stats (road-stats
@@ -385,3 +386,18 @@
                                        status/merged
                                        "2026-12-02T11:30:00Z"))))
     (assert (= (:hourly-average-7d (:merge-pace stats)) none))))
+
+(deftest every-review-on-one-head-counts-as-one-round
+  (let (stats (road-stats (sources-of
+                            (vec (closed "b1" kind/build
+                                         status/merged
+                                         "2026-12-02T12:05:00Z"))
+                            (vec)
+                            (vec (reviewed "b1")
+                                 (of-kind (reviewed "b1") review-kind/design)
+                                 (on-second-head (reviewed "b1"))
+                                 (on-second-head (of-kind (reviewed "b1")
+                                                          review-kind/design)))
+                            (vec))))
+    (assert (= (:median-review-rounds (:recent-builds stats))
+               (some 2.0)))))

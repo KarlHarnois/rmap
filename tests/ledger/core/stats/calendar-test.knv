@@ -1,20 +1,79 @@
-(use ledger/model ->instant)
 (use ledger/model/periods day->text hour->text)
 (use ledger/core/stats/calendar days-back hours-back)
+(use support/zones zoned-at)
 
-(deftest days-back-start-at-midnight-and-end-on-the-current-day
-  (let (days (days-back (ref (->instant :epoch-seconds 1796222107)) 3))
-    (assert (= (collect (map (iter days)
-                          (fn (day) (day->text day))))
+(defn day-texts (days)
+  (collect (map (iter days)
+             (fn (day) (day->text day)))))
+
+(defn hour-texts (hours)
+  (collect (map (iter hours)
+             (fn (hour) (hour->text hour)))))
+
+(defn day-seconds (day)
+  (- (:epoch-seconds (:day-end day))
+     (:epoch-seconds (:day-start day))))
+
+(deftest utc-days-back-start-at-midnight-and-end-on-the-current-day
+  (let (days (days-back (ref (zoned-at "2026-12-02T14:35:07Z" "UTC")) 3))
+    (assert (= (day-texts (ref days))
                (vec (str "2026-11-30")
                     (str "2026-12-01")
                     (str "2026-12-02"))))
     (assert (= (:epoch-seconds (:day-start (unwrap (last days))))
                1796169600))))
 
-(deftest hours-back-start-on-the-hour-and-end-on-the-current-hour
-  (let (hours (hours-back (ref (->instant :epoch-seconds 1796222107)) 2))
-    (assert (= (collect (map (iter hours)
-                          (fn (hour) (hour->text hour))))
-               (vec (str "2026-12-02T13:00:00Z")
-                    (str "2026-12-02T14:00:00Z"))))))
+(deftest utc-hours-back-start-on-the-hour-and-end-on-the-current-hour
+  (assert (= (hour-texts (ref (hours-back (ref (zoned-at "2026-12-02T14:35:07Z"
+                                                         "UTC"))
+                                          2)))
+             (vec (str "2026-12-02T13:00:00+00:00")
+                  (str "2026-12-02T14:00:00+00:00")))))
+
+(deftest a-local-evening-after-utc-midnight-stays-on-the-local-day
+  (let (now (zoned-at "2026-12-03T04:30:00Z" "America/New_York")
+        today (unwrap (last (days-back (ref now) 1))))
+    (assert (= (day->text today) (str "2026-12-02")))
+    (assert (= (:epoch-seconds (:day-start today)) 1796187600))
+    (assert (= (hour-texts (ref (hours-back (ref now) 1)))
+               (vec (str "2026-12-02T23:00:00-05:00"))))))
+
+(deftest the-day-daylight-saving-ends-lasts-twenty-five-hours
+  (let (days (days-back (ref (zoned-at "2026-11-02T12:00:00Z"
+                                       "America/New_York"))
+                        3))
+    (assert (= (day-texts (ref days))
+               (vec (str "2026-10-31")
+                    (str "2026-11-01")
+                    (str "2026-11-02"))))
+    (assert (= (:epoch-seconds (:day-start (at (ref days) 1)))
+               1793505600))
+    (assert (= (day-seconds (at (ref days) 0))
+               86400))
+    (assert (= (day-seconds (at (ref days) 1))
+               90000))))
+
+(deftest the-day-daylight-saving-starts-lasts-twenty-three-hours
+  (let (days (days-back (ref (zoned-at "2026-03-09T12:00:00Z"
+                                       "America/New_York"))
+                        2))
+    (assert (= (day-seconds (unwrap (first days)))
+               82800))
+    (assert (= (:epoch-seconds (:day-start (unwrap (last days))))
+               1773028800))))
+
+(deftest the-repeated-hour-of-a-fall-back-shows-both-offsets
+  (assert (= (hour-texts (ref (hours-back (ref (zoned-at "2026-11-01T06:30:00Z"
+                                                         "America/New_York"))
+                                          3)))
+             (vec (str "2026-11-01T00:00:00-04:00")
+                  (str "2026-11-01T01:00:00-04:00")
+                  (str "2026-11-01T01:00:00-05:00")))))
+
+(deftest a-half-hour-zone-starts-its-hours-at-half-past-utc
+  (let (hours (hours-back (ref (zoned-at "2026-12-02T14:35:07Z" "Asia/Kolkata"))
+                          1))
+    (assert (= (hour-texts (ref hours))
+               (vec (str "2026-12-02T20:00:00+05:30"))))
+    (assert (= (:epoch-seconds (:hour-start (unwrap (first hours))))
+               1796221800))))

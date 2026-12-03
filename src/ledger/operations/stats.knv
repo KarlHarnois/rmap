@@ -1,5 +1,5 @@
 (module
-  "Reads what `rmap stats` needs in one read transaction and computes each roadmap's progress and pace from it, recording nothing.")
+  "Reads the time zone and what `rmap stats` needs in one read transaction, and computes each roadmap's progress and pace from it in that zone, recording nothing.")
 
 (use ledger/model roadmap roadmap-id timestamp
                   timestamp->instant)
@@ -8,6 +8,10 @@
                         roadmap-stats)
 
 (use ledger/model/stats-sources ->stats-ledger stats-ledger)
+
+(use ledger/model/zones ->zoned-instant time-zone
+                        time-zone-copy)
+
 (use ledger/core/stats/roadmap-stats stats-of)
 (use ledger/failure failure)
 (use ledger/sqlite/connection connection)
@@ -20,6 +24,7 @@
 (use ledger/sqlite/roadmaps all-roadmaps)
 (use ledger/sqlite/status-changes all-status-changes)
 (use ledger/operations/lookups optional-roadmap-id)
+(use ledger/operations/time-zones time-zone-for)
 
 (use ledger/operations/transaction in-read-transaction now
                                    settings)
@@ -29,24 +34,32 @@
 (def any-decision
   (->decision-filter :roadmap-id none :status none :item none))
 
+(defstruct stamp
+  :at timestamp
+  :zone time-zone)
+
 (type read-stats
-  (fn ((ref settings) (option string))
+  (fn ((ref settings)
+       (option string)
+       (option string))
     (result (vec roadmap-stats) failure)))
 
-(defn read-stats (settings roadmap)
-  (in-read-transaction settings
-    (fn (transaction)
-      (stats-within (ref (:connection transaction))
-                    (ref roadmap)
-                    (now transaction)))))
+(defn read-stats (settings roadmap zone-name)
+  (let-try (zone (time-zone-for (ref zone-name)))
+    (in-read-transaction settings
+      (fn (transaction)
+        (stats-within (ref (:connection transaction))
+                      (ref roadmap)
+                      (->stamp :at (now transaction)
+                               :zone (time-zone-copy (ref zone))))))))
 
 (type stats-within
   (fn ((ref connection)
        (ref (option string))
-       timestamp)
+       stamp)
     (result (vec roadmap-stats) failure)))
 
-(defn stats-within (connection name at)
+(defn stats-within (connection name stamp)
   (let-try (scope (optional-roadmap-id connection name)
             roadmaps (all-roadmaps connection)
             items (all-items connection)
@@ -59,20 +72,22 @@
                                        :source-decisions decisions))
                   (ref roadmaps)
                   (ref scope)
-                  at))))
+                  stamp))))
 
 (type stats-at
   (fn ((ref stats-ledger)
        (ref (vec roadmap))
        (ref (option roadmap-id))
-       timestamp)
+       stamp)
     (vec roadmap-stats)))
 
-(defn stats-at (ledger roadmaps scope at)
-  (match (timestamp->instant (ref at))
+(defn stats-at (ledger roadmaps scope stamp)
+  (match (timestamp->instant (ref (:at stamp)))
     ((some now)
-     (stamped (stats-of ledger roadmaps scope (ref now))
-              (ref at)))
+     (stamped (stats-of ledger roadmaps scope
+                        (ref (->zoned-instant :instant now
+                                              :zone (time-zone-copy (ref (:zone stamp))))))
+              (ref (:at stamp))))
     (none (vec))))
 
 (type stamped

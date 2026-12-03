@@ -1,0 +1,44 @@
+(module
+  "Reads a time zone from the time zone database: the one a name gives, or else the system's, which is TZ when set and otherwise the machine's zone.")
+
+(use ledger/model/zones ->time-zone time-zone zone-rules)
+(use ledger/failure failure)
+
+(export time-zone-for)
+
+(def unnamed-zone "Etc/Unknown")
+
+(def rules-named
+  (rust "jiff::tz::TimeZone::get({0}).ok().map(|zone| (zone.iana_name().unwrap_or({0}).to_string(), zone))"
+    (fn ((ref str))
+      (option (pair string zone-rules)))))
+
+(def system-rules
+  (rust "jiff::tz::TimeZone::try_system().map(|zone| (zone.iana_name().map(str::to_string), zone)).map_err(|failure| failure.to_string())"
+    (fn ()
+      (result (pair (option string) zone-rules) string))))
+
+(type time-zone-for
+  (fn ((ref (option string)))
+    (result time-zone failure)))
+
+(defn time-zone-for (requested)
+  (match requested
+    ((some name) (named-zone (as-str name)))
+    (none (system-zone))))
+
+(defn named-zone (name)
+  (match (rules-named name)
+    ((some (pair canonical rules))
+     (ok (->time-zone :zone-name canonical :rules rules)))
+    (none (err (failure/unknown-time-zone (str "no time zone is named "
+                                               name))))))
+
+(defn system-zone ()
+  (match (system-rules)
+    ((ok (pair name rules))
+     (ok (->time-zone :zone-name (unwrap-or name (str unnamed-zone))
+                      :rules rules)))
+    ((err cause)
+     (err (failure/unknown-time-zone
+            (str "the system time zone cannot be read: " cause))))))
