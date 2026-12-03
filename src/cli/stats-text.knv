@@ -1,0 +1,120 @@
+(module
+  "Describes each roadmap's stats in plain text: the name, the percent and a 20-cell bar, then the same numbers the JSON carries.")
+
+(use ledger/api case-name day->text hour->text progress-left
+                progress-percent roadmap-stats stage-labels
+                status-names)
+
+(use cli/stats-figures duration->text fraction-text
+                       optional-text)
+
+(export stats-text)
+
+(def bar-cells 20)
+
+(defn stats-text (stats)
+  (if (empty? stats)
+    (str "No roadmaps.")
+    (join (collect (map (iter stats) roadmap-stats-text))
+          "\n\n")))
+
+(type roadmap-stats-text
+  (fn ((ref roadmap-stats)) string))
+
+(defn roadmap-stats-text (stats)
+  (let (figures (:roadmap-figures stats)
+        progress (:roadmap-progress figures)
+        pace (:merge-pace figures))
+    (join (vec (headline (as-str (:stats-roadmap figures))
+                         (progress-percent progress))
+               (items-line progress)
+               (statuses-line progress)
+               (day-merges-line (:daily-merges pace))
+               (hour-merges-line (:hourly-merges pace))
+               (str "hourly median 7d: "
+                    (fraction-text (:hourly-median-7d pace)))
+               (builds-line (:recent-builds figures))
+               (stage-shares-line (:recent-builds figures))
+               (decisions-line (:decision-stats figures)))
+          "\n")))
+
+(defn headline (name percent)
+  (str name " " percent "% " (bar percent)))
+
+(defn bar (percent)
+  (let (filled (/ (* percent bar-cells) 100))
+    (str "["
+         (cells "#" filled)
+         (cells "-" (- bar-cells filled))
+         "]")))
+
+(defn cells (mark count)
+  (join (collect (map (range 0 count)
+                   (fn (_) (str mark))))
+        ""))
+
+(defn items-line (progress)
+  (str "items: "
+       (:live progress)
+       " live, "
+       (:finished progress)
+       " finished, "
+       (progress-left progress)
+       " left"))
+
+(defn statuses-line (progress)
+  (str "statuses: "
+       (join (collect (map (iter (:status-counts progress))
+                        (fn (counted)
+                          (str (case-name status-names
+                                          (:counted-status counted))
+                               " "
+                               (:status-total counted)))))
+             ", ")))
+
+(defn day-merges-line (merges)
+  (str "merges per day: "
+       (join (collect (map (iter merges)
+                        (fn (merge)
+                          (str (day->text (ref (:day merge)))
+                               " "
+                               (:merges merge)))))
+             ", ")))
+
+(defn hour-merges-line (merges)
+  (str "merges per hour: "
+       (join (collect (map (iter merges)
+                        (fn (merge)
+                          (str (hour->text (ref (:hour merge)))
+                               " "
+                               (:merges merge)))))
+             ", ")))
+
+(defn builds-line (builds)
+  (str "recent builds: "
+       (:build-count builds)
+       ", median dispatch to merge "
+       (optional-text (map-some (clone (:median-dispatch-to-merge builds))
+                        (fn (duration) (duration->text duration))))
+       ", median review rounds "
+       (optional-text (map-some (:median-review-rounds builds) fraction-text))))
+
+(defn stage-shares-line (builds)
+  (str "phase shares: "
+       (optional-text (map-some (clone (:stage-shares builds))
+                        (fn (shares)
+                          (join (collect (map (iter shares) stage-share-text))
+                                ", "))))))
+
+(defn stage-share-text (share)
+  (str (case-name stage-labels (:stage share))
+       " "
+       (fraction-text (:share share))))
+
+(defn decisions-line (decisions)
+  (str "decisions: "
+       (:proposed decisions)
+       " proposed, oldest "
+       (optional-text (map-some (clone (:oldest-age decisions))
+                        (fn (age)
+                          (str (duration->text age) " old"))))))

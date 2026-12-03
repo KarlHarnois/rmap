@@ -1,0 +1,102 @@
+(module
+  "Renders each roadmap's stats as the JSON `rmap stats --json` prints: every number as data under a stable snake_case key, durations in seconds, and null where no value exists.")
+
+(use json/value array float->json int->json json object
+                optional->json text->json)
+
+(use ledger/api case-name day->text hour->text progress-left
+                progress-percent roadmap-stats stage-names
+                status-names)
+
+(use cli/schema-envelope envelope)
+
+(export stats-envelope)
+
+(defn stats-envelope (stats)
+  (envelope (vec (pair (str "stats")
+                       (array (collect (map (iter stats)
+                                            roadmap-stats->json)))))))
+
+(type roadmap-stats->json
+  (fn ((ref roadmap-stats)) json))
+
+(defn roadmap-stats->json (stats)
+  (let (figures (:roadmap-figures stats)
+        pace (:merge-pace figures))
+    (object (vec (pair (str "roadmap")
+                       (text->json (as-str (:stats-roadmap figures))))
+                 (pair (str "computed_at")
+                       (text->json (as-str (:value (:computed-at stats)))))
+                 (pair (str "items")
+                       (progress->json (:roadmap-progress figures)))
+                 (pair (str "merges_per_day")
+                       (array (collect (map (iter (:daily-merges pace))
+                                            day-merges->json))))
+                 (pair (str "merges_per_hour")
+                       (array (collect (map (iter (:hourly-merges pace))
+                                            hour-merges->json))))
+                 (pair (str "hourly_median_7d")
+                       (float->json (:hourly-median-7d pace)))
+                 (pair (str "recent_builds")
+                       (recent-builds->json (:recent-builds figures)))
+                 (pair (str "decisions")
+                       (decision-stats->json (:decision-stats figures)))))))
+
+(defn progress->json (progress)
+  (object (vec (pair (str "statuses")
+                     (object (collect (map (iter (:status-counts progress))
+                                           status-count-entry))))
+               (pair (str "live")
+                     (int->json (:live progress)))
+               (pair (str "finished")
+                     (int->json (:finished progress)))
+               (pair (str "left")
+                     (int->json (progress-left progress)))
+               (pair (str "percent")
+                     (int->json (progress-percent progress))))))
+
+(defn status-count-entry (counted)
+  (pair (str (case-name status-names (:counted-status counted)))
+        (int->json (:status-total counted))))
+
+(defn day-merges->json (merges)
+  (object (vec (pair (str "day")
+                     (text->json (as-str (day->text (ref (:day merges))))))
+               (pair (str "count")
+                     (int->json (:merges merges))))))
+
+(defn hour-merges->json (merges)
+  (object (vec (pair (str "hour")
+                     (text->json (as-str (hour->text (ref (:hour merges))))))
+               (pair (str "count")
+                     (int->json (:merges merges))))))
+
+(defn recent-builds->json (builds)
+  (object (vec (pair (str "count")
+                     (int->json (:build-count builds)))
+               (pair (str "median_dispatch_to_merge_seconds")
+                     (optional->json (ref (:median-dispatch-to-merge builds))
+                                     duration->json))
+               (pair (str "median_review_rounds")
+                     (optional->json (ref (:median-review-rounds builds))
+                       (fn (rounds)
+                         (float->json (deref rounds)))))
+               (pair (str "phase_shares")
+                     (optional->json (ref (:stage-shares builds))
+                                     stage-shares->json)))))
+
+(defn stage-shares->json (shares)
+  (object (collect (map (iter shares)
+                     (fn (share)
+                       (pair (str (case-name stage-names (:stage share)))
+                             (float->json (:share share))))))))
+
+(defn decision-stats->json (decisions)
+  (object (vec (pair (str "proposed")
+                     (int->json (:proposed decisions)))
+               (pair (str "oldest_proposed_age_seconds")
+                     (optional->json (ref (:oldest-age decisions))
+                                     duration->json)))))
+
+(defn duration->json (duration)
+  (int->json (:seconds duration)))

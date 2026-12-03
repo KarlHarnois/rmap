@@ -1,0 +1,60 @@
+(module
+  "Computes the progress and pace of each roadmap in scope at a given instant, from the ledger's items, status changes, reviews and decisions.")
+
+(use ledger/model instant kind roadmap roadmap-id)
+(use ledger/model/stats ->roadmap-figures roadmap-figures)
+(use ledger/model/stats-sources stats-ledger)
+(use ledger/core/stats/progress progress-of)
+(use ledger/core/stats/merge-pace merge-pace-of)
+(use ledger/core/stats/recent-builds recent-builds-of)
+(use ledger/core/stats/decision-ages decision-stats-of)
+
+(export stats-of)
+
+(type stats-of
+  (fn ((ref stats-ledger)
+       (ref (vec roadmap))
+       (ref (option roadmap-id))
+       (ref instant))
+    (vec roadmap-figures)))
+
+(defn stats-of (ledger roadmaps scope now)
+  (collect (map (filter (iter roadmaps)
+                  (fn (roadmap) (in-scope? roadmap scope)))
+                (fn (roadmap) (roadmap-stats-of ledger roadmap now)))))
+
+(type in-scope?
+  (fn ((ref roadmap)
+       (ref (option roadmap-id)))
+    bool))
+
+(defn in-scope? (roadmap scope)
+  (match scope
+    ((some wanted) (= (ref (:id roadmap)) wanted))
+    (none true)))
+
+(type roadmap-stats-of
+  (fn ((ref stats-ledger)
+       (ref roadmap)
+       (ref instant))
+    roadmap-figures))
+
+(defn roadmap-stats-of (ledger roadmap now)
+  (let (items (work-items-of (ref (:source-items ledger)) roadmap))
+    (->roadmap-figures
+      :stats-roadmap (clone (:name roadmap))
+      :roadmap-progress (progress-of (ref items))
+      :merge-pace (merge-pace-of (ref items) now)
+      :recent-builds (recent-builds-of (ref items)
+                                       (ref (:source-changes ledger))
+                                       (ref (:source-reviews ledger)))
+      :decision-stats (decision-stats-of (ref (:source-decisions ledger))
+                                         roadmap now))))
+
+(defn work-items-of (items roadmap)
+  (collect (map (filter (iter items)
+                  (fn (item)
+                    (and (= (ref (:roadmap-id item))
+                            (ref (:id roadmap)))
+                         (not= (:kind item) kind/epic))))
+                clone)))

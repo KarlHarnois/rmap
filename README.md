@@ -42,6 +42,7 @@ Commands:
   item                Add, change and move items
   dep                 Add or remove a dependency between items
   graph               Print the roadmaps as a Mermaid flowchart
+  stats               Show each roadmap's progress and pace
   pause               Pause a roadmap
   resume              Resume a paused roadmap
   roadmap             Change a roadmap's settings
@@ -62,3 +63,39 @@ Options:
       --json          Print JSON [env: RMAP_JSON]
   -h, --help          Print help
 ```
+
+## Stats
+
+`rmap stats` reports each roadmap's progress and pace. `--roadmap <name>` limits the report to one roadmap. The command computes every number on each call and changes nothing in the ledger. Epics count in no figure.
+
+The text output starts each roadmap with its name, its percent and a 20-cell bar. The lines after the bar give the same numbers as the JSON.
+
+`rmap stats --json` prints an object with these keys:
+
+| Key | Value |
+| --- | --- |
+| `schema_version` | The output schema version, as in every JSON output. |
+| `stats` | One object per roadmap, in the order `rmap list` gives. |
+
+Each object in `stats` has these keys:
+
+| Key | Value |
+| --- | --- |
+| `roadmap` | The roadmap's name. |
+| `computed_at` | The UTC time the numbers were computed at. |
+| `items.statuses` | One count per status, keyed by the status name that `rmap item list` shows. |
+| `items.live` | The items that are not dropped. |
+| `items.finished` | The live items that are merged or accepted. |
+| `items.left` | `live` minus `finished`. |
+| `items.percent` | `finished` divided by `live`, as a whole percent rounded down. The percent is 0 when no item is live. |
+| `merges_per_day` | 7 objects, oldest first, one per UTC day of the last 7 days, today included. Each has `day`, as `YYYY-MM-DD`, and `count`, the items merged or accepted that day. |
+| `merges_per_hour` | 6 objects, oldest first, one per clock hour of the last 6 hours, the current hour included. Each has `hour`, as `YYYY-MM-DDTHH:00:00Z`, and `count`. |
+| `hourly_median_7d` | The median of the 168 hourly merge counts of the last 7 days. |
+| `recent_builds.count` | The merged builds measured: the last 20 by merge time. A roadmap with fewer merged builds measures them all. |
+| `recent_builds.median_dispatch_to_merge_seconds` | The median whole seconds from a build's first dispatch to its merge, or null. |
+| `recent_builds.median_review_rounds` | The median number of reviews recorded on each build's pull request, carried verdicts excluded, or null. |
+| `recent_builds.phase_shares` | The share of the builds' time in each phase, as numbers from 0 to 1 that sum to 1. The keys are `building`, `awaiting_review`, `review`, `fixing` and `merging`. The value is null when no measured build has time in a phase. |
+| `decisions.proposed` | The proposed decisions. |
+| `decisions.oldest_proposed_age_seconds` | The age in seconds of the oldest proposed decision, or null. |
+
+A median of an even count is the mean of the two middle values. Each phase covers one status: `building` covers `dispatched`, `awaiting_review` covers `reported`, and `review` covers `in_review`. The `fixing` and `merging` phases cover the status of the same name.

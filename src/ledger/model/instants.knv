@@ -1,0 +1,75 @@
+(module
+  "Reads a ledger timestamp as an instant: whole seconds since 1970 in UTC. Measures the duration from one instant to a later one.")
+
+(use ledger/model/items timestamp)
+
+(use ledger/model/calendar ->civil-date civil-date->days
+                           seconds-per-day seconds-per-hour)
+
+(export ->duration ->instant duration elapsed instant
+        timestamp->instant)
+
+(def seconds-per-minute 60)
+
+(def shortest-timestamp 19)
+
+(def field-spans
+  (vec (pair 0 4)
+       (pair 5 7)
+       (pair 8 10)
+       (pair 11 13)
+       (pair 14 16)
+       (pair 17 19)))
+
+(defstruct instant
+  :epoch-seconds int)
+
+(defstruct duration
+  :seconds int)
+
+(type timestamp->instant
+  (fn ((ref timestamp)) (option instant)))
+
+(defn timestamp->instant (at)
+  (let (text (as-str (:value at)))
+    (if (< (len text) shortest-timestamp)
+      none
+      (text->instant text))))
+
+(type elapsed
+  (fn ((ref instant) (ref instant))
+    duration))
+
+(defn elapsed (from until)
+  (->duration :seconds (- (:epoch-seconds until) (:epoch-seconds from))))
+
+(defn text->instant (text)
+  (let (numbers (collect (map (iter field-spans)
+                           (fn (span)
+                             (number-at text
+                                        (first (deref span))
+                                        (second (deref span)))))))
+    (if (every? (iter numbers) some?)
+      (some (numbers->instant (collect (map (iter numbers)
+                                         (fn (number)
+                                           (unwrap-or (deref number) 0))))))
+      none)))
+
+(defn number-at (text start end)
+  (match (the (result int parse-int-error)
+              (parse (subs text start end)))
+    ((ok number) (some number))
+    ((err _) none)))
+
+(defn numbers->instant (numbers)
+  (let (date (->civil-date :year (field-at (ref numbers) 0)
+                           :month (field-at (ref numbers) 1)
+                           :day-of-month (field-at (ref numbers) 2)))
+    (->instant
+      :epoch-seconds (+ (* (civil-date->days (ref date)) seconds-per-day)
+                        (* (field-at (ref numbers) 3) seconds-per-hour)
+                        (* (field-at (ref numbers) 4) seconds-per-minute)
+                        (field-at (ref numbers) 5)))))
+
+(defn field-at (numbers index)
+  (deref (at numbers index)))
