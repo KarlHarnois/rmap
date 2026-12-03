@@ -42,6 +42,7 @@ Commands:
   item                Add, change and move items
   dep                 Add or remove a dependency between items
   graph               Print the roadmaps as a Mermaid flowchart
+  stats               Show each roadmap's progress and pace
   pause               Pause a roadmap
   resume              Resume a paused roadmap
   roadmap             Change a roadmap's settings

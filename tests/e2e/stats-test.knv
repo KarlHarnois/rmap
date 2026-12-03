@@ -1,0 +1,144 @@
+(use json/value copy-of field json->float json->int
+                json->items json->source json->text null?)
+
+(use support/pr-commands approved-on-first-head build-id)
+
+(use support/rmap database-with-roadmap error-code
+                  research-id run-rmap run-rmap-text
+                  run-rmap-with-stdin)
+
+(def proposal
+  "{\"title\": \"Where do sessions live?\", \"context\": \"Sessions must survive a restart.\", \"options\": [{\"title\": \"Postgres\"}, {\"title\": \"Redis\"}], \"recommendation\": {\"option\": 1, \"reason\": \"Postgres already runs.\"}}")
+
+(defn only-block (reply)
+  (let (blocks (stats-blocks reply))
+    (assert (= (len blocks) 1))
+    (copy-of (unwrap (first blocks)))))
+
+(defn stats-blocks (reply)
+  (unwrap (json->items (unwrap (field (ref (:json reply)) "stats")))))
+
+(defn merged-build (database)
+  (let (id (build-id (ref database)))
+    (approved-on-first-head (ref database) (ref id))
+    (assert (= (:exit-code (run-rmap
+                             (clone database)
+                             (vec "item" "advance" (as-str id) "merging")))
+               0))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "item" "close" (as-str id))))
+               0))
+    id))
+
+(defn section-of (block section)
+  (copy-of (unwrap (field block section))))
+
+(defn number-at (block section key)
+  (unwrap (json->int (unwrap (field (unwrap (field block section)) key)))))
+
+(defn entries-in (block key)
+  (unwrap (json->items (unwrap (field block key)))))
+
+(defn propose-on (database item)
+  (assert (= (:exit-code (run-rmap-with-stdin database
+                                              (vec (str "decision")
+                                                   (str "propose")
+                                                   (str "--roadmap")
+                                                   (str "road")
+                                                   (str "--file")
+                                                   (str "-")
+                                                   (str "--item")
+                                                   item)
+                                              (str proposal)))
+             0)))
+
+(defn ledger-state (database)
+  (str (json->source (ref (:json (run-rmap (clone database) (vec "log")))))
+       (json->source (ref (:json (run-rmap database (vec "item" "list")))))))
+
+(deftest a-roadmap-without-live-items-reports-zero-percent
+  (let (reply (run-rmap (database-with-roadmap "e2e-stats-empty")
+                        (vec "stats" "--roadmap" "road"))
+        block (only-block (ref reply)))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (unwrap (json->text (unwrap (field (ref block) "roadmap"))))
+               (str "road")))
+    (assert (= (number-at (ref block) "items" "percent") 0))
+    (assert (= (number-at (ref block) "items" "live") 0))
+    (assert (null? (unwrap (field (unwrap (field (ref block) "recent_builds"))
+                                  "phase_shares"))))))
+
+(deftest the-json-lists-seven-days-and-six-hours-oldest-first
+  (let (database (database-with-roadmap "e2e-stats-windows"))
+    (research-id (clone database))
+    (let (block (only-block (ref (run-rmap database (vec "stats"))))
+          days (entries-in (ref block) "merges_per_day")
+          hours (entries-in (ref block) "merges_per_hour"))
+      (assert (= (len days) 7))
+      (assert (= (len hours) 6))
+      (assert (< (json->source (unwrap (field (unwrap (first days)) "day")))
+                 (json->source (unwrap (field (unwrap (last days)) "day")))))
+      (assert (some? (json->float (unwrap (field (ref block)
+                                                 "hourly_median_7d")))))
+      (assert (= (number-at (ref block) "items" "left") 1)))))
+
+(deftest stats-record-no-event-and-change-no-row
+  (let (database (database-with-roadmap "e2e-stats-read-only"))
+    (research-id (clone database))
+    (let (before (ledger-state (clone database)))
+      (assert (= (:exit-code (run-rmap (clone database) (vec "stats")))
+                 0))
+      (assert (= (ledger-state database) before)))))
+
+(deftest an-unknown-roadmap-is-refused
+  (assert (= (error-code (ref (run-rmap (database-with-roadmap
+                                          "e2e-stats-unknown")
+                                        (vec "stats" "--roadmap" "nowhere"))))
+             (str "roadmap-not-found"))))
+
+(deftest without-a-roadmap-each-roadmap-gets-a-block
+  (let (database (database-with-roadmap "e2e-stats-every"))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "new" "second" "--manager" "m2")))
+               0))
+    (assert (= (len (stats-blocks (ref (run-rmap database (vec "stats")))))
+               2))))
+
+(deftest the-text-starts-with-the-name-the-percent-and-a-bar
+  (let (database (database-with-roadmap "e2e-stats-text")
+        output (run-rmap-text (vec "--db" (as-str database) "stats")))
+    (assert (= (:code output) 0))
+    (assert (starts-with? (as-str (:stdout output))
+                          "road 0% [--------------------]\n"))))
+
+(deftest a-decision-raised-on-an-item-counts-as-proposed
+  (let (database (database-with-roadmap "e2e-stats-item-decision")
+        item (research-id (clone database)))
+    (propose-on (clone database) item)
+    (let (reply (run-rmap database (vec "stats")))
+      (assert (= (:exit-code reply) 0))
+      (assert (= (number-at (ref (only-block (ref reply)))
+                            "decisions" "proposed")
+                 1)))))
+
+(deftest a-merged-build-and-a-raised-decision-show-in-the-json
+  (let (database (database-with-roadmap "e2e-stats-merged-build")
+        id (merged-build (clone database)))
+    (propose-on (clone database) id)
+    (let (reply (run-rmap database (vec "stats"))
+          block (only-block (ref reply))
+          builds (section-of (ref block) "recent_builds")
+          decisions (section-of (ref block) "decisions"))
+      (assert (= (:exit-code reply) 0))
+      (assert (= (json->int (unwrap (field (ref builds) "count")))
+                 (some 1)))
+      (assert (some? (json->int (unwrap (field (ref builds)
+                                               "median_dispatch_to_merge_seconds")))))
+      (assert (= (json->float (unwrap (field (ref builds)
+                                             "median_review_rounds")))
+                 (some 1.0)))
+      (assert (= (json->int (unwrap (field (ref decisions) "proposed")))
+                 (some 1)))
+      (assert (some? (json->int (unwrap (field
+                                          (ref decisions)
+                                          "oldest_proposed_age_seconds"))))))))

@@ -1,0 +1,86 @@
+(module
+  "Reads what `rmap stats` needs in one read transaction and computes each roadmap's progress and pace from it, recording nothing.")
+
+(use ledger/model roadmap roadmap-id timestamp
+                  timestamp->instant)
+
+(use ledger/model/stats ->roadmap-stats roadmap-figures
+                        roadmap-stats)
+
+(use ledger/model/stats-sources ->stats-ledger stats-ledger)
+(use ledger/core/stats/roadmap-stats stats-of)
+(use ledger/failure failure)
+(use ledger/sqlite/connection connection)
+
+(use ledger/sqlite/decisions ->decision-filter
+                             decisions-matching)
+
+(use ledger/sqlite/items all-items)
+(use ledger/sqlite/reviews all-reviews)
+(use ledger/sqlite/roadmaps all-roadmaps)
+(use ledger/sqlite/status-changes all-status-changes)
+(use ledger/operations/lookups optional-roadmap-id)
+
+(use ledger/operations/transaction in-read-transaction now
+                                   settings)
+
+(export read-stats)
+
+(def any-decision
+  (->decision-filter :roadmap-id none :status none :item none))
+
+(type read-stats
+  (fn ((ref settings) (option string))
+    (result (vec roadmap-stats) failure)))
+
+(defn read-stats (settings roadmap)
+  (in-read-transaction settings
+    (fn (transaction)
+      (stats-within (ref (:connection transaction))
+                    (ref roadmap)
+                    (now transaction)))))
+
+(type stats-within
+  (fn ((ref connection)
+       (ref (option string))
+       timestamp)
+    (result (vec roadmap-stats) failure)))
+
+(defn stats-within (connection name at)
+  (let-try (scope (optional-roadmap-id connection name)
+            roadmaps (all-roadmaps connection)
+            items (all-items connection)
+            status-changes (all-status-changes connection)
+            reviews (all-reviews connection)
+            decisions (decisions-matching connection any-decision))
+    (ok (stats-at (ref (->stats-ledger :source-items items
+                                       :source-changes status-changes
+                                       :source-reviews reviews
+                                       :source-decisions decisions))
+                  (ref roadmaps)
+                  (ref scope)
+                  at))))
+
+(type stats-at
+  (fn ((ref stats-ledger)
+       (ref (vec roadmap))
+       (ref (option roadmap-id))
+       timestamp)
+    (vec roadmap-stats)))
+
+(defn stats-at (ledger roadmaps scope at)
+  (match (timestamp->instant (ref at))
+    ((some now)
+     (stamped (stats-of ledger roadmaps scope (ref now))
+              (ref at)))
+    (none (vec))))
+
+(type stamped
+  (fn ((vec roadmap-figures) (ref timestamp))
+    (vec roadmap-stats)))
+
+(defn stamped (figures at)
+  (collect (map (iter figures)
+             (fn (figure)
+               (->roadmap-stats :computed-at (clone at)
+                                :roadmap-figures (clone figure))))))
