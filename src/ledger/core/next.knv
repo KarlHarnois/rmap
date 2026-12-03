@@ -18,6 +18,7 @@
 (use ledger/core/item-next status-actions)
 (use ledger/core/decision-next decision-entries)
 (use ledger/core/item-holds with-holds)
+(use ledger/core/index index-of)
 
 (use ledger/core/next-entry ->next-item next-entry
                             next-item)
@@ -41,24 +42,29 @@
     (vec next-entry)))
 
 (defn next-of (snapshot roadmaps deliveries decisions)
-  (let (listed (vec))
+  (let (listed (vec)
+        index (index-of snapshot))
     (for-each roadmaps
       (fn (roadmap)
-        (for-each (roadmap-next-items snapshot deliveries decisions roadmap)
-          (fn (entry)
-            (push! listed (clone entry))))))
+        (for-each (roadmap-next-items snapshot
+                                      (ref index)
+                                      deliveries decisions
+                                      roadmap)
+                  (fn (entry)
+                    (push! listed (clone entry))))))
     listed))
 
-(defn roadmap-next-items (snapshot deliveries decisions roadmap)
+(defn roadmap-next-items (snapshot index deliveries decisions roadmap)
   (let (entries (collect (map (iter (decision-entries roadmap decisions))
                            (fn (entry)
                              (next-entry/listed-decision (clone entry))))))
     (for-each (ruling-deliveries roadmap deliveries)
       (fn (entry)
         (push! entries (clone entry))))
-    (for-each (roadmap-item-entries snapshot deliveries decisions roadmap)
-      (fn (entry)
-        (push! entries (clone entry))))
+    (for-each (roadmap-item-entries
+                snapshot index deliveries decisions roadmap)
+              (fn (entry)
+                (push! entries (clone entry))))
     (in-next-order snapshot decisions entries)))
 
 (type ruling-deliveries
@@ -70,21 +76,22 @@
              (fn (entry)
                (next-entry/listed-ruling (clone entry))))))
 
-(defn roadmap-item-entries (snapshot deliveries decisions roadmap)
+(defn roadmap-item-entries (snapshot index deliveries decisions roadmap)
   (-> (work-items-in snapshot roadmap)
       iter
       (filter started?)
-      (map (fn (item)
-             (next-entry/listed-item
-               (->next-item
-                 :item (clone item)
-                 :roadmap (clone roadmap)
-                 :actions (with-reports
-                            (actions-of snapshot deliveries decisions item)
-                            (ref (:reports deliveries))
-                            item)
-                 :notices (item-notices-of (ref (:item-notices deliveries))
-                                           (ref (:id item)))))))
+      (map
+        (fn (item)
+          (next-entry/listed-item
+            (->next-item
+              :item (clone item)
+              :roadmap (clone roadmap)
+              :actions (with-reports
+                         (actions-of snapshot index deliveries decisions item)
+                         (ref (:reports deliveries))
+                         item)
+              :notices (item-notices-of (ref (:item-notices deliveries))
+                                        (ref (:id item)))))))
       (filter (fn (entry) (filled? entry)))
       collect))
 
@@ -100,8 +107,8 @@
     ((next-entry/listed-ruling ruling)
      (not (empty? (:actions ruling))))))
 
-(defn actions-of (snapshot deliveries decisions item)
-  (with-holds snapshot decisions item
+(defn actions-of (snapshot index deliveries decisions item)
+  (with-holds snapshot index decisions item
               (status-actions (ref (:pull-requests deliveries))
                               (ref (:criterion-verdicts deliveries))
                               (ref (:live-reviews deliveries))
