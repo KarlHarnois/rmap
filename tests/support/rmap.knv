@@ -3,13 +3,13 @@
 
 (use support/scratch scratch-database)
 (use process/command ->command command-output run-command)
+(use support/env-commands env-command)
 
-(export blocked-design-id database-with-roadmap error-code
-        initialized-database reply reported-done research-id
-        run-rmap run-rmap-in-zone run-rmap-pair
-        run-rmap-text run-rmap-text-in-zone
-        run-rmap-together run-rmap-with-stdin text-at
-        top-level-keys)
+(export blocked-design-id built-binary database-with-roadmap
+        error-code initialized-database output->result reply
+        reported-done research-id run-rmap run-rmap-pair
+        run-rmap-text run-rmap-together run-rmap-with-stdin
+        text-at top-level-keys with-database)
 
 (rust-type child "std::process::Child")
 
@@ -99,15 +99,6 @@
 (defn run-rmap (database args)
   (output->result (unwrap-ok (run-command (ref (rmap-command database args))))))
 
-(defn run-rmap-in-zone (zone database args)
-  (let (env-args (vec (str "TZ=" zone)
-                      (str (built-binary))))
-    (for-each (iter (with-database database args))
-      (fn (arg) (push! env-args (clone arg))))
-    (output->result (unwrap-ok (run-command (ref (->command
-                                                   :program (str "env")
-                                                   :args env-args)))))))
-
 (defn text-at (reply object key)
   (-> (:json reply)
       (field object)
@@ -123,27 +114,8 @@
   (fn ((vec (ref str))) command-output))
 
 (defn run-rmap-text (args)
-  (let (env-args (vec (str "-u")
-                      (str "RMAP_JSON")
-                      (str (built-binary))))
-    (for-each args
-      (fn (arg) (push! env-args (str arg))))
-    (unwrap-ok (run-command (ref (->command :program (str "env")
-                                            :args env-args))))))
-
-(type run-rmap-text-in-zone
-  (fn ((ref str) (vec (ref str)))
-    command-output))
-
-(defn run-rmap-text-in-zone (zone args)
-  (let (env-args (vec (str "-u")
-                      (str "RMAP_JSON")
-                      (str "TZ=" zone)
-                      (str (built-binary))))
-    (for-each args
-      (fn (arg) (push! env-args (str arg))))
-    (unwrap-ok (run-command (ref (->command :program (str "env")
-                                            :args env-args))))))
+  (unwrap-ok (run-command
+               (ref (env-command (vec "-u" "RMAP_JSON") (built-binary) args)))))
 
 (type run-rmap-with-stdin
   (fn (string (vec string) string) reply))
@@ -168,13 +140,19 @@
   (->reply :exit-code (:code output)
            :json (unwrap-ok (parse-json (as-str (:stdout output))))))
 
-(defn rmap-command (database args)
-  (->command :program (str (built-binary))
-             :args (with-database database args)))
-
 (defn built-binary ()
   (assert (once build-succeeds?))
   binary-path)
+
+(defn with-database (database args)
+  (let (all (vec (str "--json") (str "--db") database))
+    (for-each args
+      (fn (arg) (push! all (str arg))))
+    all))
+
+(defn rmap-command (database args)
+  (->command :program (str (built-binary))
+             :args (with-database database args)))
 
 (defn build-succeeds? ()
   (= (:code (unwrap-ok (run-command (ref (->command :program (str "knave")
@@ -185,12 +163,6 @@
 (defn spawned (command)
   (unwrap-ok (spawn-raw (as-str (:program command))
                         (ref (:args command)))))
-
-(defn with-database (database args)
-  (let (all (vec (str "--json") (str "--db") database))
-    (for-each args
-      (fn (arg) (push! all (str arg))))
-    all))
 
 (defn waited-replies (children)
   (let (pending children

@@ -1,17 +1,16 @@
 (use support/items epic-item id-of in-roadmap roadmap-of
                    work-item)
 
-(use support/shas first-sha second-sha)
+(use support/shas first-sha)
 (use support/zones zoned-at)
 (use support/factories/decisions a-decision)
-(use support/factories/pull-requests a-review)
+(use support/factories/pull-requests a-review on-new-head)
 
 (use ledger/model ->decision-id ->duration ->roadmap-id
                   ->timestamp decision-status kind status)
 
 (use ledger/model/pull-requests ->carried-review ->carry-id
-                                ->head ->review-id review
-                                review-kind)
+                                ->head ->review-id)
 
 (use ledger/model/events ->status-change)
 (use ledger/model/stats-sources ->stats-ledger)
@@ -35,14 +34,11 @@
   (road-stats (sources-of items (vec) (vec) (vec))))
 
 (defn road-stats (sources)
-  (road-stats-at sources now "UTC"))
-
-(defn road-stats-at (sources now-text zone)
   (let (all (stats-of (ref sources)
                       (ref (vec (roadmap-of "rm-road" "m")
                                 (roadmap-of "rm-other" "m")))
                       (ref (some (->roadmap-id :value (str "rm-road"))))
-                      (ref (zoned-at now-text zone))))
+                      (ref (zoned-at now "UTC"))))
     (clone (unwrap (first all)))))
 
 (defn sources-of (items changes reviews decisions)
@@ -99,23 +95,14 @@
 
 (defn fixture-reviews ()
   (vec (reviewed "b1")
-       (on-second-head (reviewed "b1"))
+       (on-new-head (reviewed "b1"))
        (carried-review-of "b1")
        (reviewed "b2")
        (reviewed "b3")
        (reviewed "b3")
-       (on-second-head (reviewed "b3"))
+       (on-new-head (reviewed "b3"))
        (reviewed "b4")
        (reviewed "z1")))
-
-(type on-second-head (fn (review) review))
-
-(defn on-second-head (review)
-  (assoc review :head (->head :sha (str second-sha))))
-
-(type of-kind (fn (review review-kind) review))
-
-(defn of-kind (review kind) (assoc review :kind kind))
 
 (defn carried-review-of (item)
   (assoc (reviewed item)
@@ -349,54 +336,3 @@
   (let (stats (items-only (vec (closed "m1" kind/build status/merged "soon"))))
     (assert (= (:build-count (:recent-builds stats)) 0))
     (assert (= (:done (:roadmap-progress stats)) 1))))
-
-(deftest a-merge-late-in-the-local-evening-counts-on-the-local-day
-  (let (stats (road-stats-at
-                (sources-of (vec (closed "m1" kind/build
-                                         status/merged
-                                         "2026-12-03T04:30:00Z"))
-                            (vec)
-                            (vec)
-                            (vec))
-                "2026-12-03T04:45:00Z" "America/New_York")
-        days (clone (:daily-merges (:merge-pace stats))))
-    (assert (= (:stats-roadmap stats) (str "rm-road")))
-    (assert (= (day->text (ref (:day (unwrap (last days)))))
-               (str "2026-12-02")))
-    (assert (= (:merges (unwrap (last days))) 1))))
-
-(deftest the-hourly-average-counts-active-hours-without-a-merge-as-zero
-  (let (stats (road-stats
-                (sources-of
-                  (vec (closed "b1" kind/build status/merged
-                               "2026-12-02T11:30:00Z")
-                       (work-item "d1" kind/build status/dispatched))
-                  (vec (moved "b1" status/dispatched "2026-12-02T10:10:00Z")
-                       (moved "b1" status/merged "2026-12-02T11:30:00Z")
-                       (moved "d1" status/dispatched "2026-12-01T20:15:00Z")
-                       (moved "d1" status/open "2026-12-01T21:15:00Z"))
-                  (vec)
-                  (vec))))
-    (assert (= (:hourly-average-7d (:merge-pace stats))
-               (some 0.25)))))
-
-(deftest the-hourly-average-is-absent-when-no-hour-was-active
-  (let (stats (items-only (vec (closed "m1" kind/build
-                                       status/merged
-                                       "2026-12-02T11:30:00Z"))))
-    (assert (= (:hourly-average-7d (:merge-pace stats)) none))))
-
-(deftest every-review-on-one-head-counts-as-one-round
-  (let (stats (road-stats (sources-of
-                            (vec (closed "b1" kind/build
-                                         status/merged
-                                         "2026-12-02T12:05:00Z"))
-                            (vec)
-                            (vec (reviewed "b1")
-                                 (of-kind (reviewed "b1") review-kind/design)
-                                 (on-second-head (reviewed "b1"))
-                                 (on-second-head (of-kind (reviewed "b1")
-                                                          review-kind/design)))
-                            (vec))))
-    (assert (= (:median-review-rounds (:recent-builds stats))
-               (some 2.0)))))

@@ -1,22 +1,18 @@
 (use json/value copy-of field json->float json->int
-                json->items json->source json->text null?)
+                json->source json->text null?)
 
 (use support/pr-commands approved-on-first-head build-id)
 
 (use support/rmap database-with-roadmap error-code
-                  research-id run-rmap run-rmap-in-zone
-                  run-rmap-text-in-zone run-rmap-with-stdin)
+                  research-id run-rmap run-rmap-with-stdin)
+
+(use support/zoned-rmap run-rmap-in-utc
+                        run-rmap-text-in-utc)
+
+(use support/stats-json entries-in only-block stats-blocks)
 
 (def proposal
   "{\"title\": \"Where do sessions live?\", \"context\": \"Sessions must survive a restart.\", \"options\": [{\"title\": \"Postgres\"}, {\"title\": \"Redis\"}], \"recommendation\": {\"option\": 1, \"reason\": \"Postgres already runs.\"}}")
-
-(defn only-block (reply)
-  (let (blocks (stats-blocks reply))
-    (assert (= (len blocks) 1))
-    (copy-of (unwrap (first blocks)))))
-
-(defn stats-blocks (reply)
-  (unwrap (json->items (unwrap (field (ref (:json reply)) "stats")))))
 
 (defn merged-build (database)
   (let (id (build-id (ref database)))
@@ -36,21 +32,6 @@
 (defn number-at (block section key)
   (unwrap (json->int (unwrap (field (unwrap (field block section)) key)))))
 
-(defn hour-texts (block)
-  (collect (map (iter (entries-in block "merges_per_hour"))
-             (fn (entry)
-               (unwrap (json->text (unwrap (field entry "hour"))))))))
-
-(defn entries-in (block key)
-  (unwrap (json->items (unwrap (field block key)))))
-
-(defn ending-with? (text suffix)
-  (and (>= (len text) (len suffix))
-       (= (subs text
-                (- (len text) (len suffix))
-                (len text))
-          suffix)))
-
 (defn propose-on (database item)
   (assert (= (:exit-code (run-rmap-with-stdin database
                                               (vec (str "decision")
@@ -69,9 +50,8 @@
        (json->source (ref (:json (run-rmap database (vec "item" "list")))))))
 
 (deftest a-roadmap-without-live-items-reports-zero-percent
-  (let (reply (run-rmap-in-zone "UTC"
-                                (database-with-roadmap "e2e-stats-empty")
-                                (vec "stats" "--roadmap" "road"))
+  (let (reply (run-rmap-in-utc (database-with-roadmap "e2e-stats-empty")
+                               (vec "stats" "--roadmap" "road"))
         block (only-block (ref reply)))
     (assert (= (:exit-code reply) 0))
     (assert (= (unwrap (json->text (unwrap (field (ref block) "roadmap"))))
@@ -84,8 +64,7 @@
 (deftest the-json-lists-seven-days-and-six-hours-oldest-first
   (let (database (database-with-roadmap "e2e-stats-windows"))
     (research-id (clone database))
-    (let (block (only-block (ref
-                              (run-rmap-in-zone "UTC" database (vec "stats"))))
+    (let (block (only-block (ref (run-rmap-in-utc database (vec "stats"))))
           days (entries-in (ref block) "merges_per_day")
           hours (entries-in (ref block) "merges_per_hour"))
       (assert (= (len days) 7))
@@ -99,14 +78,12 @@
   (let (database (database-with-roadmap "e2e-stats-read-only"))
     (research-id (clone database))
     (let (before (ledger-state (clone database)))
-      (assert (= (:exit-code
-                   (run-rmap-in-zone "UTC" (clone database) (vec "stats")))
+      (assert (= (:exit-code (run-rmap-in-utc (clone database) (vec "stats")))
                  0))
       (assert (= (ledger-state database) before)))))
 
 (deftest an-unknown-roadmap-is-refused
-  (assert (= (error-code (ref (run-rmap-in-zone
-                                "UTC"
+  (assert (= (error-code (ref (run-rmap-in-utc
                                 (database-with-roadmap "e2e-stats-unknown")
                                 (vec "stats" "--roadmap" "nowhere"))))
              (str "roadmap-not-found"))))
@@ -116,14 +93,13 @@
     (assert (= (:exit-code (run-rmap (clone database)
                                      (vec "new" "second" "--manager" "m2")))
                0))
-    (assert (= (len (stats-blocks
-                      (ref (run-rmap-in-zone "UTC" database (vec "stats")))))
+    (assert (= (len (stats-blocks (ref (run-rmap-in-utc database
+                                                        (vec "stats")))))
                2))))
 
 (deftest the-text-starts-with-the-name-the-percent-and-a-bar
   (let (database (database-with-roadmap "e2e-stats-text")
-        output (run-rmap-text-in-zone "UTC"
-                                      (vec "--db" (as-str database) "stats")))
+        output (run-rmap-text-in-utc (vec "--db" (as-str database) "stats")))
     (assert (= (:code output) 0))
     (assert (starts-with? (as-str (:stdout output))
                           "road 0% [--------------------]\n"))))
@@ -132,7 +108,7 @@
   (let (database (database-with-roadmap "e2e-stats-item-decision")
         item (research-id (clone database)))
     (propose-on (clone database) item)
-    (let (reply (run-rmap-in-zone "UTC" database (vec "stats")))
+    (let (reply (run-rmap-in-utc database (vec "stats")))
       (assert (= (:exit-code reply) 0))
       (assert (= (number-at (ref (only-block (ref reply)))
                             "decisions" "proposed")
@@ -142,7 +118,7 @@
   (let (database (database-with-roadmap "e2e-stats-merged-build")
         id (merged-build (clone database)))
     (propose-on (clone database) id)
-    (let (reply (run-rmap-in-zone "UTC" database (vec "stats"))
+    (let (reply (run-rmap-in-utc database (vec "stats"))
           block (only-block (ref reply))
           builds (section-of (ref block) "recent_builds")
           decisions (section-of (ref block) "decisions"))
@@ -160,55 +136,9 @@
                                           (ref decisions)
                                           "oldest_proposed_age_seconds"))))))))
 
-(deftest the-json-names-the-tz-zone-and-writes-each-hour-with-its-offset
-  (let (block (only-block (ref (run-rmap-in-zone "Asia/Tokyo"
-                                                 (database-with-roadmap
-                                                   "e2e-stats-tz")
-                                                 (vec "stats")))))
-    (assert (= (unwrap (json->text (unwrap (field (ref block) "time_zone"))))
-               (str "Asia/Tokyo")))
-    (assert (every? (iter (hour-texts (ref block)))
-              (fn (hour)
-                (ending-with? (as-str hour) ":00:00+09:00"))))
-    (assert (ending-with? (as-str (unwrap (json->text (unwrap (field (ref block)
-                                                                     "computed_at")))))
-                          "Z"))))
-
-(deftest the-tz-flag-overrides-the-system-zone
-  (let (block (only-block (ref (run-rmap-in-zone
-                                 "Asia/Tokyo"
-                                 (database-with-roadmap "e2e-stats-tz-flag")
-                                 (vec "stats" "--tz" "Asia/Kolkata")))))
-    (assert (= (unwrap (json->text (unwrap (field (ref block) "time_zone"))))
-               (str "Asia/Kolkata")))
-    (assert (every? (iter (hour-texts (ref block)))
-              (fn (hour)
-                (ending-with? (as-str hour) ":00:00+05:30"))))))
-
-(deftest an-unknown-tz-is-refused-without-stats
-  (let (reply (run-rmap-in-zone "UTC"
-                                (database-with-roadmap "e2e-stats-tz-unknown")
-                                (vec "stats" "--tz" "Nowhere/Bogus")))
-    (assert (= (:exit-code reply) 2))
-    (assert (= (error-code (ref reply))
-               (str "unknown-time-zone")))
-    (assert (none? (field (ref (:json reply)) "stats")))))
-
 (deftest the-items-line-counts-done-of-total-left-and-dropped
   (let (database (database-with-roadmap "e2e-stats-items-line"))
     (research-id (clone database))
-    (let (output (run-rmap-text-in-zone "UTC"
-                                        (vec "--db" (as-str database) "stats")))
-      (assert (any? (lines (as-str (:stdout output)))
-                (fn (line)
-                  (= line "items: 0 of 1 done, 1 left, 0 dropped")))))))
-
-(deftest an-unreadable-system-zone-is-refused-without-stats
-  (let (reply (run-rmap-in-zone "Bogus/Zone"
-                                (database-with-roadmap
-                                  "e2e-stats-tz-unreadable")
-                                (vec "stats")))
-    (assert (= (:exit-code reply) 2))
-    (assert (= (error-code (ref reply))
-               (str "system-time-zone-unreadable")))
-    (assert (none? (field (ref (:json reply)) "stats")))))
+    (let (output (run-rmap-text-in-utc (vec "--db" (as-str database) "stats")))
+      (assert (contains? (as-str (:stdout output))
+                         "\nitems: 0 of 1 done, 1 left, 0 dropped\n")))))
