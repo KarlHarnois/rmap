@@ -1,0 +1,116 @@
+(use ledger/model ->decision-id ->item-id decision-status
+                  item kind status)
+
+(use ledger/model/decisions decision)
+
+(use ledger/core/decision-holds held-items holding-decisions
+                                holding-status? holds?)
+
+(use support/decisions sample-decision)
+(use support/items child-of epic-item snapshot-of work-item)
+
+(type decision-on
+  (fn ((ref str) decision-status) decision))
+
+(defn decision-on (id status)
+  (assoc (sample-decision status)
+         :id (->decision-id :value (str id))))
+
+(type raised-by
+  (fn ((ref item) decision) decision))
+
+(defn raised-by (item decision)
+  (assoc decision
+         :item (some (clone (:id item)))))
+
+(type blocking
+  (fn ((ref str) decision) decision))
+
+(defn blocking (item-id decision)
+  (assoc decision
+         :blocks (vec (->item-id :value (str item-id)))))
+
+(defn open-item (id) (work-item id kind/build status/open))
+
+(defn item-names (items)
+  (collect (map (iter items)
+             (fn (item) (clone (:value (:id item)))))))
+
+(defn decision-names (ids)
+  (collect (map (iter ids)
+             (fn (id) (clone (:value id))))))
+
+(deftest only-proposed-and-rejected-statuses-hold
+  (assert (holding-status? decision-status/proposed))
+  (assert (holding-status? decision-status/rejected))
+  (assert (not (holding-status? decision-status/accepted)))
+  (assert (not (holding-status? decision-status/deprecated)))
+  (assert (not (holding-status? decision-status/superseded))))
+
+(deftest a-pending-decision-holds-the-item-that-raised-it
+  (let (item (open-item "rm-0001"))
+    (assert (holds? (ref (raised-by (ref item)
+                                    (decision-on "rm-d1"
+                                                 decision-status/proposed)))
+                    (ref item)))))
+
+(deftest a-settled-decision-holds-nothing
+  (let (item (open-item "rm-0001"))
+    (assert (not (holds? (ref (raised-by
+                                (ref item)
+                                (decision-on "rm-d1" decision-status/accepted)))
+                         (ref item))))))
+
+(deftest a-decision-an-epic-raised-does-not-hold-its-children
+  (let (child (child-of (open-item "rm-0001") "rm-epic"))
+    (assert (not (holds? (ref (raised-by
+                                (ref (epic-item "rm-epic"))
+                                (decision-on "rm-d1" decision-status/proposed)))
+                         (ref child))))))
+
+(deftest a-decision-blocking-an-epic-holds-its-children
+  (let (child (child-of (open-item "rm-0001") "rm-epic"))
+    (assert (holds? (ref (blocking "rm-epic"
+                                   (decision-on "rm-d1"
+                                                decision-status/rejected)))
+                    (ref child)))))
+
+(deftest an-items-holding-decisions-are-ordered-by-id
+  (let (item (open-item "rm-0001")
+        decisions (vec
+                    (raised-by (ref item)
+                               (decision-on "rm-d2" decision-status/proposed))
+                    (blocking "rm-0001"
+                              (decision-on "rm-d1" decision-status/rejected))
+                    (raised-by (ref item)
+                               (decision-on "rm-d3" decision-status/accepted))
+                    (raised-by (ref (open-item "rm-0002"))
+                               (decision-on "rm-d4" decision-status/proposed))))
+    (assert (= (decision-names (holding-decisions (ref decisions) (ref item)))
+               (vec (str "rm-d1") (str "rm-d2"))))))
+
+(deftest a-decision-holds-its-raiser-and-the-unfinished-items-it-blocks
+  (let (decision (blocking "rm-0002"
+                           (raised-by (ref (open-item "rm-0001"))
+                                      (decision-on "rm-d1"
+                                                   decision-status/proposed)))
+        snapshot (snapshot-of (vec (open-item "rm-0001")
+                                   (open-item "rm-0002")
+                                   (open-item "rm-0003"))
+                              (vec)))
+    (assert (= (item-names (held-items (ref snapshot) (ref decision)))
+               (vec (str "rm-0001") (str "rm-0002"))))))
+
+(deftest a-decision-holds-no-finished-item
+  (let (raiser (work-item "rm-0001" kind/build status/merged)
+        decision (raised-by (ref raiser)
+                            (decision-on "rm-d1" decision-status/proposed)))
+    (assert (empty? (held-items (ref (snapshot-of (vec (clone raiser)) (vec)))
+                                (ref decision))))))
+
+(deftest a-settled-decision-holds-no-item
+  (let (raiser (open-item "rm-0001")
+        decision (raised-by (ref raiser)
+                            (decision-on "rm-d1" decision-status/accepted)))
+    (assert (empty? (held-items (ref (snapshot-of (vec (clone raiser)) (vec)))
+                                (ref decision))))))
