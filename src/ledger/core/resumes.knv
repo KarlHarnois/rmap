@@ -1,0 +1,126 @@
+(module
+  "Resumes a blocked item: each blocked report from its live session waits until every item it comes after is finished and one was delivered after the report, then asks that session to resume until it is sent a resume notice.")
+
+(use ledger/model item item-id snapshot status timestamp)
+(use ledger/model/reports report report-kind)
+(use ledger/model/item-notices item-notice)
+
+(use ledger/core/actions action next-action
+                         planned-for-report)
+
+(use ledger/core/blockages waiting-blockers)
+(use ledger/core/index delivered-id? ledger-index)
+(use ledger/core/snapshot blocked-by)
+(use ledger/core/reports claimed-by?)
+
+(export resumable-reports with-resumes)
+
+(def resume-notice "resume")
+
+(type resumable-reports
+  (fn ((ref snapshot)
+       (ref ledger-index)
+       (ref (vec report))
+       (ref item))
+    (vec report)))
+
+(defn resumable-reports (snapshot index reports item)
+  (if (waiting-on-dependencies? snapshot index item)
+    (vec)
+    (collect (map (filter (iter reports)
+                    (fn (report)
+                      (and (blocked-by-session? report item)
+                           (dependency-delivered-after?
+                             snapshot index item
+                             (ref (:created-at report))))))
+                  clone))))
+
+(type with-resumes
+  (fn ((vec next-action)
+       (ref (vec report))
+       (ref (vec item-notice)))
+    (vec next-action)))
+
+(defn with-resumes (actions resumable notices)
+  (let (listed actions)
+    (for-each (unnoticed resumable notices)
+      (fn (report)
+        (push! listed (resume-of report))))
+    listed))
+
+(type unnoticed
+  (fn ((ref (vec report))
+       (ref (vec item-notice)))
+    (vec report)))
+
+(defn unnoticed (resumable notices)
+  (collect (map (filter (iter resumable)
+                  (fn (report)
+                    (not (noticed-since? notices (ref (:created-at report))))))
+                clone)))
+
+(type resume-of
+  (fn ((ref report)) next-action))
+
+(defn resume-of (report)
+  (planned-for-report action/resume
+                      (some (clone (:session report)))
+                      (clone (:id report))))
+
+(type noticed-since?
+  (fn ((ref (vec item-notice))
+       (ref timestamp))
+    bool))
+
+(defn noticed-since? (notices at)
+  (any? (iter notices)
+    (fn (notice)
+      (and (= (as-str (:value (:kind notice)))
+              resume-notice)
+           (>= (:value (:notified-at notice))
+               (:value at))))))
+
+(defn waiting-on-dependencies? (snapshot index item)
+  (not (empty? (waiting-blockers snapshot index item))))
+
+(type blocked-by-session?
+  (fn ((ref report) (ref item)) bool))
+
+(defn blocked-by-session? (report item)
+  (and (= (:kind report) report-kind/blocked)
+       (= (ref (:item report))
+          (ref (:id item)))
+       (= (:status item) status/dispatched)
+       (claimed-by? (ref (:claim item))
+                    (ref (:session report)))))
+
+(type dependency-delivered-after?
+  (fn ((ref snapshot)
+       (ref ledger-index)
+       (ref item)
+       (ref timestamp))
+    bool))
+
+(defn dependency-delivered-after? (snapshot index item at)
+  (any? (iter (blocked-by snapshot (ref (:id item))))
+    (fn (blocker)
+      (and (delivered-id? index blocker)
+           (closed-after? (closed-at-of snapshot blocker) at)))))
+
+(type closed-at-of
+  (fn ((ref snapshot) (ref item-id))
+    (option timestamp)))
+
+(defn closed-at-of (snapshot id)
+  (then-some (find (iter (:items snapshot))
+               (fn (item) (= (ref (:id item)) id)))
+             (fn (item) (clone (:closed-at item)))))
+
+(type closed-after?
+  (fn ((option timestamp) (ref timestamp))
+    bool))
+
+(defn closed-after? (closed at)
+  (match closed
+    ((some present) (> (:value present) (:value at)))
+    (none false)))

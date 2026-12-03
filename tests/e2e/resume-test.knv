@@ -1,0 +1,101 @@
+(use json/value copy-of field json json->int json->items
+                json->text)
+
+(use support/rmap database-with-roadmap reported-done
+                  research-id run-rmap text-at)
+
+(defstruct blocked-ledger
+  :database string
+  :build string
+  :dependency string)
+
+(defn blocked-ledger (name)
+  (let (database (database-with-roadmap name)
+        dependency (research-id (clone database))
+        build (text-at
+                (ref (run-rmap
+                       (clone database)
+                       (vec "item" "add" "--roadmap" "road"
+                            "--title" "b" "--kind" "build"
+                            "--description" "a spec"
+                            "--criterion" "a criterion")))
+                "item" "id"))
+    (succeeds (ref database)
+              (vec "item" "claim" (as-str build) "--session" "w1"))
+    (succeeds (ref database)
+              (vec "item" "claim" (as-str dependency) "--session" "s1"))
+    (succeeds (ref database)
+              (vec "dep" "add" (as-str build) (as-str dependency)))
+    (succeeds (ref database)
+              (vec "report" "add"
+                   (as-str build)
+                   "--session" "w1" "--kind" "blocked"
+                   "--text" "waiting"))
+    (->blocked-ledger :database database
+                      :build build
+                      :dependency dependency)))
+
+(defn succeeds (database args)
+  (assert (= (:exit-code (run-rmap (clone database) args))
+             0)))
+
+(type delivered
+  (fn ((ref blocked-ledger)) unit))
+
+(defn delivered (ledger)
+  (reported-done (ref (:database ledger))
+                 (ref (:dependency ledger)))
+  (succeeds (ref (:database ledger))
+            (vec "item" "close" (as-str (:dependency ledger)))))
+
+(type build-actions
+  (fn ((ref blocked-ledger)) (vec json)))
+
+(defn build-actions (ledger)
+  (let (reply (run-rmap (clone (:database ledger))
+                        (vec "next"))
+        entries (unwrap (json->items (ref (unwrap (field (ref (:json reply))
+                                                         "next"))))))
+    (-> entries iter
+        (find (fn (entry)
+                (= (text-field entry "item")
+                   (some (clone (:build ledger))))))
+        unwrap
+        (field "actions")
+        unwrap json->items unwrap iter
+        (map copy-of)
+        collect)))
+
+(type text-field
+  (fn ((ref json) (ref str))
+    (option string)))
+
+(defn text-field (value key)
+  (then-some (field value key)
+    (fn (present) (json->text present))))
+
+(defn resumes-in (actions)
+  (collect (map (filter (iter actions)
+                  (fn (action)
+                    (= (text-field action "action")
+                       (some (str "resume")))))
+                copy-of)))
+
+(deftest next-names-no-resume-while-a-dependency-is-unfinished
+  (let (ledger (blocked-ledger "e2e-resume-waits")
+        actions (build-actions (ref ledger)))
+    (assert (empty? (resumes-in (ref actions))))
+    (assert (= (text-field (at actions 0) "action")
+               (some (str "wait"))))))
+
+(deftest next-names-a-resume-for-the-worker-once-the-dependency-is-delivered
+  (let (ledger (blocked-ledger "e2e-resume-listed"))
+    (delivered (ref ledger))
+    (let (resumes (resumes-in (ref (build-actions (ref ledger)))))
+      (assert (= (len resumes) 1))
+      (assert (= (text-field (at resumes 0) "actor")
+                 (some (str "worker"))))
+      (assert (= (text-field (at resumes 0) "session")
+                 (some (str "w1"))))
+      (assert (some? (then-some (field (at resumes 0) "report")
+                       (fn (id) (json->int id))))))))
