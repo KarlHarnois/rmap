@@ -1,34 +1,41 @@
 (module
-  "Finds the windows of time in which an item had a live review session, from its review marks up to a given end, and how many seconds of a span they cover. Only a mark that changes whether a session is live counts, so overlapping sessions count once.")
+  "Finds the windows of time in which each review session was live, from its start to its end, or until now while it is live, and how many seconds of a span an item's windows cover.")
 
 (use ledger/model instant item-id timestamp->instant)
-(use ledger/model/events review-edge review-mark)
+(use ledger/model/pull-requests review-session)
 
-(export covered-seconds review-window review-windows-of)
+(export covered-seconds item-windows review-window
+        review-windows-of)
 
 (defstruct review-window
+  :window-item item-id
   :window-start instant
   :window-end instant)
 
-(defstruct timed-mark
-  :timed-edge review-edge
-  :timed-at instant)
-
 (type review-windows-of
-  (fn ((ref item-id)
-       (ref (vec review-mark))
+  (fn ((ref (vec review-session))
        (ref instant))
     (vec review-window)))
 
-(defn review-windows-of (item marks last-end)
-  (let (changes (live-changes (ref (timed-marks item marks)))
-        opens (instants-at (ref changes) review-edge/opened)
-        closes (instants-at (ref changes) review-edge/closed))
-    (push! closes (clone last-end))
-    (collect (map (zip (iter opens) (iter closes))
-               (fn (bounds)
-                 (->review-window :window-start (clone (first bounds))
-                                  :window-end (clone (second bounds))))))))
+(defn review-windows-of (sessions now)
+  (let (windows (vec))
+    (for-each (iter sessions)
+      (fn (session)
+        (match (window-of session now)
+          ((some window) (push! windows window))
+          (none (do)))))
+    windows))
+
+(type item-windows
+  (fn ((ref (vec review-window))
+       (ref item-id))
+    (vec review-window)))
+
+(defn item-windows (windows item)
+  (collect (map (filter (iter windows)
+                  (fn (window)
+                    (= (ref (:window-item window)) item)))
+                clone)))
 
 (type covered-seconds
   (fn ((ref (vec review-window))
@@ -46,43 +53,24 @@
                           (:epoch-seconds from))))))
       sum))
 
-(type timed-marks
-  (fn ((ref item-id) (ref (vec review-mark)))
-    (vec timed-mark)))
+(type window-of
+  (fn ((ref review-session) (ref instant))
+    (option review-window)))
 
-(defn timed-marks (item marks)
-  (let (timed (vec))
-    (for-each (filter (iter marks)
-                (fn (mark)
-                  (= (ref (:marked-item mark)) item)))
-              (fn (mark)
-                (match (timestamp->instant (ref (:marked-at mark)))
-                  ((some at)
-                   (push! timed
-                          (->timed-mark :timed-edge (:edge mark) :timed-at at)))
-                  (none (do)))))
-    timed))
+(defn window-of (session now)
+  (then-some (timestamp->instant (ref (:started-at session)))
+    (fn (start)
+      (map-some (end-of session now)
+        (fn (end)
+          (->review-window :window-item (clone (:item session))
+                           :window-start start
+                           :window-end end))))))
 
-(type live-changes
-  (fn ((ref (vec timed-mark)))
-    (vec timed-mark)))
+(type end-of
+  (fn ((ref review-session) (ref instant))
+    (option instant)))
 
-(defn live-changes (timed)
-  (let (previous (vec review-edge/closed))
-    (for-each (iter timed)
-      (fn (mark)
-        (push! previous (:timed-edge mark))))
-    (collect (map (filter (zip (iter timed) (iter previous))
-                    (fn (marked)
-                      (not= (:timed-edge (first marked))
-                            (deref (second marked)))))
-                  (fn (marked) (clone (first marked)))))))
-
-(type instants-at
-  (fn ((ref (vec timed-mark)) review-edge)
-    (vec instant)))
-
-(defn instants-at (changes edge)
-  (collect (map (filter (iter changes)
-                  (fn (mark) (= (:timed-edge mark) edge)))
-                (fn (mark) (clone (:timed-at mark))))))
+(defn end-of (session now)
+  (match (:end session)
+    ((some end) (timestamp->instant (ref (:at end))))
+    (none (some (clone now)))))

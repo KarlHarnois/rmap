@@ -1,72 +1,71 @@
-(use ledger/model ->timestamp timestamp->instant)
-(use ledger/model/events ->review-mark review-edge)
+(use ledger/model ->session ->timestamp timestamp->instant)
+(use ledger/model/pull-requests ->review-session)
 
 (use ledger/core/stats/review-windows covered-seconds
+                                      item-windows
                                       review-windows-of)
 
 (use support/items id-of)
+(use support/factories/sessions a-session-end)
 
-(def last-end "2026-12-02T12:00:00Z")
+(def now "2026-12-02T12:00:00Z")
 
-(defn mark (item edge marked-at)
-  (->review-mark :marked-item (id-of item)
-                 :marked-at (->timestamp :value (str marked-at))
-                 :edge edge))
+(defn ended (item started ended-at)
+  (assoc (live item started)
+         :end (some (assoc (a-session-end) :at (at ended-at)))))
 
-(defn seconds-covered (marks from until)
-  (covered-seconds (ref (review-windows-of (ref (id-of "b1"))
-                                           (ref marks)
-                                           (ref (instant-at last-end))))
+(defn live (item started)
+  (->review-session :item (id-of item)
+                    :reviewer (->session :name (str "r1"))
+                    :kind none
+                    :started-at (at started)
+                    :end none))
+
+(defn seconds-covered (sessions from until)
+  (covered-seconds (ref (item-windows (ref (review-windows-of (ref sessions)
+                                                              (ref (instant-at
+                                                                     now))))
+                                      (ref (id-of "b1"))))
                    (ref (instant-at from))
                    (ref (instant-at until))))
 
 (defn instant-at (text)
-  (unwrap (timestamp->instant (ref (->timestamp :value (str text))))))
+  (unwrap (timestamp->instant (ref (at text)))))
 
-(deftest a-closed-session-covers-its-time-inside-the-span
+(defn at (text)
+  (->timestamp :value (str text)))
+
+(deftest an-ended-session-covers-its-time-inside-the-span
   (assert (= (seconds-covered
-               (vec (mark "b1" review-edge/opened "2026-12-02T10:00:00Z")
-                    (mark "b1" review-edge/closed "2026-12-02T10:30:00Z"))
+               (vec (ended "b1" "2026-12-02T10:00:00Z" "2026-12-02T10:30:00Z"))
                "2026-12-02T09:00:00Z"
                "2026-12-02T11:00:00Z")
              1800)))
 
 (deftest a-span-clips-the-session-it-cuts
   (assert (= (seconds-covered
-               (vec (mark "b1" review-edge/opened "2026-12-02T10:00:00Z")
-                    (mark "b1" review-edge/closed "2026-12-02T10:30:00Z"))
+               (vec (ended "b1" "2026-12-02T10:00:00Z" "2026-12-02T10:30:00Z"))
                "2026-12-02T10:20:00Z"
                "2026-12-02T11:00:00Z")
              600)))
 
-(deftest a-session-still-open-lasts-until-the-end
-  (assert (= (seconds-covered
-               (vec (mark "b1" review-edge/opened "2026-12-02T11:00:00Z"))
-               "2026-12-02T10:00:00Z"
-               "2026-12-02T12:00:00Z")
+(deftest a-live-session-lasts-until-now
+  (assert (= (seconds-covered (vec (live "b1" "2026-12-02T11:00:00Z"))
+                              "2026-12-02T10:00:00Z"
+                              "2026-12-02T13:00:00Z")
              3600)))
 
 (deftest overlapping-sessions-count-once
   (assert (= (seconds-covered
-               (vec (mark "b1" review-edge/opened "2026-12-02T10:00:00Z")
-                    (mark "b1" review-edge/opened "2026-12-02T10:10:00Z")
-                    (mark "b1" review-edge/closed "2026-12-02T10:30:00Z")
-                    (mark "b1" review-edge/closed "2026-12-02T10:40:00Z"))
+               (vec (ended "b1" "2026-12-02T10:00:00Z" "2026-12-02T10:30:00Z")
+                    (ended "b1" "2026-12-02T10:10:00Z" "2026-12-02T10:40:00Z"))
                "2026-12-02T09:00:00Z"
                "2026-12-02T11:00:00Z")
-             1800)))
-
-(deftest a-close-without-an-open-session-covers-nothing
-  (assert (= (seconds-covered
-               (vec (mark "b1" review-edge/closed "2026-12-02T10:00:00Z"))
-               "2026-12-02T09:00:00Z"
-               "2026-12-02T11:00:00Z")
-             0)))
+             3600)))
 
 (deftest another-items-sessions-cover-nothing
   (assert (= (seconds-covered
-               (vec (mark "b2" review-edge/opened "2026-12-02T10:00:00Z")
-                    (mark "b2" review-edge/closed "2026-12-02T10:30:00Z"))
+               (vec (ended "b2" "2026-12-02T10:00:00Z" "2026-12-02T10:30:00Z"))
                "2026-12-02T09:00:00Z"
                "2026-12-02T11:00:00Z")
              0)))
