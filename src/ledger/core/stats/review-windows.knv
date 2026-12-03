@@ -1,0 +1,88 @@
+(module
+  "Finds the windows of time in which an item had a live review session, from its review marks up to a given end, and how many seconds of a span they cover. Only a mark that changes whether a session is live counts, so overlapping sessions count once.")
+
+(use ledger/model instant item-id timestamp->instant)
+(use ledger/model/events review-edge review-mark)
+
+(export covered-seconds review-window review-windows-of)
+
+(defstruct review-window
+  :window-start instant
+  :window-end instant)
+
+(defstruct timed-mark
+  :timed-edge review-edge
+  :timed-at instant)
+
+(type review-windows-of
+  (fn ((ref item-id)
+       (ref (vec review-mark))
+       (ref instant))
+    (vec review-window)))
+
+(defn review-windows-of (item marks last-end)
+  (let (changes (live-changes (ref (timed-marks item marks)))
+        opens (instants-at (ref changes) review-edge/opened)
+        closes (instants-at (ref changes) review-edge/closed))
+    (push! closes (clone last-end))
+    (collect (map (zip (iter opens) (iter closes))
+               (fn (bounds)
+                 (->review-window :window-start (clone (first bounds))
+                                  :window-end (clone (second bounds))))))))
+
+(type covered-seconds
+  (fn ((ref (vec review-window))
+       (ref instant)
+       (ref instant))
+    int))
+
+(defn covered-seconds (windows from until)
+  (-> windows iter
+      (map (fn (window)
+             (max 0
+                  (- (min (:epoch-seconds (:window-end window))
+                          (:epoch-seconds until))
+                     (max (:epoch-seconds (:window-start window))
+                          (:epoch-seconds from))))))
+      sum))
+
+(type timed-marks
+  (fn ((ref item-id) (ref (vec review-mark)))
+    (vec timed-mark)))
+
+(defn timed-marks (item marks)
+  (let (timed (vec))
+    (for-each (filter (iter marks)
+                (fn (mark)
+                  (= (ref (:marked-item mark)) item)))
+              (fn (mark)
+                (match (timestamp->instant (ref (:marked-at mark)))
+                  ((some at)
+                   (push! timed
+                          (->timed-mark :timed-edge (:edge mark) :timed-at at)))
+                  (none (do)))))
+    timed))
+
+(type live-changes
+  (fn ((ref (vec timed-mark)))
+    (vec timed-mark)))
+
+(defn live-changes (timed)
+  (let (previous (vec review-edge/closed))
+    (for-each (iter timed)
+      (fn (mark)
+        (push! previous (:timed-edge mark))))
+    (collect (map (filter (zip (iter timed) (iter previous))
+                    (fn (marked)
+                      (not= (:timed-edge (first marked))
+                            (deref (second marked)))))
+                  (fn (marked) (clone (first marked)))))))
+
+(type instants-at
+  (fn ((ref (vec timed-mark)) review-edge)
+    (vec instant)))
+
+(defn instants-at (changes edge)
+  (collect (map (filter (iter changes)
+                  (fn (mark) (= (:timed-edge mark) edge)))
+                (fn (mark) (clone (:timed-at mark))))))
