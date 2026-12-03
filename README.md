@@ -37,7 +37,7 @@ Commands:
   new                 Create a roadmap
   list                List the roadmaps
   ready               List the items that can start
-  next                List the next action on each open item and decision
+  next                List the next action on each started item and decision
   log                 Print the ledger's events
   item                Add, change and move items
   dep                 Add or remove a dependency between items
