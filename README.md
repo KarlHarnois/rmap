@@ -62,4 +62,5 @@ Options:
       --actor <NAME>  Who runs the command; RMAP_ACTOR, then USER, by default
       --json          Print JSON [env: RMAP_JSON]
   -h, --help          Print help
+  -V, --version       Print version
 ```

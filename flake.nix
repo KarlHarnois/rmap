@@ -47,11 +47,28 @@
           lockFile = ./Cargo.lock;
         };
 
+        cliFile = "src/cli/command-line/rmap-cli.knv";
+
+        semanticVersion =
+          builtins.head (builtins.match ''.*:version "([^"]+)".*''
+            (builtins.readFile (./. + "/${cliFile}")));
+
+        commitSuffix =
+          if self ? shortRev then "-g${self.shortRev}"
+          else if self ? dirtyShortRev then "-g${self.dirtyShortRev}"
+          else "";
+
+        stampedVersion = "${semanticVersion}${commitSuffix}";
+
         rmap = pkgs.stdenv.mkDerivation {
           pname = "rmap";
-          version = "0.1.0";
+          version = stampedVersion;
           src = ./.;
           nativeBuildInputs = [ knave pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.installShellFiles ];
+          postPatch = ''
+            substituteInPlace ${cliFile} \
+              --replace-fail ':version "${semanticVersion}"' ':version "${stampedVersion}"'
+          '';
           buildPhase = ''
             export HOME=$TMPDIR
             export CARGO_HOME=$TMPDIR/cargo
