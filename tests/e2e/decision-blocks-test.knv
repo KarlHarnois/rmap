@@ -1,61 +1,23 @@
-(use json/value copy-of field json->items json->text)
+(use json/value field json->items json->text)
 
 (use support/rmap database-with-roadmap error-code run-rmap
                   text-at)
 
-(use support/scratch scratch-database)
-
-(def write-file
-  (rust "std::fs::write({0}, {1}).map_err(|failure| failure.to_string())"
-    (fn ((ref str) (ref str))
-      (result unit string))))
-
-(def proposal
-  "{\"title\": \"Where do sessions live?\", \"context\": \"Sessions must survive a restart.\", \"options\": [{\"title\": \"Postgres\"}, {\"title\": \"Redis\"}], \"recommendation\": {\"option\": 1, \"reason\": \"Postgres already runs.\"}}")
+(use support/ready-replies blocked-entry entry-decisions)
+(use support/decision-commands proposed-decision)
 
 (defn added-id (database args)
   (text-at (ref (run-rmap database args)) "item" "id"))
 
-(defn proposed (database name)
-  (let (reply (run-rmap (clone database)
-                        (vec "decision" "propose"
-                             "--roadmap" "road" "--file"
-                             (as-str (document-file name)))))
-    (assert (= (:exit-code reply) 0))
-    (text-at (ref reply) "decision" "id")))
-
-(defn document-file (name)
-  (let (path (str (scratch-database name) ".json"))
-    (unwrap-ok (write-file (as-str path) proposal))
-    path))
-
-(defn blocked-entry (reply id)
-  (-> (entries reply "blocked")
-      iter
-      (find (fn (entry)
-              (= (item-id-of entry) (str id))))
-      (map-some copy-of)
-      unwrap))
-
 (defn entries (reply key)
   (unwrap (json->items (unwrap (field (:json reply) key)))))
 
-(defn item-id-of (entry)
-  (-> entry
-      (field "item")
-      unwrap
-      (field "id")
-      unwrap json->text unwrap))
-
-(defn entry-decisions (entry)
-  (texts (unwrap (json->items (unwrap (field entry "blocking_decisions"))))))
+(defn error-decisions (reply)
+  (texts (unwrap (json->items (error-field reply "blocking_decisions")))))
 
 (defn texts (items)
   (collect (map (iter items)
              (fn (item) (unwrap (json->text item))))))
-
-(defn error-decisions (reply)
-  (texts (unwrap (json->items (error-field reply "blocking_decisions")))))
 
 (defn error-field (reply key)
   (unwrap (field (unwrap (field (:json reply) "error"))
@@ -74,7 +36,8 @@
                             "--title" "b" "--kind" "build"
                             "--description" "a spec"
                             "--criterion" "a criterion"))
-        decision (proposed (clone database) "e2e-decision-block-doc")
+        decision (proposed-decision (clone database)
+                                    "e2e-decision-block-doc")
         blocked (run-rmap
                   (clone database)
                   (vec "decision" "block" (as-str decision) (as-str item))))
@@ -110,7 +73,8 @@
                              "--title" "e" "--kind" "epic"
                              "--description" "a spec"
                              "--criterion" "a criterion"))
-        decision (proposed (clone database) "e2e-decision-block-epic-doc")
+        decision (proposed-decision (clone database)
+                                    "e2e-decision-block-epic-doc")
         _blocked (run-rmap
                    (clone database)
                    (vec "decision" "block" (as-str decision) (as-str group)))
@@ -132,7 +96,8 @@
 
 (deftest a-block-names-the-missing-decision-or-item
   (let (database (database-with-roadmap "e2e-decision-block-missing")
-        decision (proposed (clone database) "e2e-decision-block-missing-doc")
+        decision (proposed-decision (clone database)
+                                    "e2e-decision-block-missing-doc")
         item (added-id (clone database)
                        (vec "item" "add" "--roadmap" "road"
                             "--title" "b" "--kind" "build"
