@@ -1,9 +1,10 @@
 (module
-  "Applies pending migrations in version order, records each version in `PRAGMA user_version` and reports the version it started from.")
+  "Applies pending migrations in version order, records each version in `PRAGMA user_version` and reports the version it started from. A ledger already at the newest version is read without the write lock.")
 
 (use ledger/sqlite/rows int-cell single-row try-each)
 
 (use ledger/sqlite/schema-versions ->schema-versions
+                                   ledger-current?
                                    ledger-newer?)
 
 (use ledger/sqlite/connection ->database-error
@@ -23,18 +24,26 @@
   :sql string)
 
 (defn migrate (connection migrations)
-  (in-write-transaction connection
-    (fn (locked)
-      (apply-pending-after-version locked migrations))))
+  (let-try (_ (check-unique-versions migrations)
+            current (schema-version connection))
+    (if (ledger-current? (->schema-versions :ledger current
+                                            :binary (newest-version
+                                                      migrations)))
+      (ok current)
+      (migrate-under-write-lock connection migrations))))
 
 (defn schema-version (connection)
   (let-try (rows (query connection "PRAGMA user_version" (ref (vec)))
             row (single-row (ref rows)))
     (int-cell row 0)))
 
+(defn migrate-under-write-lock (connection migrations)
+  (in-write-transaction connection
+    (fn (locked)
+      (apply-pending-after-version locked migrations))))
+
 (defn apply-pending-after-version (connection migrations)
-  (let-try (_ (check-unique-versions migrations)
-            current (schema-version connection)
+  (let-try (current (schema-version connection)
             _ (check-not-newer current migrations)
             _ (apply-pending connection
                              (pending-after migrations current)))
