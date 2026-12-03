@@ -1,21 +1,29 @@
 (module
-  "Holds a time zone by its name and rules, an instant read in a zone, and the UTC offset a zone gives at an instant.")
+  "Holds a time zone by its name and rules, an instant read in a zone, and the UTC offset a zone gives at an instant. States the one rule that turns an instant into local seconds, finds the instant a local day starts, and writes an offset as text.")
 
-(use ledger/model/instants instant)
+(use ledger/model/instants ->instant instant)
+(use ledger/model/calendar seconds-per-day two-digits)
 
-(export ->time-zone ->utc-offset ->zoned-instant offset-at
-        time-zone time-zone-copy utc-offset zone-rules
-        zoned-instant)
+(export ->time-zone ->utc-offset ->zoned-instant
+        local-midnight local-seconds offset->text offset-at
+        time-zone time-zone-copy utc-offset wall-seconds
+        zone-rules zoned-instant)
 
 (rust-type zone-rules "jiff::tz::TimeZone")
 
 (def offset-seconds-at
-  (rust "jiff::Timestamp::from_second({1}).map(|at| {0}.to_offset(at).seconds() as i64).unwrap_or(0)"
-    (fn ((ref zone-rules) int) int)))
+  (rust "jiff::Timestamp::from_second({1}).ok().map(|at| {0}.to_offset(at).seconds() as i64)"
+    (fn ((ref zone-rules) int) (option int))))
 
 (def rules-copy
   (rust "{0}.clone()"
     (fn ((ref zone-rules)) zone-rules)))
+
+(def utc-offset-seconds 0)
+
+(def minutes-per-hour 60)
+
+(def seconds-per-minute 60)
 
 (defstruct zoned-instant
   :instant instant
@@ -35,10 +43,64 @@
   (->time-zone :zone-name (clone (:zone-name zone))
                :rules (rules-copy (ref (:rules zone)))))
 
+(type local-seconds
+  (fn ((ref time-zone) (ref instant)) int))
+
+(defn local-seconds (zone at)
+  (wall-seconds at (ref (offset-at zone at))))
+
+(type wall-seconds
+  (fn ((ref instant) (ref utc-offset))
+    int))
+
+(defn wall-seconds (at offset)
+  (+ (:epoch-seconds at) (:offset-seconds offset)))
+
 (type offset-at
   (fn ((ref time-zone) (ref instant))
     utc-offset))
 
 (defn offset-at (zone at)
-  (->utc-offset :offset-seconds (offset-seconds-at (ref (:rules zone))
-                                                   (:epoch-seconds at))))
+  (->utc-offset :offset-seconds (unwrap-or (offset-seconds-at
+                                             (ref (:rules zone))
+                                             (:epoch-seconds at))
+                                           utc-offset-seconds)))
+
+(type local-midnight
+  (fn ((ref time-zone) int) instant))
+
+(defn local-midnight (zone day-number)
+  (let (wall (* day-number seconds-per-day)
+        first-guess (- wall (offset-seconds zone wall))
+        second-guess (- wall (offset-seconds zone first-guess)))
+    (->instant :epoch-seconds (if (shows-wall-time? zone second-guess wall)
+                                second-guess
+                                (max first-guess second-guess)))))
+
+(type offset->text
+  (fn ((ref utc-offset)) string))
+
+(defn offset->text (offset)
+  (let (seconds (:offset-seconds offset)
+        minutes (/ (max seconds (- seconds)) seconds-per-minute))
+    (str (offset-sign seconds)
+         (two-digits (/ minutes minutes-per-hour))
+         ":"
+         (two-digits (rem minutes minutes-per-hour)))))
+
+(defn offset-sign (seconds)
+  (if (< seconds 0) "-" "+"))
+
+(type shows-wall-time?
+  (fn ((ref time-zone) int int) bool))
+
+(defn shows-wall-time? (zone seconds wall)
+  (= (local-seconds zone
+                    (ref (->instant :epoch-seconds seconds)))
+     wall))
+
+(type offset-seconds
+  (fn ((ref time-zone) int) int))
+
+(defn offset-seconds (zone seconds)
+  (:offset-seconds (offset-at zone (ref (->instant :epoch-seconds seconds)))))

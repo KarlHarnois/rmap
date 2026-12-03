@@ -9,14 +9,16 @@
 (def unnamed-zone "Etc/Unknown")
 
 (def rules-named
-  (rust "jiff::tz::TimeZone::get({0}).ok().map(|zone| (zone.iana_name().unwrap_or({0}).to_string(), zone))"
-    (fn ((ref str))
-      (option (pair string zone-rules)))))
+  (rust "jiff::tz::TimeZone::get({0}).ok()"
+    (fn ((ref str)) (option zone-rules))))
+
+(def iana-name
+  (rust "{0}.iana_name().map(str::to_string)"
+    (fn ((ref zone-rules)) (option string))))
 
 (def system-rules
-  (rust "jiff::tz::TimeZone::try_system().map(|zone| (zone.iana_name().map(str::to_string), zone)).map_err(|failure| failure.to_string())"
-    (fn ()
-      (result (pair (option string) zone-rules) string))))
+  (rust "jiff::tz::TimeZone::try_system().map_err(|failure| failure.to_string())"
+    (fn () (result zone-rules string))))
 
 (type time-zone-for
   (fn ((ref (option string)))
@@ -29,16 +31,19 @@
 
 (defn named-zone (name)
   (match (rules-named name)
-    ((some (pair canonical rules))
-     (ok (->time-zone :zone-name canonical :rules rules)))
+    ((some rules) (ok (zone-of rules (str name))))
     (none (err (failure/unknown-time-zone (str "no time zone is named "
                                                name))))))
 
 (defn system-zone ()
   (match (system-rules)
-    ((ok (pair name rules))
-     (ok (->time-zone :zone-name (unwrap-or name (str unnamed-zone))
-                      :rules rules)))
+    ((ok rules) (ok (zone-of rules (str unnamed-zone))))
     ((err cause)
      (err (failure/unknown-time-zone
             (str "the system time zone cannot be read: " cause))))))
+
+(type zone-of (fn (zone-rules string) time-zone))
+
+(defn zone-of (rules fallback-name)
+  (->time-zone :zone-name (unwrap-or (iana-name (ref rules)) fallback-name)
+               :rules rules))
