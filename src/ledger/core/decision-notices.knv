@@ -1,33 +1,41 @@
 (module
-  "Decides whether the roadmap's manager may be sent a notice of some kind about a decision, which must still be proposed, and counts the notices of each kind.")
+  "Decides whether the roadmap's manager may be sent a notice of some kind about a decision, which must still be proposed, or rejected and awaiting a replan for a replan notice, and counts the notices of each kind.")
 
 (use ledger/model decision-id decision-status session
-                  timestamp)
+                  snapshot timestamp)
 
 (use ledger/model/decisions decision)
-(use ledger/model/notice-kinds notice-kind)
+
+(use ledger/model/notice-kinds notice-kind
+                               replan-notice-kind)
 
 (use ledger/model/decision-notices ->decision-notice
                                    decision-notice)
 
+(use ledger/core/decision-replans replan-due?)
 (use ledger/refusal delivery-refusal refusal)
 
-(export check-decision-notice next-decision-notice)
+(export ->decision-notice-request check-decision-notice
+        decision-notice-request next-decision-notice)
+
+(defstruct decision-notice-request
+  :decision decision
+  :kind (option notice-kind)
+  :manager session
+  :notified session)
 
 (type check-decision-notice
-  (fn ((ref decision)
-       (ref session)
-       (ref session))
+  (fn ((ref snapshot) (ref decision-notice-request))
     (result unit refusal)))
 
-(defn check-decision-notice (decision manager notified)
+(defn check-decision-notice (snapshot request)
   (cond
-    ((not= (:status decision) decision-status/proposed)
-     (err (refusal/delivery (delivery-refusal/notice-decision-settled (clone (:id
-                                                                               decision))))))
-    ((not= manager notified)
-     (err (refusal/delivery (delivery-refusal/notice-not-manager (clone
-                                                                   notified)))))
+    ((not (open-to? snapshot request))
+     (err (refusal/delivery (delivery-refusal/notice-decision-settled
+                              (clone (:id (:decision request)))))))
+    ((not= (:manager request) (:notified request))
+     (err (refusal/delivery (delivery-refusal/notice-not-manager (clone (:notified
+                                                                          request))))))
     (else (ok (do)))))
 
 (type next-decision-notice
@@ -42,6 +50,23 @@
                      :kind (clone kind)
                      :count (inc (sent-count earlier))
                      :notified-at (clone now)))
+
+(type open-to?
+  (fn ((ref snapshot) (ref decision-notice-request))
+    bool))
+
+(defn open-to? (snapshot request)
+  (let (decision (ref (:decision request)))
+    (or (= (:status decision) decision-status/proposed)
+        (and (replan-kind? (ref (:kind request)))
+             (replan-due? snapshot decision)))))
+
+(type replan-kind?
+  (fn ((ref (option notice-kind))) bool))
+
+(defn replan-kind? (kind)
+  (= kind
+     (ref (some (replan-notice-kind)))))
 
 (type sent-count
   (fn ((ref (option decision-notice)))
