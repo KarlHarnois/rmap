@@ -1,22 +1,59 @@
 (module
-  "Gives each next entry its urgency in the order ready uses: an item its own place, a decision the place of the most urgent unfinished item it holds or raised, and a ruling the place of its item. An entry that holds no unfinished item comes last.")
+  "Orders a roadmap's next entries in the order ready uses: an item by its own place, a decision by the place of the most urgent unfinished item it holds or raised, and a ruling by the place of its item. A decision comes before a ruling and a ruling before an item in the same place, and an entry that holds no unfinished item comes last.")
 
 (use ledger/model decision-id item item-id snapshot)
 (use ledger/model/decisions decision)
 (use ledger/core/phases finished?)
-(use ledger/core/order order-key)
+(use ledger/core/order item-rank order-key)
+(use ledger/core/decision-blocks covers?)
+(use ledger/core/next-entry next-entry)
 
-(export decision-urgency item-urgency ruling-urgency
-        urgency)
+(export in-next-order)
 
 (defenum urgency
-  (holds (pair int (pair int (pair string string))))
+  (holds item-rank)
   holds-nothing)
 
 (derive urgency clone partial-eq eq hash show ord)
 
-(defn item-urgency (item)
-  (urgency-of (ref (vec (clone item)))))
+(defenum entry-rank
+  decision
+  ruling
+  item)
+
+(derive entry-rank clone partial-eq eq hash show ord)
+
+(type in-next-order
+  (fn ((ref snapshot)
+       (ref (vec decision))
+       (vec next-entry))
+    (vec next-entry)))
+
+(defn in-next-order (snapshot decisions entries)
+  (let (sorted entries)
+    (sort-by! sorted
+      (fn (entry) (entry-order snapshot decisions entry)))
+    sorted))
+
+(type entry-order
+  (fn ((ref snapshot)
+       (ref (vec decision))
+       (ref next-entry))
+    (pair urgency entry-rank)))
+
+(defn entry-order (snapshot decisions entry)
+  (match entry
+    ((next-entry/listed-decision listed)
+     (pair (decision-urgency snapshot decisions
+                             (ref (:decision listed)))
+           entry-rank/decision))
+    ((next-entry/listed-ruling listed)
+     (pair (urgency-of (ref (items-named snapshot
+                                         (ref (vec (clone (:item listed)))))))
+           entry-rank/ruling))
+    ((next-entry/listed-item listed)
+     (pair (urgency-of (ref (vec (clone (:item listed)))))
+           entry-rank/item))))
 
 (type decision-urgency
   (fn ((ref snapshot)
@@ -28,20 +65,12 @@
   (urgency-of (ref (decision-holds snapshot
                                    (ref (decision-named decisions id))))))
 
-(type ruling-urgency
-  (fn ((ref snapshot) (ref item-id))
-    urgency))
-
-(defn ruling-urgency (snapshot id)
-  (urgency-of (ref (items-named snapshot
-                                (ref (vec (clone id)))))))
-
 (type urgency-of
   (fn ((ref (vec item))) urgency))
 
 (defn urgency-of (items)
   (match (min (map (iter items) order-key))
-    ((some key) (urgency/holds key))
+    ((some rank) (urgency/holds rank))
     (none urgency/holds-nothing)))
 
 (type decision-named
@@ -78,15 +107,5 @@
   (collect (map (filter (iter (:items snapshot))
                   (fn (item)
                     (and (not (finished? (:status item)))
-                         (named? item ids))))
+                         (covers? item ids))))
                 clone)))
-
-(type named?
-  (fn ((ref item) (ref (vec item-id)))
-    bool))
-
-(defn named? (item ids)
-  (or (contains? ids (clone (:id item)))
-      (match (:parent item)
-        ((some parent) (contains? ids (clone parent)))
-        (none false))))

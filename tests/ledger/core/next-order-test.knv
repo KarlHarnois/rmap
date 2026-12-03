@@ -1,13 +1,17 @@
-(use ledger/model ->item-id decision-status kind origin
+(use ledger/model ->item-id decision-status item kind origin
                   status)
 
-(use ledger/core/next-order decision-urgency item-urgency
-                            ruling-urgency urgency)
-
+(use ledger/model/decisions decision)
+(use ledger/core/next-entry ->next-item next-entry)
+(use ledger/core/decision-next ->decision-next)
+(use ledger/core/ruling-next ->ruling-next)
+(use ledger/core/next-order in-next-order)
 (use support/decisions sample-decision)
-(use support/items child-of epic-item snapshot-of work-item)
 
-(defn with-priority (id priority)
+(use support/items child-of epic-item roadmap-of snapshot-of
+                   work-item)
+
+(defn started (id priority)
   (assoc (work-item id kind/build status/dispatched)
          :priority priority))
 
@@ -15,65 +19,136 @@
   (assoc (sample-decision decision-status/proposed)
          :item (some (->item-id :value (str id)))))
 
-(defn urgency-of-decision (snapshot decision)
-  (decision-urgency (ref snapshot)
-                    (ref (vec (clone decision)))
-                    (ref (:id decision))))
+(type item-entry
+  (fn ((ref item)) next-entry))
+
+(defn item-entry (item)
+  (next-entry/listed-item (->next-item :item (clone item)
+                                       :roadmap (roadmap-of "rm-road" "manager")
+                                       :actions (vec)
+                                       :notices (vec))))
+
+(type decision-entry
+  (fn ((ref decision)) next-entry))
+
+(defn decision-entry (decision)
+  (next-entry/listed-decision (->decision-next :decision (clone (:id decision))
+                                               :roadmap (roadmap-of "rm-road"
+                                                                    "manager")
+                                               :status (:status decision)
+                                               :title (clone (:title decision))
+                                               :options (vec)
+                                               :actions (vec)
+                                               :notices (vec))))
+
+(defn ruling-entry (item-id)
+  (next-entry/listed-ruling (->ruling-next
+                              :ruling (str "rm-r1")
+                              :roadmap (roadmap-of "rm-road" "manager")
+                              :item (->item-id :value (str item-id))
+                              :question (str "Which store?")
+                              :actions (vec))))
+
+(defn ordered-names (items decisions entries)
+  (names-of (in-next-order (ref (snapshot-of items (vec)))
+                           (ref decisions)
+                           entries)))
+
+(defn names-of (entries)
+  (collect (map (iter entries) entry-name)))
+
+(defn entry-name (entry)
+  (match entry
+    ((next-entry/listed-item listed)
+     (clone (:value (:id (:item listed)))))
+    ((next-entry/listed-decision listed)
+     (clone (:value (:decision listed))))
+    ((next-entry/listed-ruling listed) (clone (:ruling listed)))))
 
 (deftest a-more-urgent-item-comes-first
-  (assert (< (item-urgency (ref (with-priority "rm-0001" 0)))
-             (item-urgency (ref (with-priority "rm-0002" 1))))))
+  (let (low (started "rm-0001" 1)
+        high (started "rm-0002" 0))
+    (assert (= (ordered-names (vec (clone low) (clone high))
+                              (vec)
+                              (vec (item-entry (ref low))
+                                   (item-entry (ref high))))
+               (vec (str "rm-0002") (str "rm-0001"))))))
 
-(deftest a-user-bug-is-more-urgent-than-any-priority
-  (assert (< (item-urgency (ref (assoc (with-priority "rm-0001" 4)
-                                       :origin origin/user-bug)))
-             (item-urgency (ref (with-priority "rm-0002" 0))))))
+(deftest a-user-bug-comes-before-any-priority
+  (let (planned (started "rm-0001" 0)
+        bug (assoc (started "rm-0002" 4) :origin origin/user-bug))
+    (assert (= (ordered-names (vec (clone planned) (clone bug))
+                              (vec)
+                              (vec (item-entry (ref planned))
+                                   (item-entry (ref bug))))
+               (vec (str "rm-0002") (str "rm-0001"))))))
 
-(deftest a-decision-takes-the-urgency-of-the-item-that-raised-it
-  (let (raiser (with-priority "rm-0001" 2)
-        snapshot (snapshot-of (vec (clone raiser)) (vec)))
-    (assert (= (urgency-of-decision snapshot (raised-by "rm-0001"))
-               (item-urgency (ref raiser))))))
+(deftest a-decision-comes-just-before-the-item-that-raised-it
+  (let (urgent (started "rm-0001" 1)
+        raiser (started "rm-0002" 3)
+        decision (raised-by "rm-0002"))
+    (assert (= (ordered-names (vec (clone urgent) (clone raiser))
+                              (vec (clone decision))
+                              (vec (item-entry (ref raiser))
+                                   (item-entry (ref urgent))
+                                   (decision-entry (ref decision))))
+               (vec (str "rm-0001")
+                    (str "rm-d001")
+                    (str "rm-0002"))))))
 
-(deftest a-decision-takes-the-urgency-of-its-most-urgent-held-item
-  (let (raiser (with-priority "rm-0001" 3)
-        blocked (with-priority "rm-0002" 1)
+(deftest a-decision-takes-the-place-of-its-most-urgent-held-item
+  (let (raiser (started "rm-0001" 3)
+        held (assoc (work-item "rm-0002" kind/build status/open)
+                    :priority 0)
+        other (started "rm-0003" 1)
         decision (assoc (raised-by "rm-0001")
-                        :blocks (vec (clone (:id blocked))))
-        snapshot (snapshot-of (vec raiser (clone blocked))
-                              (vec)))
-    (assert (= (urgency-of-decision snapshot decision)
-               (item-urgency (ref blocked))))))
+                        :blocks (vec (clone (:id held)))))
+    (assert (= (ordered-names (vec (clone raiser) held (clone other))
+                              (vec (clone decision))
+                              (vec (item-entry (ref other))
+                                   (decision-entry (ref decision))))
+               (vec (str "rm-d001") (str "rm-0003"))))))
 
 (deftest a-decision-blocking-an-epic-holds-its-children
-  (let (child (child-of (with-priority "rm-0002" 0) "rm-0001")
+  (let (child (child-of (started "rm-0002" 0) "rm-0001")
+        other (started "rm-0003" 1)
         decision (assoc (sample-decision decision-status/proposed)
-                        :blocks (vec (->item-id :value (str "rm-0001"))))
-        snapshot (snapshot-of (vec (assoc (epic-item "rm-0001") :priority 4)
-                                   (clone child))
-                              (vec)))
-    (assert (= (urgency-of-decision snapshot decision)
-               (item-urgency (ref child))))))
+                        :blocks (vec (->item-id :value (str "rm-0001")))))
+    (assert (= (ordered-names (vec (assoc (epic-item "rm-0001") :priority 4)
+                                   child
+                                   (clone other))
+                              (vec (clone decision))
+                              (vec (item-entry (ref other))
+                                   (decision-entry (ref decision))))
+               (vec (str "rm-d001") (str "rm-0003"))))))
 
 (deftest a-decision-that-holds-nothing-comes-last
-  (let (snapshot (snapshot-of (vec (with-priority "rm-0001" 4))
-                              (vec)))
-    (assert (= (urgency-of-decision snapshot
-                                    (sample-decision decision-status/proposed))
-               urgency/holds-nothing))
-    (assert (< (item-urgency (ref (with-priority "rm-0001" 4)))
-               urgency/holds-nothing))))
+  (let (item (started "rm-0001" 4)
+        decision (sample-decision decision-status/proposed))
+    (assert (= (ordered-names (vec (clone item))
+                              (vec (clone decision))
+                              (vec (decision-entry (ref decision))
+                                   (item-entry (ref item))))
+               (vec (str "rm-0001") (str "rm-d001"))))))
 
-(deftest a-finished-item-holds-no-urgency
-  (let (snapshot (snapshot-of (vec
-                                (work-item "rm-0001" kind/build status/merged))
-                              (vec)))
-    (assert (= (urgency-of-decision snapshot (raised-by "rm-0001"))
-               urgency/holds-nothing))))
+(deftest a-finished-raiser-holds-nothing
+  (let (merged (work-item "rm-0001" kind/build status/merged)
+        item (started "rm-0002" 4)
+        decision (raised-by "rm-0001"))
+    (assert (= (ordered-names (vec merged (clone item))
+                              (vec (clone decision))
+                              (vec (decision-entry (ref decision))
+                                   (item-entry (ref item))))
+               (vec (str "rm-0002") (str "rm-d001"))))))
 
-(deftest a-ruling-takes-the-urgency-of-its-item
-  (let (item (with-priority "rm-0001" 2)
-        snapshot (snapshot-of (vec (clone item)) (vec)))
-    (assert (= (ruling-urgency (ref snapshot)
-                               (ref (clone (:id item))))
-               (item-urgency (ref item))))))
+(deftest a-ruling-comes-between-a-decision-and-the-item-it-concerns
+  (let (item (started "rm-0001" 2)
+        decision (raised-by "rm-0001"))
+    (assert (= (ordered-names (vec (clone item))
+                              (vec (clone decision))
+                              (vec (item-entry (ref item))
+                                   (ruling-entry "rm-0001")
+                                   (decision-entry (ref decision))))
+               (vec (str "rm-d001")
+                    (str "rm-r1")
+                    (str "rm-0001"))))))
