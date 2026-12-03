@@ -1,13 +1,11 @@
-(use json/value copy-of field json json->entries json->items
-                json->text parse-json)
+(use json/value field json json->entries json->text
+                parse-json)
 
 (use support/scratch scratch-database)
 (use process/command ->command command-output run-command)
 
-(export blocked-design-id blocked-entry
-        database-with-roadmap entry-decisions error-code
-        external-blockers initialized-database last-event
-        proposed-decision reply reported-done research-id
+(export blocked-design-id database-with-roadmap error-code
+        initialized-database reply reported-done research-id
         run-rmap run-rmap-pair run-rmap-text
         run-rmap-together run-rmap-with-stdin text-at
         top-level-keys)
@@ -34,14 +32,6 @@
   (rust "{{ match std::process::Command::new({0}).args({1}).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn() {{ Ok(mut child) => {{ let written = match child.stdin.as_mut() {{ Some(stdin) => std::io::Write::write_all(stdin, {2}.as_bytes()).map_err(|failure| failure.to_string()), None => Err(\"the process has no stdin\".to_string()), }}; match written {{ Ok(_) => match child.wait_with_output() {{ Ok(output) => Ok((output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).to_string())), Err(failure) => Err(failure.to_string()), }}, Err(failure) => Err(failure), }} }}, Err(failure) => Err(failure.to_string()), }} }}"
     (fn ((ref str) (ref (vec string)) (ref str))
       (result (pair i32 string) string))))
-
-(def write-file
-  (rust "std::fs::write({0}, {1}).map_err(|failure| failure.to_string())"
-    (fn ((ref str) (ref str))
-      (result unit string))))
-
-(def proposal
-  "{\"title\": \"Where do sessions live?\", \"context\": \"Sessions must survive a restart.\", \"options\": [{\"title\": \"Postgres\"}, {\"title\": \"Redis\"}], \"recommendation\": {\"option\": 1, \"reason\": \"Postgres already runs.\"}}")
 
 (defstruct reply
   :exit-code i32
@@ -104,37 +94,6 @@
                                "a criterion" "--after"
                                (as-str blocker))))
            "item" "id"))
-
-(defn proposed-decision (database name)
-  (let (reply (run-rmap (clone database)
-                        (vec "decision" "propose"
-                             "--roadmap" "road" "--file"
-                             (as-str (document-file name)))))
-    (assert (= (:exit-code reply) 0))
-    (text-at (ref reply) "decision" "id")))
-
-(defn blocked-entry (reply id)
-  (-> (listed-entries reply "blocked")
-      iter
-      (find (fn (entry)
-              (= (entry-item-id entry) (str id))))
-      (map-some copy-of)
-      unwrap))
-
-(defn entry-decisions (entry)
-  (collect (map (iter (unwrap (json->items
-                                (unwrap (field entry "blocking_decisions")))))
-                (fn (item) (unwrap (json->text item))))))
-
-(defn external-blockers (entry)
-  (unwrap (json->items (unwrap (field (copy-of entry) "external_blockers")))))
-
-(defn last-event (database id)
-  (let (reply (run-rmap (clone database)
-                        (vec "log" "--item" (as-str id))))
-    (assert (= (:exit-code reply) 0))
-    (let (events (unwrap (json->items (unwrap (field (:json reply) "events")))))
-      (copy-of (unwrap (get events (- (len events) 1)))))))
 
 (defn run-rmap (database args)
   (output->result (unwrap-ok (run-command (ref (rmap-command database args))))))
@@ -223,18 +182,3 @@
   (let-match ((pair code text) waited)
     (->reply :exit-code code
              :json (unwrap-ok (parse-json (as-str text))))))
-
-(defn document-file (name)
-  (let (path (str (scratch-database name) ".json"))
-    (unwrap-ok (write-file (as-str path) proposal))
-    path))
-
-(defn listed-entries (reply key)
-  (unwrap (json->items (unwrap (field (:json reply) key)))))
-
-(defn entry-item-id (entry)
-  (-> entry
-      (field "item")
-      unwrap
-      (field "id")
-      unwrap json->text unwrap))
