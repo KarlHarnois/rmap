@@ -1,36 +1,54 @@
 (module
-  "Replaces the move a decision holds on a started item with a wait that names the decisions: those it raised that are proposed or rejected, and those that block it.")
+  "Holds a started item while a proposed or rejected decision it raised, or that blocks it or its epic, waits: its only move is then a wait that names those decisions.")
 
 (use ledger/model ->blockage blockage decision-id item
                   snapshot)
 
 (use ledger/model/roadmap-pauses roadmap-pause)
 (use ledger/model/decisions decision)
-(use ledger/core/actions action next-action planned)
-(use ledger/core/phases finished?)
+(use ledger/core/actions next-action planned-wait)
+(use ledger/core/phases active?)
 (use ledger/core/decision-ids merged-ids)
 (use ledger/core/decision-blocks blocking-decisions)
+(use ledger/core/decision-next raised-holding)
 
-(use ledger/core/decision-next raised-proposed
-                               raised-rejected)
+(export with-holds)
 
-(export decision-wait with-decision-actions)
-
-(type with-decision-actions
+(type with-holds
   (fn ((ref snapshot)
        (ref (vec decision))
        (ref item)
        (vec next-action))
     (vec next-action)))
 
-(defn with-decision-actions (snapshot decisions item actions)
-  (if (finished? (:status item))
-    actions
-    (held-by (holding-decisions snapshot decisions item)
-             actions)))
+(defn with-holds (snapshot decisions item actions)
+  (if (active? (:status item))
+    (held-by (hold-reasons snapshot decisions item) actions)
+    actions))
 
-(defn decision-wait (ids)
-  (planned action/wait none (some (decision-reasons ids))))
+(type hold-reasons
+  (fn ((ref snapshot)
+       (ref (vec decision))
+       (ref item))
+    blockage))
+
+(defn hold-reasons (snapshot decisions item)
+  (->blockage :pause roadmap-pause/not-paused
+              :blockers (vec)
+              :dropped-blockers (vec)
+              :decisions (holding-decisions snapshot decisions item)
+              :capacity none
+              :external-blockers (vec)
+              :exclusive none))
+
+(type held-by
+  (fn (blockage (vec next-action))
+    (vec next-action)))
+
+(defn held-by (reasons actions)
+  (if (empty? (:decisions reasons))
+    actions
+    (vec (planned-wait reasons))))
 
 (type holding-decisions
   (fn ((ref snapshot)
@@ -39,52 +57,5 @@
     (vec decision-id)))
 
 (defn holding-decisions (snapshot decisions item)
-  (merged-ids (ref (merged-ids (ref (raised-proposed decisions item))
-                               (ref (raised-rejected decisions item))))
+  (merged-ids (ref (raised-holding decisions item))
               (ref (blocking-decisions snapshot item))))
-
-(type held-by
-  (fn ((vec decision-id) (vec next-action))
-    (vec next-action)))
-
-(defn held-by (holding actions)
-  (if (empty? holding)
-    actions
-    (replace-held (ref actions)
-                  (ref (decision-wait holding)))))
-
-(type replace-held
-  (fn ((ref (vec next-action))
-       (ref next-action))
-    (vec next-action)))
-
-(defn replace-held (actions wait)
-  (collect (map (iter actions)
-             (fn (planned) (substitute planned wait)))))
-
-(type substitute
-  (fn ((ref next-action) (ref next-action))
-    next-action))
-
-(defn substitute (planned wait)
-  (if (held-move? planned)
-    (clone wait)
-    (clone planned)))
-
-(defn held-move? (planned)
-  (match (:action planned)
-    (accept-report true)
-    (merge true)
-    (_ false)))
-
-(type decision-reasons
-  (fn ((vec decision-id)) blockage))
-
-(defn decision-reasons (ids)
-  (->blockage :pause roadmap-pause/not-paused
-              :blockers (vec)
-              :dropped-blockers (vec)
-              :decisions ids
-              :capacity none
-              :external-blockers (vec)
-              :exclusive none))

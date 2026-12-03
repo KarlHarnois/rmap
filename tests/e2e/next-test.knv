@@ -124,6 +124,19 @@
     (reported-done (clone database) (clone design))
     design))
 
+(defn dispatched-build (database)
+  (let (build (added (clone database)
+                     (vec "item" "add" "--roadmap" "road"
+                          "--title" "b" "--kind" "build"
+                          "--description" "a spec"
+                          "--criterion" "a criterion")))
+    (assert (= (:exit-code
+                 (run-rmap
+                   (clone database)
+                   (vec "item" "claim" (as-str build) "--session" "s1")))
+               0))
+    build))
+
 (defn added (database args)
   (text-at (ref (run-rmap database args)) "item" "id"))
 
@@ -339,35 +352,30 @@
     (assert (= (blocking-decisions waiting)
                (vec (clone decision))))))
 
-(deftest a-dispatched-build-keeps-working-when-it-raised-a-proposed-decision
-  (let (database (database-with-roadmap "e2e-next-dispatched-raised")
-        build (added (clone database)
-                     (vec "item" "add" "--roadmap" "road"
-                          "--title" "b" "--kind" "build"
-                          "--description" "a spec"
-                          "--criterion" "a criterion"))
-        _claim (run-rmap (clone database)
-                         (vec "item" "claim" (as-str build) "--session" "s1"))
-        _decision (proposed (clone database)
-                            "e2e-next-dispatched-raised-doc"
-                            (vec (str "--item") (clone build)))
+(deftest a-dispatched-build-waits-on-an-asked-decision-it-raised
+  (let (database (database-with-roadmap "e2e-next-dispatched-asked")
+        build (dispatched-build (clone database))
+        decision (proposed (clone database)
+                           "e2e-next-dispatched-asked-doc"
+                           (vec (str "--item") (clone build)))
+        _ask (run-rmap (clone database)
+                       (vec "decision" "ask" (as-str decision)))
         reply (run-rmap (clone database) (vec "next"))
-        item-entry (entry-named (ref reply) "item" (clone build))
-        working (action-of item-entry))
-    (assert (= (text-of (ref working) "action")
-               (str "work")))
-    (assert (= (text-of (ref working) "actor")
-               (str "worker")))))
+        waiting (action-of (entry-named (ref reply) "item" (clone build)))
+        awaited (action-of
+                  (entry-named (ref reply) "decision" (clone decision))))
+    (assert (= (text-of (ref waiting) "action")
+               (str "wait")))
+    (assert (= (text-of (ref waiting) "actor")
+               (str "controller")))
+    (assert (= (blocking-decisions waiting)
+               (vec (clone decision))))
+    (assert (= (text-of (ref awaited) "action")
+               (str "await-decision")))))
 
-(deftest a-dispatched-build-keeps-working-when-a-raised-decision-is-rejected
+(deftest a-dispatched-build-waits-on-a-rejected-decision-it-raised
   (let (database (database-with-roadmap "e2e-next-dispatched-rejected")
-        build (added (clone database)
-                     (vec "item" "add" "--roadmap" "road"
-                          "--title" "b" "--kind" "build"
-                          "--description" "a spec"
-                          "--criterion" "a criterion"))
-        _claim (run-rmap (clone database)
-                         (vec "item" "claim" (as-str build) "--session" "s1"))
+        build (dispatched-build (clone database))
         decision (proposed (clone database)
                            "e2e-next-dispatched-rejected-doc"
                            (vec (str "--item") (clone build)))
@@ -375,12 +383,11 @@
                   (clone database)
                   (vec "decision" "reject" (as-str decision) "--reason" "No."))
         reply (run-rmap (clone database) (vec "next"))
-        item-entry (entry-named (ref reply) "item" (clone build))
-        listed (collect (map (iter (unwrap (json->items (unwrap (field
-                                                                  item-entry
-                                                                  "actions")))))
-                             (fn (action) (text-of action "action")))))
-    (assert (= listed (vec (str "work"))))))
+        waiting (action-of (entry-named (ref reply) "item" (clone build))))
+    (assert (= (text-of (ref waiting) "action")
+               (str "wait")))
+    (assert (= (blocking-decisions waiting)
+               (vec (clone decision))))))
 
 (deftest an-approved-in-review-build-waits-on-a-proposed-decision-it-raised
   (let (database (database-with-roadmap "e2e-next-approved-raised")
