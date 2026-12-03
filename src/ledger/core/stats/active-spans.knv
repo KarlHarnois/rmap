@@ -1,22 +1,17 @@
 (module
   "Finds the spans of time in which a roadmap's items were active, from their status changes up to an instant, and whether an hour overlaps one. An item is active while it is dispatched, reported, in review, fixing or merging.")
 
-(use ledger/model instant item item-id status
-                  timestamp->instant)
-
+(use ledger/model instant item)
 (use ledger/model/events status-change)
 (use ledger/model/periods hour)
 (use ledger/model/stats stage-statuses)
+(use ledger/core/stats/status-timeline steps-of timed-steps)
 
 (export active-during? active-spans)
 
 (defstruct active-span
-  :span-start int
-  :span-end int)
-
-(defstruct move
-  :moved-to status
-  :moved-at int)
+  :span-start instant
+  :span-end instant)
 
 (type active-spans
   (fn ((ref (vec item))
@@ -28,9 +23,15 @@
   (let (spans (vec))
     (for-each (iter items)
       (fn (item)
-        (for-each (iter (spans-of-moves (moves-of (ref (:id item)) changes)
-                                        now))
-                  (fn (span) (push! spans (clone span))))))
+        (for-each
+          (filter (iter (timed-steps (ref (steps-of (ref (:id item)) changes))
+                                     now))
+                  (fn (timed)
+                    (active? (:step-status (:step timed)))))
+          (fn (timed)
+            (push! spans
+                   (->active-span :span-start (clone (:step-at (:step timed)))
+                                  :span-end (clone (:step-end timed))))))))
     spans))
 
 (type active-during?
@@ -42,47 +43,8 @@
         end (:epoch-seconds (:hour-end hour)))
     (any? (iter spans)
       (fn (span)
-        (and (< (:span-start span) end)
-             (> (:span-end span) start))))))
-
-(type moves-of
-  (fn ((ref item-id)
-       (ref (vec status-change)))
-    (vec move)))
-
-(defn moves-of (item changes)
-  (let (moves (vec))
-    (for-each (filter (iter changes)
-                (fn (change)
-                  (= (ref (:moved-item change)) item)))
-              (fn (change)
-                (match (timestamp->instant (ref (:moved-at change)))
-                  ((some at)
-                   (push! moves
-                          (->move :moved-to (:moved-to change)
-                                  :moved-at (:epoch-seconds at))))
-                  (none (do)))))
-    moves))
-
-(type spans-of-moves
-  (fn ((vec move) (ref instant))
-    (vec active-span)))
-
-(defn spans-of-moves (moves now)
-  (collect (map (filter (zip (iter moves)
-                             (iter (move-ends (ref moves) now)))
-                        (fn (timed)
-                          (active? (:moved-to (first timed)))))
-                (fn (timed)
-                  (->active-span :span-start (:moved-at (first timed))
-                                 :span-end (deref (second timed)))))))
-
-(defn move-ends (moves now)
-  (let (ends (collect (map (iter moves)
-                        (fn (move) (:moved-at move)))))
-    (push! ends (:epoch-seconds now))
-    (remove-at! ends 0)
-    ends))
+        (and (< (:epoch-seconds (:span-start span)) end)
+             (> (:epoch-seconds (:span-end span)) start))))))
 
 (defn active? (status)
   (any? (iter stage-statuses)

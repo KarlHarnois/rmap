@@ -1,0 +1,33 @@
+(use ledger/model ->instant ->timestamp status)
+(use ledger/model/events ->status-change)
+(use ledger/core/stats/status-timeline steps-of timed-steps)
+(use support/items id-of)
+
+(defn fixture-changes ()
+  (vec (moved "b1" status/dispatched "2026-12-02T10:00:00Z")
+       (moved "z1" status/dispatched "2026-12-02T10:30:00Z")
+       (moved "b1" status/in-review "2026-12-02T11:00:00Z")
+       (moved "b1" status/merged "soon")))
+
+(defn moved (item status moved-at)
+  (->status-change :moved-item (id-of item)
+                   :moved-at (->timestamp :value (str moved-at))
+                   :moved-to status))
+
+(deftest the-steps-of-an-item-keep-its-readable-changes-in-order
+  (let (steps (steps-of (ref (id-of "b1"))
+                        (ref (fixture-changes))))
+    (assert (= (collect (map (iter steps)
+                          (fn (step) (:step-status step))))
+               (vec status/dispatched status/in-review)))
+    (assert (= (:epoch-seconds (:step-at (unwrap (last steps))))
+               1796209200))))
+
+(deftest a-step-lasts-until-the-next-one-and-the-last-until-the-end
+  (let (timed (timed-steps (ref (steps-of (ref (id-of "b1"))
+                                          (ref (fixture-changes))))
+                           (ref (->instant :epoch-seconds 1796212800))))
+    (assert (= (collect (map (iter timed)
+                          (fn (step)
+                            (:epoch-seconds (:step-end step)))))
+               (vec 1796209200 1796212800)))))

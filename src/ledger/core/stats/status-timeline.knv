@@ -1,0 +1,57 @@
+(module
+  "Follows one item's status changes as steps in time. A status lasts from its change until the next change, and the last one until a given end.")
+
+(use ledger/model instant item-id status timestamp->instant)
+(use ledger/model/events status-change)
+
+(export ->status-step status-step steps-of timed-step
+        timed-steps)
+
+(defstruct timed-step
+  :step status-step
+  :step-end instant)
+
+(defstruct status-step
+  :step-status status
+  :step-at instant)
+
+(type steps-of
+  (fn ((ref item-id)
+       (ref (vec status-change)))
+    (vec status-step)))
+
+(defn steps-of (item changes)
+  (let (steps (vec))
+    (for-each (filter (iter changes)
+                (fn (change)
+                  (= (ref (:moved-item change)) item)))
+              (fn (change)
+                (match (timestamp->instant (ref (:moved-at change)))
+                  ((some at)
+                   (push! steps
+                          (->status-step :step-status (:moved-to change)
+                                         :step-at at)))
+                  (none (do)))))
+    steps))
+
+(type timed-steps
+  (fn ((ref (vec status-step)) (ref instant))
+    (vec timed-step)))
+
+(defn timed-steps (steps last-end)
+  (collect (map (zip (iter steps)
+                     (iter (step-ends steps last-end)))
+                (fn (timed)
+                  (->timed-step :step (clone (first timed))
+                                :step-end (clone (second timed)))))))
+
+(type step-ends
+  (fn ((ref (vec status-step)) (ref instant))
+    (vec instant)))
+
+(defn step-ends (steps last-end)
+  (let (ends (collect (map (iter steps)
+                        (fn (step) (clone (:step-at step))))))
+    (push! ends (clone last-end))
+    (remove-at! ends 0)
+    ends))
