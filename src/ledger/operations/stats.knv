@@ -29,73 +29,78 @@
 (use ledger/operations/transaction in-read-transaction now
                                    settings)
 
-(export read-stats)
+(export ->stats-request read-stats stats-request)
 
 (def any-decision
   (->decision-filter :roadmap-id none :status none :item none))
 
-(defstruct stamp
-  :at timestamp
-  :zone time-zone)
+(defstruct stats-request
+  :roadmap (option string)
+  :zone-name (option string))
+
+(defstruct stats-reading
+  :sources stats-ledger
+  :roadmaps (vec roadmap)
+  :scope (option roadmap-id))
 
 (type read-stats
-  (fn ((ref settings)
-       (option string)
-       (option string))
+  (fn ((ref settings) (ref stats-request))
     (result (vec roadmap-stats) failure)))
 
-(defn read-stats (settings roadmap zone-name)
-  (let-try (zone (time-zone-for (ref zone-name)))
+(defn read-stats (settings request)
+  (let-try (zone (time-zone-for (ref (:zone-name request))))
     (in-read-transaction settings
       (fn (transaction)
-        (stats-within (ref (:connection transaction))
-                      (ref roadmap)
-                      (->stamp :at (now transaction)
-                               :zone (time-zone-copy (ref zone))))))))
+        (map-ok (stats-reading-of (ref (:connection transaction))
+                                  (ref (:roadmap request)))
+                (fn (reading)
+                  (stats-at (ref reading)
+                            (now transaction)
+                            (ref zone))))))))
 
-(type stats-within
-  (fn ((ref connection)
-       (ref (option string))
-       stamp)
-    (result (vec roadmap-stats) failure)))
+(type stats-reading-of
+  (fn ((ref connection) (ref (option string)))
+    (result stats-reading failure)))
 
-(defn stats-within (connection name stamp)
+(defn stats-reading-of (connection name)
   (let-try (scope (optional-roadmap-id connection name)
             roadmaps (all-roadmaps connection)
             items (all-items connection)
             status-changes (all-status-changes connection)
             reviews (all-reviews connection)
             decisions (decisions-matching connection any-decision))
-    (ok (stats-at (ref (->stats-ledger :source-items items
-                                       :source-changes status-changes
-                                       :source-reviews reviews
-                                       :source-decisions decisions))
-                  (ref roadmaps)
-                  (ref scope)
-                  stamp))))
+    (ok (->stats-reading :sources (->stats-ledger :source-items items
+                                                  :source-changes status-changes
+                                                  :source-reviews reviews
+                                                  :source-decisions decisions)
+                         :roadmaps roadmaps
+                         :scope scope))))
 
 (type stats-at
-  (fn ((ref stats-ledger)
-       (ref (vec roadmap))
-       (ref (option roadmap-id))
-       stamp)
+  (fn ((ref stats-reading) timestamp (ref time-zone))
     (vec roadmap-stats)))
 
-(defn stats-at (ledger roadmaps scope stamp)
-  (match (timestamp->instant (ref (:at stamp)))
+(defn stats-at (reading at zone)
+  (match (timestamp->instant (ref at))
     ((some now)
-     (stamped (stats-of ledger roadmaps scope
+     (stamped (stats-of (ref (:sources reading))
+                        (ref (:roadmaps reading))
+                        (ref (:scope reading))
                         (ref (->zoned-instant :instant now
-                                              :zone (time-zone-copy (ref (:zone stamp))))))
-              (ref (:at stamp))))
+                                              :zone (time-zone-copy zone))))
+              (ref at)
+              (ref (:zone-name zone))))
     (none (vec))))
 
 (type stamped
-  (fn ((vec roadmap-figures) (ref timestamp))
+  (fn ((vec roadmap-figures)
+       (ref timestamp)
+       (ref string))
     (vec roadmap-stats)))
 
-(defn stamped (figures at)
+(defn stamped (figures at zone-name)
   (collect (map (iter figures)
              (fn (figure)
                (->roadmap-stats :computed-at (clone at)
+                                :zone-name (clone zone-name)
                                 :roadmap-figures (clone figure))))))
