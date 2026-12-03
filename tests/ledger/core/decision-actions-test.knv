@@ -7,8 +7,8 @@
 (use support/decisions sample-decision)
 (use support/design-reviews stop-in)
 
-(use support/items child-of claimed decision-block-on
-                   snapshot-of work-item)
+(use support/items blocks-dep child-of claimed
+                   decision-block-on snapshot-of work-item)
 
 (type raised
   (fn ((ref item) decision-status) decision))
@@ -45,6 +45,15 @@
   (collect (map (iter values)
              (fn (value)
                (->decision-id :value (str value))))))
+
+(defn after-open-item (item)
+  (snapshot-of (vec (clone item)
+                    (work-item "rm-0002" kind/research status/open))
+               (vec (blocks-dep "rm-0001" "rm-0002"))))
+
+(defn waited-blockers (planned)
+  (collect (map (iter (:blockers (unwrap (clone (:reasons planned)))))
+             (fn (id) (clone (:value id))))))
 
 (defn started (kind status)
   (claimed (work-item "rm-0001" kind status)))
@@ -147,3 +156,37 @@
     (assert (= (actions
                  (actions-for item (ref decisions) (one-action action/merge)))
                (vec action/merge)))))
+
+(deftest a-started-item-after-an-unfinished-item-waits-on-it
+  (let (item (started kind/build status/dispatched)
+        planned (sole-action (with-holds (ref (after-open-item (ref item)))
+                                         (ref (vec))
+                                         (ref item)
+                                         (one-action action/work))))
+    (assert (= (:action planned) action/wait))
+    (assert (= (waited-blockers planned)
+               (vec (str "rm-0002"))))))
+
+(deftest a-delivered-item-before-it-holds-nothing
+  (let (item (started kind/build status/dispatched)
+        snapshot (snapshot-of
+                   (vec (clone item)
+                        (work-item "rm-0002" kind/research status/accepted))
+                   (vec (blocks-dep "rm-0001" "rm-0002"))))
+    (assert (= (actions (with-holds (ref snapshot)
+                                    (ref (vec))
+                                    (ref item)
+                                    (one-action action/work)))
+               (vec action/work)))))
+
+(deftest one-wait-names-both-the-dependency-and-the-decision
+  (let (item (started kind/build status/dispatched)
+        decisions (vec (raised item decision-status/proposed))
+        planned (sole-action (with-holds (ref (after-open-item (ref item)))
+                                         (ref decisions)
+                                         (ref item)
+                                         (one-action action/work))))
+    (assert (= (waited-blockers planned)
+               (vec (str "rm-0002"))))
+    (assert (= (waited-decisions planned)
+               (decision-ids (vec "rm-d1"))))))

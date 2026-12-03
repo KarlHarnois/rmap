@@ -172,6 +172,12 @@
   (copy-of (unwrap (first (unwrap (json->items (unwrap (field entry
                                                               "actions"))))))))
 
+(defn blockers-of (action)
+  (collect (map (iter (unwrap (json->items
+                                (unwrap (field (unwrap (field action "reasons"))
+                                               "blockers")))))
+                (fn (id) (unwrap (json->text id))))))
+
 (defn blocking-decisions (action)
   (let (reasons (unwrap-or (field action "reasons")
                            (object (vec)))
@@ -372,6 +378,27 @@
                (vec (clone decision))))
     (assert (= (text-of (ref awaited) "action")
                (str "await-decision")))))
+
+(deftest a-dispatched-build-after-an-open-item-waits-on-it
+  (let (database (database-with-roadmap "e2e-next-dispatched-after")
+        build (dispatched-build (clone database))
+        before (research-id (clone database))
+        _dep (assert (= (:exit-code
+                          (run-rmap
+                            (clone database)
+                            (vec "dep" "add" (as-str build) (as-str before))))
+                        0))
+        reply (run-rmap (clone database) (vec "next"))
+        waiting (action-of (entry-named (ref reply) "item" (clone build)))
+        text (:stdout (run-rmap-text (vec "--db" (as-str database) "next"))))
+    (assert (= (text-of (ref waiting) "action")
+               (str "wait")))
+    (assert (= (blockers-of waiting)
+               (vec (clone before))))
+    (assert (not (listed? (ref (:json reply))
+                          (as-str before))))
+    (assert (contains? (as-str text)
+                       (as-str (str "wait (after " before ")"))))))
 
 (deftest a-dispatched-build-waits-on-a-rejected-decision-it-raised
   (let (database (database-with-roadmap "e2e-next-dispatched-rejected")
