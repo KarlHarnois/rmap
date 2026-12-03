@@ -1,0 +1,52 @@
+(module
+  "Finds the spans of time in which a roadmap's items were active, from their status changes up to an instant, and whether an hour overlaps one. An item is active while it is dispatched, reported, in review, fixing or merging.")
+
+(use ledger/model instant item)
+(use ledger/model/events status-change)
+(use ledger/model/periods hour)
+(use ledger/model/stats stage-statuses)
+(use ledger/core/stats/status-timeline steps-of timed-steps)
+
+(export active-during? active-spans)
+
+(defstruct active-span
+  :span-start instant
+  :span-end instant)
+
+(type active-spans
+  (fn ((ref (vec item))
+       (ref (vec status-change))
+       (ref instant))
+    (vec active-span)))
+
+(defn active-spans (items changes now)
+  (let (spans (vec))
+    (for-each (iter items)
+      (fn (item)
+        (for-each
+          (filter (iter (timed-steps (ref (steps-of (ref (:id item)) changes))
+                                     now))
+                  (fn (timed)
+                    (active? (:step-status (:step timed)))))
+          (fn (timed)
+            (push! spans
+                   (->active-span :span-start (clone (:step-at (:step timed)))
+                                  :span-end (clone (:step-end timed))))))))
+    spans))
+
+(type active-during?
+  (fn ((ref (vec active-span)) (ref hour))
+    bool))
+
+(defn active-during? (spans hour)
+  (let (start (:epoch-seconds (:hour-start hour))
+        end (:epoch-seconds (:hour-end hour)))
+    (any? (iter spans)
+      (fn (span)
+        (and (< (:epoch-seconds (:span-start span)) end)
+             (> (:epoch-seconds (:span-end span)) start))))))
+
+(defn active? (status)
+  (any? (iter stage-statuses)
+    (fn (entry)
+      (= (second (deref entry)) status))))

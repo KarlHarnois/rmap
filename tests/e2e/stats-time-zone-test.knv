@@ -1,0 +1,54 @@
+(use json/value field json->text)
+(use support/rmap database-with-roadmap error-code)
+(use support/zoned-rmap run-rmap-in-zone)
+(use support/stats-json entries-in only-block)
+(use support/texts ending-with?)
+
+(defn hour-texts (block)
+  (collect (map (iter (entries-in block "merges_per_hour"))
+             (fn (entry)
+               (unwrap (json->text (unwrap (field entry "hour"))))))))
+
+(deftest the-json-names-the-tz-zone-and-writes-each-hour-with-its-offset
+  (let (block (only-block (ref (run-rmap-in-zone "Asia/Tokyo"
+                                                 (database-with-roadmap
+                                                   "e2e-stats-tz")
+                                                 (vec "stats")))))
+    (assert (= (unwrap (json->text (unwrap (field (ref block) "time_zone"))))
+               (str "Asia/Tokyo")))
+    (assert (every? (iter (hour-texts (ref block)))
+              (fn (hour)
+                (ending-with? (as-str hour) ":00:00+09:00"))))
+    (assert (ending-with? (as-str (unwrap (json->text (unwrap (field (ref block)
+                                                                     "computed_at")))))
+                          "Z"))))
+
+(deftest the-tz-flag-overrides-the-system-zone
+  (let (block (only-block (ref (run-rmap-in-zone
+                                 "Asia/Tokyo"
+                                 (database-with-roadmap "e2e-stats-tz-flag")
+                                 (vec "stats" "--tz" "Asia/Kolkata")))))
+    (assert (= (unwrap (json->text (unwrap (field (ref block) "time_zone"))))
+               (str "Asia/Kolkata")))
+    (assert (every? (iter (hour-texts (ref block)))
+              (fn (hour)
+                (ending-with? (as-str hour) ":00:00+05:30"))))))
+
+(deftest an-unknown-tz-is-refused-without-stats
+  (let (reply (run-rmap-in-zone "UTC"
+                                (database-with-roadmap "e2e-stats-tz-unknown")
+                                (vec "stats" "--tz" "Nowhere/Bogus")))
+    (assert (= (:exit-code reply) 2))
+    (assert (= (error-code (ref reply))
+               (str "unknown-time-zone")))
+    (assert (none? (field (ref (:json reply)) "stats")))))
+
+(deftest an-unreadable-system-zone-is-refused-without-stats
+  (let (reply (run-rmap-in-zone "Bogus/Zone"
+                                (database-with-roadmap
+                                  "e2e-stats-tz-unreadable")
+                                (vec "stats")))
+    (assert (= (:exit-code reply) 2))
+    (assert (= (error-code (ref reply))
+               (str "system-time-zone-unreadable")))
+    (assert (none? (field (ref (:json reply)) "stats")))))

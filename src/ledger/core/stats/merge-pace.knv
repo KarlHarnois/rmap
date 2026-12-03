@@ -1,15 +1,21 @@
 (module
-  "Counts the items merged or accepted in each UTC day of the last week and each clock hour of the last six hours, and takes the median hourly count of the last week.")
+  "Counts the items merged or accepted in each local day of the last week and each clock hour of the last six hours, and averages the merges per hour over the hours of the last week in which an item was active or merged.")
 
-(use ledger/model duration instant item timestamp->instant)
-(use ledger/model/periods day day-length hour hour-length)
+(use ledger/model instant item timestamp->instant)
+(use ledger/model/events status-change)
+(use ledger/model/periods day hour)
+(use ledger/model/zones zoned-instant)
 
 (use ledger/model/stats ->day-merges ->hour-merges
                         ->merge-pace merge-pace)
 
 (use ledger/core/phases completed?)
-(use ledger/core/stats/medians median)
-(use ledger/core/stats/calendar days-back hours-back)
+(use ledger/core/stats/medians int->float)
+(use ledger/core/stats/calendar days-back)
+(use ledger/core/stats/local-hours hours-back)
+
+(use ledger/core/stats/active-spans active-during?
+                                    active-spans)
 
 (export merge-pace-of)
 
@@ -20,10 +26,12 @@
 (def hours-in-week 168)
 
 (type merge-pace-of
-  (fn ((ref (vec item)) (ref instant))
+  (fn ((ref (vec item))
+       (ref (vec status-change))
+       (ref zoned-instant))
     merge-pace))
 
-(defn merge-pace-of (items now)
+(defn merge-pace-of (items changes now)
   (let (moments (merge-moments items))
     (->merge-pace
       :daily-merges (collect (map (iter (days-back now days-shown))
@@ -36,29 +44,55 @@
                                   (->hour-merges
                                     :merges (hour-count (ref moments) hour)
                                     :hour (clone hour)))))
-      :hourly-median-7d (hourly-median (ref moments) now))))
+      :hourly-average-7d (hourly-average
+                           (ref moments)
+                           (ref
+                             (active-hours items changes now (ref moments)))))))
 
-(defn hourly-median (moments now)
-  (let (counts (collect (map (iter (hours-back now hours-in-week))
-                          (fn (hour) (hour-count moments hour)))))
-    (unwrap-or (median (ref counts)) 0.0)))
+(type active-hours
+  (fn ((ref (vec item))
+       (ref (vec status-change))
+       (ref zoned-instant)
+       (ref (vec instant)))
+    (vec hour)))
+
+(defn active-hours (items changes now moments)
+  (let (spans (active-spans items changes (ref (:instant now))))
+    (collect (map (filter (iter (hours-back now hours-in-week))
+                    (fn (hour)
+                      (or (active-during? (ref spans) hour)
+                          (> (hour-count moments hour) 0))))
+                  clone))))
+
+(type hourly-average
+  (fn ((ref (vec instant)) (ref (vec hour)))
+    (option float)))
+
+(defn hourly-average (moments hours)
+  (let (merges (-> hours iter
+                   (map (fn (hour) (hour-count moments hour)))
+                   sum))
+    (cond
+      ((empty? hours) none)
+      (else (some (/ (int->float merges)
+                     (int->float (len hours))))))))
 
 (type day-count
   (fn ((ref (vec instant)) (ref day)) int))
 
 (defn day-count (moments day)
-  (count-within moments
-                (ref (:day-start day))
-                (ref (day-length))))
+  (count-between moments
+                 (:epoch-seconds (:day-start day))
+                 (:epoch-seconds (:day-end day))))
 
 (type hour-count
   (fn ((ref (vec instant)) (ref hour))
     int))
 
 (defn hour-count (moments hour)
-  (count-within moments
-                (ref (:hour-start hour))
-                (ref (hour-length))))
+  (count-between moments
+                 (:epoch-seconds (:hour-start hour))
+                 (:epoch-seconds (:hour-end hour))))
 
 (type merge-moments
   (fn ((ref (vec item))) (vec instant)))
@@ -74,17 +108,12 @@
                   (none (do)))))
     moments))
 
-(type count-within
-  (fn ((ref (vec instant))
-       (ref instant)
-       (ref duration))
-    int))
+(type count-between
+  (fn ((ref (vec instant)) int int) int))
 
-(defn count-within (moments start length)
-  (let (from (:epoch-seconds start)
-        until (+ (:epoch-seconds start) (:seconds length)))
-    (-> moments iter
-        (filter (fn (moment)
-                  (and (>= (:epoch-seconds moment) from)
-                       (< (:epoch-seconds moment) until))))
-        count)))
+(defn count-between (moments from until)
+  (-> moments iter
+      (filter (fn (moment)
+                (and (>= (:epoch-seconds moment) from)
+                     (< (:epoch-seconds moment) until))))
+      count))

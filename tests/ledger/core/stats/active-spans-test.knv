@@ -1,0 +1,68 @@
+(use ledger/model ->instant ->timestamp kind status
+                  timestamp->instant)
+
+(use ledger/model/events ->status-change)
+(use ledger/model/periods ->hour)
+(use ledger/model/zones ->utc-offset)
+
+(use ledger/core/stats/active-spans active-during?
+                                    active-spans)
+
+(use support/items id-of work-item)
+
+(def now "2026-12-02T12:30:00Z")
+
+(defn moved (item status moved-at)
+  (->status-change :moved-item (id-of item)
+                   :moved-at (->timestamp :value (str moved-at))
+                   :moved-to status))
+
+(defn active-at? (spans text)
+  (active-during? spans (ref (hour-from text))))
+
+(defn hour-from (text)
+  (let (start (instant-at text))
+    (->hour :hour-end (->instant :epoch-seconds (+ (:epoch-seconds start) 3600))
+            :hour-start start
+            :offset (->utc-offset :offset-seconds 0))))
+
+(defn spans-of (items changes)
+  (active-spans (ref items)
+                (ref changes)
+                (ref (instant-at now))))
+
+(defn instant-at (text)
+  (unwrap (timestamp->instant (ref (->timestamp :value (str text))))))
+
+(deftest an-item-is-active-from-its-dispatch-until-its-merge
+  (let (spans (spans-of (vec (work-item "b1" kind/build status/merged))
+                        (vec
+                          (moved "b1" status/open "2026-12-02T08:00:00Z")
+                          (moved "b1" status/dispatched "2026-12-02T09:15:00Z")
+                          (moved "b1" status/in-review "2026-12-02T10:00:00Z")
+                          (moved "b1" status/merged "2026-12-02T11:20:00Z"))))
+    (assert (not (active-at? (ref spans) "2026-12-02T08:00:00Z")))
+    (assert (active-at? (ref spans) "2026-12-02T09:00:00Z"))
+    (assert (active-at? (ref spans) "2026-12-02T10:00:00Z"))
+    (assert (active-at? (ref spans) "2026-12-02T11:00:00Z"))
+    (assert (not (active-at? (ref spans) "2026-12-02T12:00:00Z")))))
+
+(deftest an-item-still-active-stays-active-until-now
+  (let (spans (spans-of (vec (work-item "d1" kind/build status/fixing))
+                        (vec (moved "d1" status/fixing
+                                    "2026-12-02T07:59:59Z"))))
+    (assert (active-at? (ref spans) "2026-12-02T07:00:00Z"))
+    (assert (active-at? (ref spans) "2026-12-02T12:00:00Z"))))
+
+(deftest an-hour-that-ends-as-an-item-is-dispatched-is-not-active
+  (let (spans (spans-of (vec (work-item "d1" kind/build status/dispatched))
+                        (vec (moved "d1" status/dispatched
+                                    "2026-12-02T10:00:00Z"))))
+    (assert (not (active-at? (ref spans) "2026-12-02T09:00:00Z")))
+    (assert (active-at? (ref spans) "2026-12-02T10:00:00Z"))))
+
+(deftest the-moves-of-items-outside-the-list-are-ignored
+  (let (spans (spans-of (vec (work-item "o1" kind/build status/open))
+                        (vec (moved "z1" status/dispatched
+                                    "2026-12-02T10:00:00Z"))))
+    (assert (empty? spans))))

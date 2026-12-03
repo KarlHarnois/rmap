@@ -1,0 +1,64 @@
+(use ledger/model ->instant)
+
+(use ledger/model/zones ->utc-offset first-instant-showing
+                        instants-showing local-midnight
+                        local-seconds offset->text offset-at
+                        time-zone-copy)
+
+(use support/zones posix-zone zone-named)
+
+(defn seconds-of (instants)
+  (collect (map (iter instants)
+             (fn (at) (:epoch-seconds at)))))
+
+(deftest new-york-is-five-hours-behind-utc-in-winter-and-four-in-summer
+  (let (zone (zone-named "America/New_York"))
+    (assert (= (:offset-seconds (offset-at (ref zone)
+                                           (ref (->instant
+                                                  :epoch-seconds 1796222107))))
+               -18000))
+    (assert (= (:offset-seconds (offset-at (ref zone)
+                                           (ref (->instant
+                                                  :epoch-seconds 1783000000))))
+               -14400))))
+
+(deftest a-copied-zone-keeps-its-name-and-rules
+  (let (copy (time-zone-copy (ref (zone-named "Asia/Kolkata"))))
+    (assert (= (:zone-name copy) (str "Asia/Kolkata")))
+    (assert (= (:offset-seconds (offset-at (ref copy)
+                                           (ref (->instant :epoch-seconds 0))))
+               19800))))
+
+(deftest a-repeated-wall-time-shows-at-two-instants-and-starts-at-the-first
+  (let (zone (zone-named "America/New_York"))
+    (assert (= (seconds-of (ref (instants-showing (ref zone) 1793494800)))
+               (vec 1793509200 1793512800)))
+    (assert (= (:epoch-seconds (first-instant-showing (ref zone) 1793494800))
+               1793509200))))
+
+(deftest a-skipped-wall-time-resolves-to-the-change
+  (let (zone (zone-named "America/New_York"))
+    (assert (empty? (instants-showing (ref zone) 1772935200)))
+    (assert (= (:epoch-seconds (first-instant-showing (ref zone) 1772935200))
+               1772953200))))
+
+(deftest a-local-midnight-is-the-first-instant-of-the-local-date
+  (assert (= (:epoch-seconds (local-midnight (ref (zone-named "Asia/Tokyo"))
+                                             20424))
+             1764601200)))
+
+(deftest local-seconds-add-the-offset-to-the-instant
+  (assert (= (local-seconds (ref (zone-named "Asia/Kolkata"))
+                            (ref (->instant :epoch-seconds 0)))
+             19800)))
+
+(deftest an-offset-writes-as-signed-hours-and-minutes
+  (assert (= (offset->text (ref (->utc-offset :offset-seconds -12600)))
+             (str "-03:30")))
+  (assert (= (offset->text (ref (->utc-offset :offset-seconds 0)))
+             (str "+00:00"))))
+
+(deftest a-midnight-inside-a-skip-resolves-to-the-change-not-the-midnight
+  (assert (= (:epoch-seconds (local-midnight (ref (posix-zone "AAA-2BBB-3,J336/23:45,J1/2"))
+                                             20790))
+             1796247900)))

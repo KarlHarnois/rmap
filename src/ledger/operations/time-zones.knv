@@ -1,0 +1,47 @@
+(module
+  "Reads a time zone from the time zone database: the one a name gives, or else the system's, which is TZ when set and otherwise the machine's zone.")
+
+(use ledger/model/zones ->time-zone time-zone zone-rules)
+(use ledger/failure failure)
+
+(export time-zone-for)
+
+(def unnamed-zone "Etc/Unknown")
+
+(def rules-named
+  (rust "jiff::tz::TimeZone::get({0}).ok()"
+    (fn ((ref str)) (option zone-rules))))
+
+(def iana-name
+  (rust "{0}.iana_name().map(str::to_string)"
+    (fn ((ref zone-rules)) (option string))))
+
+(def system-rules
+  (rust "jiff::tz::TimeZone::try_system().map_err(|failure| failure.to_string())"
+    (fn () (result zone-rules string))))
+
+(type time-zone-for
+  (fn ((ref (option string)))
+    (result time-zone failure)))
+
+(defn time-zone-for (requested)
+  (match requested
+    ((some name) (named-zone (as-str name)))
+    (none (system-zone))))
+
+(defn named-zone (name)
+  (match (rules-named name)
+    ((some rules) (ok (zone-of rules (str name))))
+    (none (err (failure/unknown-time-zone (str name))))))
+
+(defn system-zone ()
+  (match (system-rules)
+    ((ok rules) (ok (zone-of rules (str unnamed-zone))))
+    ((err cause)
+     (err (failure/system-time-zone-unreadable cause)))))
+
+(type zone-of (fn (zone-rules string) time-zone))
+
+(defn zone-of (rules fallback-name)
+  (->time-zone :zone-name (unwrap-or (iana-name (ref rules)) fallback-name)
+               :rules rules))

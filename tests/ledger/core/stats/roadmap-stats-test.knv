@@ -2,12 +2,12 @@
                    work-item)
 
 (use support/shas first-sha)
+(use support/zones zoned-at)
 (use support/factories/decisions a-decision)
-(use support/factories/pull-requests a-review)
+(use support/factories/pull-requests a-review on-new-head)
 
 (use ledger/model ->decision-id ->duration ->roadmap-id
-                  ->timestamp decision-status kind status
-                  timestamp->instant)
+                  ->timestamp decision-status kind status)
 
 (use ledger/model/pull-requests ->carried-review ->carry-id
                                 ->head ->review-id)
@@ -38,11 +38,8 @@
                       (ref (vec (roadmap-of "rm-road" "m")
                                 (roadmap-of "rm-other" "m")))
                       (ref (some (->roadmap-id :value (str "rm-road"))))
-                      (ref (now-instant))))
+                      (ref (zoned-at now "UTC"))))
     (clone (unwrap (first all)))))
-
-(defn now-instant ()
-  (unwrap (timestamp->instant (ref (at now)))))
 
 (defn sources-of (items changes reviews decisions)
   (->stats-ledger :source-items items
@@ -98,12 +95,12 @@
 
 (defn fixture-reviews ()
   (vec (reviewed "b1")
-       (reviewed "b1")
+       (on-new-head (reviewed "b1"))
        (carried-review-of "b1")
        (reviewed "b2")
        (reviewed "b3")
        (reviewed "b3")
-       (reviewed "b3")
+       (on-new-head (reviewed "b3"))
        (reviewed "b4")
        (reviewed "z1")))
 
@@ -228,8 +225,9 @@
     (assert (= (:stats-roadmap stats) (str "rm-road")))
     (assert (= (status-totals (ref stats))
                (vec 1 1 0 0 0 0 4 1 1)))
-    (assert (= (:live progress) 7))
-    (assert (= (:finished progress) 5))
+    (assert (= (:total progress) 7))
+    (assert (= (:done progress) 5))
+    (assert (= (:dropped progress) 1))
     (assert (= (progress-left (ref progress)) 2))
     (assert (= (progress-percent (ref progress)) 71))
     (assert (= (day-texts (ref (:daily-merges pace)))
@@ -243,15 +241,15 @@
     (assert (= (day-totals (ref (:daily-merges pace)))
                (vec 1 0 0 0 0 1 2)))
     (assert (= (hour-texts (ref (:hourly-merges pace)))
-               (vec (str "2026-12-02T07:00:00Z")
-                    (str "2026-12-02T08:00:00Z")
-                    (str "2026-12-02T09:00:00Z")
-                    (str "2026-12-02T10:00:00Z")
-                    (str "2026-12-02T11:00:00Z")
-                    (str "2026-12-02T12:00:00Z"))))
+               (vec (str "2026-12-02T07:00:00+00:00")
+                    (str "2026-12-02T08:00:00+00:00")
+                    (str "2026-12-02T09:00:00+00:00")
+                    (str "2026-12-02T10:00:00+00:00")
+                    (str "2026-12-02T11:00:00+00:00")
+                    (str "2026-12-02T12:00:00+00:00"))))
     (assert (= (hour-totals (ref (:hourly-merges pace)))
                (vec 0 0 0 0 1 1)))
-    (assert (= (:hourly-median-7d pace) 0.0))
+    (assert (= (:hourly-average-7d pace) (some 0.625)))
     (assert (= (:build-count builds) 4))
     (assert (= (:median-dispatch-to-merge builds) (seconds 3600)))
     (assert (= (:median-review-rounds builds) (some 1.5)))
@@ -283,16 +281,17 @@
                             (work-item "m1" kind/build status/merged)
                             (work-item "a1" kind/research status/accepted))))))
     (assert (= (progress-percent (ref progress)) 50))
-    (assert (= (:finished progress) 2))
+    (assert (= (:done progress) 2))
     (assert (= (progress-left (ref progress)) 2))))
 
-(deftest a-dropped-item-counts-in-neither-live-finished-nor-left
+(deftest a-dropped-item-counts-only-as-dropped
   (let (progress (clone (:roadmap-progress
                           (items-only
                             (vec (work-item "m1" kind/build status/merged)
                                  (work-item "x1" kind/build status/dropped))))))
-    (assert (= (:live progress) 1))
-    (assert (= (:finished progress) 1))
+    (assert (= (:total progress) 1))
+    (assert (= (:done progress) 1))
+    (assert (= (:dropped progress) 1))
     (assert (= (progress-left (ref progress)) 0))))
 
 (deftest a-roadmap-without-live-items-is-zero-percent-with-no-build-figures
@@ -322,12 +321,12 @@
                       (ref (vec (roadmap-of "rm-road" "m")
                                 (roadmap-of "rm-other" "m")))
                       (ref none)
-                      (ref (now-instant)))
+                      (ref (zoned-at now "UTC")))
         scoped (stats-of (ref (sources-of (vec) (vec) (vec) (vec)))
                          (ref (vec (roadmap-of "rm-road" "m")
                                    (roadmap-of "rm-other" "m")))
                          (ref (some (->roadmap-id :value (str "rm-other"))))
-                         (ref (now-instant))))
+                         (ref (zoned-at now "UTC"))))
     (assert (= (len all) 2))
     (assert (= (len scoped) 1))
     (assert (= (:stats-roadmap (unwrap (first scoped)))
@@ -336,4 +335,4 @@
 (deftest a-merge-time-that-reads-as-no-instant-is-skipped
   (let (stats (items-only (vec (closed "m1" kind/build status/merged "soon"))))
     (assert (= (:build-count (:recent-builds stats)) 0))
-    (assert (= (:finished (:roadmap-progress stats)) 1))))
+    (assert (= (:done (:roadmap-progress stats)) 1))))
