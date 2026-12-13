@@ -1,0 +1,76 @@
+(use json/value copy-of field json->items json->text null?)
+
+(use support/rmap database-with-roadmap error-code
+                  research-id run-rmap text-at)
+
+(use support/pr-commands build-id report-build)
+(use support/shas first-sha)
+
+(defn reopened-after (database first)
+  (let (id (build-id database))
+    (assert (= (:exit-code (run-rmap
+                             (clone database)
+                             (vec "dep" "add" (as-str id) (as-str first))))
+               0))
+    (assert (= (:exit-code (advance database (ref id) "open"))
+               0))
+    id))
+
+(defn advance (database id status)
+  (run-rmap (clone database)
+            (vec "item" "advance" (as-str id) status)))
+
+(defn blockers-of (database id)
+  (-> (iter (listed database "ready" "blocked"))
+      (find (fn (entry) (= (item-id-of entry) id)))
+      unwrap blocker-ids))
+
+(defn listed (database command key)
+  (let (reply (run-rmap (clone database) (vec command)))
+    (collect (map (iter (unwrap (json->items (unwrap (field (ref (:json reply))
+                                                            key)))))
+                  copy-of))))
+
+(defn item-id-of (entry)
+  (unwrap (json->text (unwrap (field (unwrap (field entry "item")) "id")))))
+
+(defn blocker-ids (entry)
+  (collect (map (iter (unwrap (json->items (unwrap (field entry "blockers")))))
+             (fn (blocker)
+               (unwrap (json->text blocker))))))
+
+(deftest a-reopened-item-is-open-with-no-session
+  (let (database (database-with-roadmap "e2e-reopen-session")
+        id (reopened-after (ref database)
+                           (ref (research-id (ref database))))
+        shown (run-rmap (clone database)
+                        (vec "item" "show" (as-str id))))
+    (assert (= (text-at (ref shown) "item" "status")
+               (str "open")))
+    (assert (null? (ref (unwrap (field (ref (unwrap (field (ref (:json shown))
+                                                           "item")))
+                                       "session")))))))
+
+(deftest a-reopened-item-gets-no-next-action
+  (let (database (database-with-roadmap "e2e-reopen-next"))
+    (reopened-after (ref database)
+                    (ref (research-id (ref database))))
+    (assert (empty? (listed (ref database) "next" "next")))))
+
+(deftest ready-holds-a-reopened-item-on-the-item-it-comes-after
+  (let (database (database-with-roadmap "e2e-reopen-ready")
+        first (research-id (ref database))
+        id (reopened-after (ref database) (ref first)))
+    (assert (= (blockers-of (ref database) id)
+               (vec first)))))
+
+(deftest an-item-with-a-pull-request-cannot-reopen
+  (let (database (database-with-roadmap "e2e-reopen-pull-request")
+        id (build-id (ref database)))
+    (assert (= (:exit-code (report-build (ref database)
+                                         (ref id)
+                                         "done"
+                                         (vec "--pr" "1" "--head" first-sha)))
+               0))
+    (assert (= (error-code (ref (advance (ref database) (ref id) "open")))
+               (str "invalid-transition")))))
