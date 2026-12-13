@@ -1,10 +1,12 @@
 (use json/value copy-of)
 (use ledger/model ->item-id ->session kind status)
 
-(use ledger/model/criteria ->verify-request
+(use ledger/model/criteria ->criterion-id ->verify-request
                            criterion-result)
 
-(use ledger/state show-item verify-criterion)
+(use ledger/core/criteria criteria-input)
+(use ledger/state edit-item show-item verify-criterion)
+(use support/item-edits unchanged-edit)
 
 (use support/ledger added-id all-events claimed item-draft
                     refusal-code-of scratch-ledger)
@@ -29,7 +31,7 @@
 
 (defn verify-request (id position result reviewer head)
   (->verify-request :item (clone id)
-                    :position position
+                    :criterion (->criterion-id :value position)
                     :verdict result
                     :reviewer (->session :name (str reviewer))
                     :head (some (clone head))
@@ -37,7 +39,7 @@
 
 (defn verify-request-without-head (id position result reviewer)
   (->verify-request :item (clone id)
-                    :position position
+                    :criterion (->criterion-id :value position)
                     :verdict result
                     :reviewer (->session :name (str reviewer))
                     :head none
@@ -61,7 +63,7 @@
                                       "r1"
                                       (str first-sha)))
         status (first-status (ref settings) (ref id)))
-    (assert (= (:position verdict) 1))
+    (assert (= (:value (:criterion verdict)) 1))
     (assert (= (:verdict verdict) criterion-result/met))
     (assert (= (:verdict (unwrap (clone (:verdict status))))
                criterion-result/met))
@@ -80,7 +82,7 @@
     (let (payload (last-payload (ref settings)))
       (assert (= (side-text (copy-of (ref payload)) "verdict" "new")
                  (some (str "met"))))
-      (assert (= (side-int (copy-of (ref payload)) "position" "new")
+      (assert (= (side-int (copy-of (ref payload)) "criterion_id" "new")
                  (some 1)))
       (assert (= (side-text payload "head" "new")
                  (some (str first-sha)))))))
@@ -140,7 +142,7 @@
                (some (str "verdict-head-not-current"))))))
 
 (deftest a-verdict-names-an-existing-criterion
-  (let (settings (scratch-ledger "verdict-position")
+  (let (settings (scratch-ledger "verdict-unknown-criterion")
         id (build-in-review (ref settings)))
     (review-start-as (ref settings) (ref id) "r1")
     (assert (= (refusal-code-of
@@ -149,6 +151,33 @@
                             2 criterion-result/met "r1"
                             (str first-sha)))
                (some (str "criterion-not-found"))))))
+
+(deftest a-verdict-on-another-items-criterion-is-refused
+  (let (settings (scratch-ledger "verdict-other-item")
+        id (build-in-review (ref settings))
+        _other (added-id (ref settings) (item-draft kind/research)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (refusal-code-of
+                 (verify-as (ref settings)
+                            (ref id)
+                            2 criterion-result/met "r1"
+                            (str first-sha)))
+               (some (str "criterion-of-another-item"))))))
+
+(deftest a-verdict-on-a-retired-criterion-is-refused
+  (let (settings (scratch-ledger "verdict-retired")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (unwrap-ok (edit-item (ref settings)
+                          (clone id)
+                          (assoc (unchanged-edit)
+                                 :criteria (criteria-input/values (vec (str "a new criterion"))))))
+    (assert (= (refusal-code-of
+                 (verify-as (ref settings)
+                            (ref id)
+                            1 criterion-result/met "r1"
+                            (str first-sha)))
+               (some (str "criterion-retired"))))))
 
 (deftest the-latest-verdict-on-a-criterion-counts
   (let (settings (scratch-ledger "verdict-latest")

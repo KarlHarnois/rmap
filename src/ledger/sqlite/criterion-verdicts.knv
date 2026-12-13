@@ -3,7 +3,7 @@
 
 (use ledger/model ->item-id ->session ->timestamp item-id)
 
-(use ledger/model/criteria ->carried-verdict
+(use ledger/model/criteria ->carried-verdict ->criterion-id
                            ->criterion-verdict
                            ->criterion-verdict-id
                            criterion-verdict)
@@ -25,15 +25,15 @@
                         single-row text-cell)
 
 (export all-criterion-verdicts criterion-verdicts-for
-        delete-criterion-verdicts insert-criterion-verdict
-        next-criterion-verdict-id
+        insert-criterion-verdict next-criterion-verdict-id
         session-criterion-verdicts)
 
 (def verdict-columns
   (str
-    "SELECT v.id, v.item_id, v.position, v.verdict, v.note, s.name, v.head, v.created_at,"
+    "SELECT v.id, i.item_id, v.criterion_id, v.verdict, v.note, s.name, v.head, v.created_at,"
     " v.carry_id, v.carried_from_verdict_id, c.from_head, c.reason"
-    " FROM criterion_verdicts v JOIN sessions s ON s.id = v.reviewer_session_id"
+    " FROM criterion_verdicts v JOIN item_criteria i ON i.id = v.criterion_id"
+    " JOIN sessions s ON s.id = v.reviewer_session_id"
     " LEFT JOIN verdict_carries c ON c.id = v.carry_id"))
 
 (defn next-criterion-verdict-id (connection)
@@ -52,10 +52,9 @@
 
 (defn insert-criterion-verdict (connection verdict session-id)
   (execute connection
-           "INSERT INTO criterion_verdicts (id, item_id, position, verdict, note, reviewer_session_id, head, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+           "INSERT INTO criterion_verdicts (id, criterion_id, verdict, note, reviewer_session_id, head, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
            (ref (vec (int->sql (:value (:id verdict)))
-                     (text->sql (as-str (:value (:item verdict))))
-                     (int->sql (:position verdict))
+                     (int->sql (:value (:criterion verdict)))
                      (text->sql (case-name criterion-result-names
                                            (:verdict verdict)))
                      (optional-text->sql (ref (:note verdict)))
@@ -76,7 +75,7 @@
 (defn criterion-verdicts-for (connection id)
   (let-try (rows (query connection
                         (as-str (str verdict-columns
-                                     " WHERE v.item_id = ?1 ORDER BY v.id"))
+                                     " WHERE i.item_id = ?1 ORDER BY v.id"))
                         (ref (vec (text->sql (as-str (:value id)))))))
     (rows->values (ref rows) row->criterion-verdict)))
 
@@ -91,15 +90,6 @@
                         (ref (vec (int->sql (:value session-id))))))
     (rows->values (ref rows) row->criterion-verdict)))
 
-(type delete-criterion-verdicts
-  (fn ((ref connection) (ref item-id))
-    (result int database-error)))
-
-(defn delete-criterion-verdicts (connection id)
-  (execute connection
-           "DELETE FROM criterion_verdicts WHERE item_id = ?1"
-           (ref (vec (text->sql (as-str (:value id)))))))
-
 (defn optional-head->sql (head)
   (match head
     ((some present) (text->sql (as-str (:sha present))))
@@ -108,7 +98,7 @@
 (defn row->criterion-verdict (row)
   (let-try (id (int-cell row 0)
             item (text-cell row 1)
-            position (int-cell row 2)
+            criterion (int-cell row 2)
             verdict (named-cell row 3 criterion-result-names)
             note (optional-text-cell row 4)
             reviewer (text-cell row 5)
@@ -117,7 +107,7 @@
             carried (carried-verdict-cells row 8))
     (ok (->criterion-verdict :id (->criterion-verdict-id :value id)
                              :item (->item-id :value item)
-                             :position position
+                             :criterion (->criterion-id :value criterion)
                              :verdict verdict
                              :note note
                              :reviewer (->session :name reviewer)

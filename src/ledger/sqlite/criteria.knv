@@ -1,84 +1,134 @@
 (module
-  "Reads and writes the `item_criteria` table.")
+  "Reads and writes the `item_criteria` table: each criterion keeps its id, and one that leaves an item's list is retired, never deleted.")
 
-(use ledger/model ->item-id item item-id)
-(use ledger/model/criteria ->criterion criterion)
+(use ledger/model ->item-id ->timestamp item item-id
+                  timestamp)
+
+(use ledger/model/criteria ->criterion ->criterion-id
+                           ->criterion-record criterion
+                           criterion-id criterion-record)
+
 (use ledger/sqlite/values int->sql text->sql)
 
 (use ledger/sqlite/connection connection database-error
                               execute query)
 
-(use ledger/sqlite/rows int-cell rows->values text-cell)
+(use ledger/sqlite/rows int-cell optional-text-cell
+                        rows->values single-row text-cell
+                        try-each)
 
-(export all-criteria insert-criteria replace-criteria
-        with-criteria)
+(export all-criterion-records criterion-record-of
+        insert-criteria retire-criteria with-criteria)
 
-(defn all-criteria (connection)
+(def record-columns
+  "SELECT id, item_id, text, retired_at FROM item_criteria")
+
+(defn all-criterion-records (connection)
   (let-try (rows (query connection
-                        "SELECT item_id, position, text FROM item_criteria ORDER BY item_id, position"
+                        (as-str (str record-columns " ORDER BY id"))
                         (ref (vec))))
-    (rows->values (ref rows) row->criterion)))
+    (rows->values (ref rows) row->criterion-record)))
 
-(defn replace-criteria (connection id criteria)
-  (let-try (_ (delete-criteria connection id))
-    (insert-criteria connection id criteria)))
+(type criterion-record-of
+  (fn ((ref connection) (ref criterion-id))
+    (result (option criterion-record) database-error)))
 
-(defn insert-criteria (connection id criteria)
-  (loop (index 0)
-    (if (< index (len criteria))
-      (let-try (_ (insert-criterion connection id
-                                    (inc index)
-                                    (clone (at criteria index))))
-        (recur (inc index)))
-      (ok (do)))))
+(defn criterion-record-of (connection id)
+  (let-try (rows (query connection
+                        (as-str (str record-columns " WHERE id = ?1"))
+                        (ref (vec (int->sql (:value id)))))
+            records (rows->values (ref rows) row->criterion-record))
+    (ok (map-some (first records) clone))))
+
+(type insert-criteria
+  (fn ((ref connection)
+       (ref item-id)
+       (ref (vec string)))
+    (result (vec criterion) database-error)))
+
+(defn insert-criteria (connection id texts)
+  (loop (index 0
+         inserted (vec))
+    (if (< index (len texts))
+      (let-try (criterion (insert-criterion connection id (at texts index)))
+        (recur (inc index) (appended inserted criterion)))
+      (ok inserted))))
+
+(type retire-criteria
+  (fn ((ref connection)
+       (ref (vec criterion-id))
+       (ref timestamp))
+    (result unit database-error)))
+
+(defn retire-criteria (connection ids at)
+  (try-each ids
+    (fn (id) (retire-criterion connection id at))))
 
 (type with-criteria
-  (fn ((ref (vec item)) (ref (vec criterion)))
+  (fn ((ref (vec item))
+       (ref (vec criterion-record)))
     (vec item)))
 
-(defn with-criteria (items criteria)
+(defn with-criteria (items records)
   (collect (map (iter items)
              (fn (item)
                (assoc (clone item)
-                      :criteria (texts-for criteria (ref (:id item))))))))
+                      :criteria (current-criteria-of records
+                                                     (ref (:id item))))))))
 
-(defn row->criterion (row)
-  (let-try (item (text-cell row 0)
-            position (int-cell row 1)
-            text (text-cell row 2))
-    (ok (->criterion :item (->item-id :value item)
-                     :position position
-                     :text text))))
+(defn row->criterion-record (row)
+  (let-try (id (int-cell row 0)
+            item (text-cell row 1)
+            text (text-cell row 2)
+            retired-at (optional-text-cell row 3))
+    (ok (->criterion-record :id (->criterion-id :value id)
+                            :item (->item-id :value item)
+                            :text text
+                            :retired-at (map-some retired-at
+                                          (fn (at) (->timestamp :value at)))))))
 
 (type insert-criterion
-  (fn ((ref connection) (ref item-id) int string)
+  (fn ((ref connection)
+       (ref item-id)
+       (ref string))
+    (result criterion database-error)))
+
+(defn insert-criterion (connection id text)
+  (let-try (rows (query connection
+                        "INSERT INTO item_criteria (item_id, text) VALUES (?1, ?2) RETURNING id"
+                        (ref (vec (text->sql (as-str (:value id)))
+                                  (text->sql (as-str text)))))
+            row (single-row (ref rows))
+            criterion-id (int-cell row 0))
+    (ok (->criterion :id (->criterion-id :value criterion-id)
+                     :text (clone text)))))
+
+(type retire-criterion
+  (fn ((ref connection)
+       (ref criterion-id)
+       (ref timestamp))
     (result unit database-error)))
 
-(defn insert-criterion (connection id position text)
+(defn retire-criterion (connection id at)
   (map-ok (execute connection
-                   "INSERT INTO item_criteria (item_id, position, text) VALUES (?1, ?2, ?3)"
-                   (ref (vec (text->sql (as-str (:value id)))
-                             (int->sql position)
-                             (text->sql (as-str text)))))
+                   "UPDATE item_criteria SET retired_at = ?2 WHERE id = ?1"
+                   (ref (vec (int->sql (:value id))
+                             (text->sql (as-str (:value at))))))
           (fn (_) (do))))
 
-(type delete-criteria
-  (fn ((ref connection) (ref item-id))
-    (result unit database-error)))
+(type current-criteria-of
+  (fn ((ref (vec criterion-record))
+       (ref item-id))
+    (vec criterion)))
 
-(defn delete-criteria (connection id)
-  (map-ok (execute connection
-                   "DELETE FROM item_criteria WHERE item_id = ?1"
-                   (ref (vec (text->sql (as-str (:value id))))))
-          (fn (_) (do))))
+(defn current-criteria-of (records id)
+  (collect (map (filter (iter records)
+                  (fn (record)
+                    (and (= (ref (:item record)) id)
+                         (none? (:retired-at record)))))
+                (fn (record)
+                  (->criterion :id (clone (:id record))
+                               :text (clone (:text record)))))))
 
-(type texts-for
-  (fn ((ref (vec criterion)) (ref item-id))
-    (vec string)))
-
-(defn texts-for (criteria id)
-  (collect (map (filter (iter criteria)
-                  (fn (criterion)
-                    (= (ref (:item criterion)) id)))
-                (fn (criterion)
-                  (clone (:text criterion))))))
+(defn appended (items extra)
+  (let (all items) (push! all extra) all))

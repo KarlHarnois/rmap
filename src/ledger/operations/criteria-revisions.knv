@@ -1,0 +1,54 @@
+(module
+  "Writes the criteria an item edit asks for: it retires each criterion that leaves the list and adds each new text, so no criterion or verdict is ever deleted.")
+
+(use ledger/model item)
+(use ledger/model/criteria criterion)
+(use ledger/core/criteria-revisions revised-criteria)
+(use ledger/core/item-changes criteria-edit)
+(use ledger/sqlite/criteria insert-criteria retire-criteria)
+(use ledger/operations/transaction now transaction)
+(use ledger/failure failure)
+
+(export with-written-criteria)
+
+(type with-written-criteria
+  (fn ((ref transaction) item (ref criteria-edit))
+    (result item failure)))
+
+(defn with-written-criteria (transaction item criteria)
+  (match criteria
+    (criteria-edit/keep (ok item))
+    ((criteria-edit/set texts)
+     (revise-criteria transaction item texts))))
+
+(type revise-criteria
+  (fn ((ref transaction)
+       item
+       (ref (vec string)))
+    (result item failure)))
+
+(defn revise-criteria (transaction item texts)
+  (let (connection (ref (:connection transaction))
+        revision (revised-criteria (ref (:criteria item)) texts))
+    (let-try (_ (map-err (retire-criteria connection
+                                          (ref (:retired revision))
+                                          (ref (now transaction)))
+                         (fn (cause) (failure/database cause)))
+              added (map-err (insert-criteria connection
+                                              (ref (:id item))
+                                              (ref (:added revision)))
+                             (fn (cause) (failure/database cause))))
+      (ok (assoc item
+                 :criteria (joined (clone (:kept revision))
+                                   (ref added)))))))
+
+(type joined
+  (fn ((vec criterion) (ref (vec criterion)))
+    (vec criterion)))
+
+(defn joined (kept added)
+  (let (all kept)
+    (for-each (iter added)
+      (fn (criterion)
+        (push! all (clone criterion))))
+    all))

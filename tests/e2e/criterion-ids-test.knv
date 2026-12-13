@@ -1,0 +1,167 @@
+(use json/value field json->int json->items json->text
+                null?)
+
+(use support/rmap database-with-roadmap error-code run-rmap
+                  run-rmap-text)
+
+(use support/pr-commands build-id first-criterion-id
+                         report-build review-start
+                         verify-and-review-build
+                         verify-criterion)
+
+(use support/shas first-sha)
+
+(defn approved-build (database)
+  (let (id (build-id (clone database)))
+    (assert (= (:exit-code (report-build (clone database)
+                                         (clone id)
+                                         "done"
+                                         (vec "--pr" "1" "--head" first-sha)))
+               0))
+    (assert (= (:exit-code (verify-and-review-build
+                             (clone database)
+                             (clone id)
+                             "r1" "approve" first-sha))
+               0))
+    id))
+
+(defn research-id (database)
+  (let (added (run-rmap (clone database)
+                        (vec "item" "add" "--roadmap" "road"
+                             "--title" "r" "--kind"
+                             "research" "--description"
+                             "a question" "--criterion"
+                             "an answer")))
+    (unwrap (json->text (unwrap (field (ref (unwrap (field (ref (:json added))
+                                                           "item")))
+                                       "id"))))))
+
+(defn edit-criteria (database id texts)
+  (let (args (vec (str "item")
+                  (str "edit")
+                  (clone id)))
+    (for-each texts
+      (fn (text)
+        (push! args (str "--criterion"))
+        (push! args (str text))))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (collect (map (iter args)
+                                                (fn (arg) (as-str arg))))))
+               0))))
+
+(defn shown-criteria (database id)
+  (let (reply (run-rmap (clone database)
+                        (vec "item" "show" (as-str id))))
+    (unwrap (json->items (unwrap (field (ref (:json reply))
+                                        "criterion_verdicts"))))))
+
+(defn exported (database key)
+  (let (reply (run-rmap (clone database) (vec "export")))
+    (unwrap (json->items (unwrap (field (ref (:json reply)) key))))))
+
+(defn int-of (value key)
+  (unwrap (json->int (unwrap (field (ref value) key)))))
+
+(defn text-of (value key)
+  (json->text (unwrap (field (ref value) key))))
+
+(defn null-at? (value key)
+  (null? (unwrap (field (ref value) key))))
+
+(deftest a-changed-criterion-takes-a-new-id-and-no-verdict
+  (let (database (database-with-roadmap "criterion-ids-changed")
+        id (approved-build (ref database))
+        old-id (first-criterion-id (clone database) (clone id)))
+    (edit-criteria (ref database)
+                   (ref id)
+                   (vec "a reworded criterion"))
+    (let (criteria (shown-criteria (ref database) (ref id))
+          reply (run-rmap (clone database)
+                          (vec "item" "advance" (as-str id) "merging"))
+          gaps (unwrap (json->items (unwrap (field (ref
+                                                     (unwrap (field (ref (:json reply))
+                                                                    "error")))
+                                                   "criteria")))))
+      (assert (= (len criteria) 1))
+      (assert (> (int-of (at criteria 0) "id") old-id))
+      (assert (null-at? (at criteria 0) "verdict"))
+      (assert (= (error-code (ref reply))
+                 (str "criteria-unmet")))
+      (assert (= (text-of (at gaps 0) "text")
+                 (some (str "a reworded criterion")))))))
+
+(deftest an-unchanged-criterion-keeps-its-id-and-its-verdict
+  (let (database (database-with-roadmap "criterion-ids-kept")
+        id (approved-build (ref database))
+        old-id (first-criterion-id (clone database) (clone id)))
+    (edit-criteria (ref database)
+                   (ref id)
+                   (vec "a criterion" "a second criterion"))
+    (let (criteria (shown-criteria (ref database) (ref id)))
+      (assert (= (len criteria) 2))
+      (assert (= (int-of (at criteria 0) "id") old-id))
+      (assert (= (text-of (at criteria 0) "verdict")
+                 (some (str "met"))))
+      (assert (null-at? (at criteria 1) "verdict")))))
+
+(deftest verify-refuses-another-items-criterion
+  (let (database (database-with-roadmap "criterion-ids-other-item")
+        id (approved-build (ref database))
+        other (research-id (ref database))
+        reply (verify-criterion (clone database)
+                                (clone id)
+                                "r1"
+                                (first-criterion-id (clone database)
+                                                    (clone other))
+                                first-sha))
+    (assert (= (error-code (ref reply))
+               (str "criterion-of-another-item")))))
+
+(deftest verify-refuses-a-retired-criterion
+  (let (database (database-with-roadmap "criterion-ids-retired")
+        id (approved-build (ref database))
+        old-id (first-criterion-id (clone database) (clone id)))
+    (edit-criteria (ref database)
+                   (ref id)
+                   (vec "a reworded criterion"))
+    (assert (= (:exit-code (review-start (clone database) (clone id) "r2"))
+               0))
+    (let (reply (verify-criterion (clone database)
+                                  (clone id)
+                                  "r2" old-id first-sha))
+      (assert (= (error-code (ref reply))
+                 (str "criterion-retired"))))))
+
+(deftest export-keeps-retired-criteria-and-their-verdicts
+  (let (database (database-with-roadmap "criterion-ids-export")
+        id (approved-build (ref database))
+        old-id (first-criterion-id (clone database) (clone id)))
+    (edit-criteria (ref database)
+                   (ref id)
+                   (vec "a reworded criterion"))
+    (let (criteria (exported (ref database) "item_criteria")
+          verdicts (exported (ref database) "criterion_verdicts")
+          retired (unwrap (find (iter criteria)
+                            (fn (criterion)
+                              (= (int-of criterion "id") old-id)))))
+      (assert (= (len criteria) 2))
+      (assert (not (null-at? retired "retired_at")))
+      (assert (any? (iter verdicts)
+                (fn (verdict)
+                  (= (int-of verdict "criterion_id") old-id)))))))
+
+(deftest item-show-prints-each-criterion-with-its-id
+  (let (database (database-with-roadmap "criterion-ids-show")
+        id (approved-build (ref database))
+        old-id (first-criterion-id (clone database) (clone id)))
+    (edit-criteria (ref database)
+                   (ref id)
+                   (vec "a criterion" "a second criterion"))
+    (let (output (run-rmap-text
+                   (vec "--db" (as-str database) "item" "show" (as-str id))))
+      (assert (contains? (:stdout output)
+                         (as-str (str "  " old-id
+                                      ". a criterion [met by r1 on "
+                                      first-sha "]\n  "
+                                      (inc old-id)
+                                      ". a second criterion")))))))
