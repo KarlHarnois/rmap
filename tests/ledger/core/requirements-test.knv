@@ -5,8 +5,8 @@
 
 (use support/design-terms design-required-terms)
 
-(use ledger/model ->item-id ->session ->timestamp kind
-                  status)
+(use ledger/model ->decision-id ->item-id ->session
+                  ->timestamp decision-status kind status)
 
 (use ledger/model/sessions ->session-id)
 
@@ -15,6 +15,8 @@
 
 (use ledger/refusal refusal refusal->message)
 (use ledger/pull-request-refusals pull-request-refusal)
+(use ledger/proposal-refusals proposal-refusal)
+(use support/factories/decisions a-decision)
 (use ledger/core/move move)
 (use ledger/model/dismissals ->dismissal)
 
@@ -24,26 +26,57 @@
 (use ledger/model/criteria ->criterion-id criterion-result)
 (use ledger/refusal-text refusal-code-text)
 (use ledger/core/requirements check-requirements)
+(use ledger/core/move-evidence ->move-evidence)
 (use ledger/core/approvals approval-of)
 (use support/items claimed work-item)
 
 (defn merging-with (verdicts)
-  (check-requirements
-    (ref (in-review-with-criterion))
-    (ref (move/advance status/merging))
-    (ref (some (pull-request-at
-                 first-sha
-                 (vec (review-by 1 "r1" verdict/approve first-sha)))))
-    (ref verdicts)))
+  (check-requirements (ref (in-review-with-criterion))
+                      (ref (move/advance status/merging))
+                      (ref (evidence-of (some (approved-at first-sha))
+                                        verdicts))))
 
 (defn closing-with (verdicts)
-  (check-requirements
-    (ref (merging-build))
-    (ref move/close)
-    (ref (some (pull-request-at
-                 first-sha
-                 (vec (review-by 1 "r1" verdict/approve first-sha)))))
-    (ref verdicts)))
+  (check-requirements (ref (merging-build))
+                      (ref move/close)
+                      (ref (evidence-of (some (approved-at first-sha))
+                                        verdicts))))
+
+(defn merging-while-raised (status)
+  (check-requirements (ref (in-review-with-criterion))
+                      (ref (move/advance status/merging))
+                      (ref (with-raised (approved-evidence) status))))
+
+(defn closing-while-raised (kind status)
+  (check-requirements (ref (claimed (work-item "rm-0001" kind status/reported)))
+                      (ref move/close)
+                      (ref (with-raised (evidence-of none (vec)) status))))
+
+(defn approved-evidence ()
+  (evidence-of (some (approved-at first-sha))
+               (vec (verdict-on 1 criterion-result/met first-sha))))
+
+(defn with-raised (evidence status)
+  (assoc evidence
+         :raised-decisions (vec (raised-by-the-item status))))
+
+(defn raised-by-the-item (status)
+  (assoc (a-decision)
+         :item (some (->item-id :value (str "rm-0001")))
+         :status status))
+
+(defn pending-on-the-item ()
+  (refusal/proposal (proposal-refusal/decisions-pending (vec (->decision-id
+                                                               :value (str "rm-d001"))))))
+
+(defn evidence-of (pull-request verdicts)
+  (->move-evidence :pull-request pull-request
+                   :verdicts verdicts
+                   :raised-decisions (vec)))
+
+(defn approved-at (sha)
+  (pull-request-at sha
+                   (vec (review-by 1 "r1" verdict/approve sha))))
 
 (defn in-review-with-criterion ()
   (assoc (in-review)
@@ -83,15 +116,13 @@
 (defn to-merging (pull-request)
   (check-requirements (ref (in-review))
                       (ref (move/advance status/merging))
-                      (ref pull-request)
-                      (ref (vec))))
+                      (ref (evidence-of pull-request (vec)))))
 
 (defn to-merged (pull-request)
   (check-requirements (ref (claimed
                              (work-item "rm-0001" kind/build status/merging)))
                       (ref move/close)
-                      (ref pull-request)
-                      (ref (vec))))
+                      (ref (evidence-of pull-request (vec)))))
 
 (defn in-review ()
   (claimed (work-item "rm-0001" kind/build status/in-review)))
@@ -127,8 +158,7 @@
 (deftest a-move-that-does-not-reach-merging-has-no-requirement
   (assert (ok? (check-requirements (ref (in-review))
                                    (ref (move/advance status/fixing))
-                                   (ref none)
-                                   (ref (vec))))))
+                                   (ref (evidence-of none (vec)))))))
 
 (deftest merging-without-a-pull-request-is-refused
   (assert (= (unwrap-err (to-merging none))
@@ -177,8 +207,7 @@
                                                             kind/research
                                                             status/reported)))
                                    (ref move/close)
-                                   (ref none)
-                                   (ref (vec))))))
+                                   (ref (evidence-of none (vec)))))))
 
 (deftest merging-after-a-dismissal-without-an-approve-is-refused
   (assert (err? (to-merging (some (pull-request-at first-sha
@@ -192,14 +221,52 @@
   (let (refused (unwrap-err (check-requirements
                               (ref (in-review))
                               (ref (move/advance status/merging))
-                              (ref (some (assoc (pull-request-at first-sha
-                                                                 (vec (review-by
-                                                                        1
-                                                                        "r1"
-                                                                        verdict/approve
-                                                                        first-sha)))
-                                                :design-terms (design-required-terms))))
-                              (ref (vec)))))
+                              (ref (evidence-of (some (assoc (approved-at
+                                                               first-sha)
+                                                             :design-terms (design-required-terms)))
+                                                (vec))))))
     (assert (= (refusal-code-text refused) (str "not-approved")))
     (assert (contains? (as-str (refusal->message (ref refused)))
                        "design review"))))
+
+(deftest merging-while-a-raised-decision-is-proposed-is-refused
+  (assert (= (unwrap-err (merging-while-raised decision-status/proposed))
+             (pending-on-the-item))))
+
+(deftest merging-while-a-raised-decision-is-rejected-is-refused
+  (assert (= (unwrap-err (merging-while-raised decision-status/rejected))
+             (pending-on-the-item))))
+
+(deftest merging-once-the-rejected-decision-is-superseded-is-allowed
+  (assert (ok? (merging-while-raised decision-status/superseded))))
+
+(deftest merging-once-the-raised-decision-is-accepted-is-allowed
+  (assert (ok? (merging-while-raised decision-status/accepted))))
+
+(deftest closing-a-design-while-a-raised-decision-is-proposed-is-refused
+  (assert (= (unwrap-err (closing-while-raised kind/design
+                                               decision-status/proposed))
+             (pending-on-the-item))))
+
+(deftest closing-a-research-item-while-a-raised-decision-is-rejected-is-refused
+  (assert (= (unwrap-err (closing-while-raised kind/research
+                                               decision-status/rejected))
+             (pending-on-the-item))))
+
+(deftest closing-a-design-once-the-rejected-decision-is-superseded-is-allowed
+  (assert (ok? (closing-while-raised kind/design
+                                     decision-status/superseded))))
+
+(deftest closing-a-merging-build-ignores-a-proposed-raised-decision
+  (assert (ok? (check-requirements (ref (merging-build))
+                                   (ref move/close)
+                                   (ref (with-raised
+                                          (approved-evidence)
+                                          decision-status/proposed))))))
+
+(deftest moving-a-build-to-fixing-ignores-a-proposed-raised-decision
+  (assert (ok? (check-requirements (ref (in-review))
+                                   (ref (move/advance status/fixing))
+                                   (ref (with-raised
+                                          (evidence-of none (vec))
+                                          decision-status/proposed))))))
