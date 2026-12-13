@@ -4,17 +4,22 @@
                   status)
 
 (use ledger/model/notice-kinds ->notice-kind)
+(use ledger/model/notice-kinds fix-round-start-notice-kind)
 
-(use ledger/core/item-notices ->notice-recipients
-                              check-notice-recipient
+(use ledger/core/item-notices check-notice-recipient
                               item-notices-of
-                              next-item-notice)
+                              next-item-notice
+                              notice-recipients
+                              notice-recipients-of)
 
 (use ledger/refusal delivery-refusal item-refusal refusal)
-(use support/items work-item)
+(use support/items claimed work-item)
 
-(defn recipients (workers)
-  (->notice-recipients :manager (manager) :workers workers))
+(defn manager-recipient ()
+  (notice-recipients/manager (manager)))
+
+(defn worker-recipients (workers)
+  (notice-recipients/workers workers))
 
 (defn manager ()
   (->session :name (str "manager")))
@@ -32,34 +37,50 @@
 (defn at (value)
   (->timestamp :value (str value)))
 
+(deftest a-manager-kind-goes-to-the-manager
+  (assert (= (notice-recipients-of
+               (ref (merge-failure))
+               (manager)
+               (ref (vec))
+               (ref (claimed (work-item "rm-0001" kind/build status/fixing))))
+             (manager-recipient))))
+
+(deftest a-worker-kind-goes-to-its-workers
+  (assert (= (notice-recipients-of
+               (ref (fix-round-start-notice-kind))
+               (manager)
+               (ref (vec))
+               (ref (claimed (work-item "rm-0001" kind/build status/fixing))))
+             (worker-recipients (vec (->session :name (str "worker")))))))
+
 (deftest the-manager-may-be-sent-a-notice-about-an-unfinished-item
   (assert (ok? (check-notice-recipient
                  (ref (work-item "rm-0001" kind/build status/merging))
-                 (ref (recipients (vec)))
+                 (ref (manager-recipient))
                  (ref (manager))))))
 
-(deftest a-notice-to-another-session-is-refused
+(deftest a-manager-kind-to-another-session-is-refused
   (assert (= (unwrap-err (check-notice-recipient
                            (ref (work-item "rm-0001" kind/build status/merging))
-                           (ref (recipients (vec)))
+                           (ref (manager-recipient))
                            (ref (->session :name (str "worker")))))
              (refusal/delivery (delivery-refusal/notice-not-manager
                                  (->session :name (str "worker")))))))
 
-(deftest a-worker-a-resume-names-may-be-sent-its-notice
+(deftest a-worker-of-a-worker-kind-may-be-sent-its-notice
   (assert (ok? (check-notice-recipient
                  (ref (work-item "rm-0001" kind/build status/dispatched))
-                 (ref (recipients (vec (->session :name (str "worker")))))
+                 (ref (worker-recipients (vec (->session :name (str
+                                                                 "worker")))))
                  (ref (->session :name (str "worker")))))))
 
-(deftest a-worker-no-resume-names-is-refused
+(deftest a-worker-kind-to-another-session-is-refused
   (assert (= (unwrap-err (check-notice-recipient
                            (ref
                              (work-item "rm-0001" kind/build status/dispatched))
-                           (ref (recipients (vec (->session :name (str "worker")))))
-                           (ref (->session :name (str "intruder")))))
-             (refusal/delivery (delivery-refusal/notice-not-manager
-                                 (->session :name (str "intruder")))))))
+                           (ref (worker-recipients (vec (->session :name (str "worker")))))
+                           (ref (manager))))
+             (refusal/delivery (delivery-refusal/notice-not-worker (manager))))))
 
 (deftest a-notice-about-a-finished-item-is-refused
   (for-each (vec status/merged status/accepted status/dropped)
@@ -67,7 +88,7 @@
       (assert (= (unwrap-err (check-notice-recipient (ref (work-item "rm-0001"
                                                                      kind/build
                                                                      (deref finished)))
-                                                     (ref (recipients (vec)))
+                                                     (ref (manager-recipient))
                                                      (ref (manager))))
                  (refusal/item (item-refusal/item-closed (->item-id :value (str "rm-0001")))))))))
 
