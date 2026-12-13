@@ -1,5 +1,5 @@
 (module
-  "Decides whether the roadmap's manager may be sent a notice of some kind about a decision: any kind while it is proposed, only a replan notice while it is rejected and awaits a replan, and none once it is closed. A kind that could not be read is checked as a replan notice, so its parse refusal shows wherever a kind is taken.")
+  "Decides whether the roadmap's manager may be sent a notice of some kind about a decision: any kind but replan while it is proposed, only a replan notice while it is rejected and awaits a replan, and none once it is closed. A kind that could not be read passes wherever some kind is taken, so its parse refusal shows there.")
 
 (use ledger/model decision-status session snapshot)
 (use ledger/model/decisions decision)
@@ -18,7 +18,8 @@
 
 (defenum kind-class
   replan
-  other)
+  other
+  unreadable)
 
 (defstruct decision-notice-request
   :sender notice-sender
@@ -43,7 +44,7 @@
     (result unit refusal)))
 
 (defn check-unreadable-kind (snapshot sender)
-  (checked-as snapshot sender kind-class/replan))
+  (checked-as snapshot sender kind-class/unreadable))
 
 (type checked-as
   (fn ((ref snapshot) (ref notice-sender) kind-class)
@@ -51,7 +52,7 @@
 
 (defn checked-as (snapshot sender class)
   (match (notice-target-of snapshot (ref (:decision sender)))
-    (proposed (sent-to-manager sender))
+    (proposed (proposed-sent-to-manager sender class))
     (awaiting-replan (replan-sent-to-manager sender class))
     (closed (settled sender))))
 
@@ -79,8 +80,17 @@
 
 (defn replan-sent-to-manager (sender class)
   (match class
-    (replan (sent-to-manager sender))
-    (other (settled sender))))
+    (other (settled sender))
+    (_ (sent-to-manager sender))))
+
+(type proposed-sent-to-manager
+  (fn ((ref notice-sender) kind-class)
+    (result unit refusal)))
+
+(defn proposed-sent-to-manager (sender class)
+  (match class
+    (replan (replan-not-due sender))
+    (_ (sent-to-manager sender))))
 
 (type sent-to-manager
   (fn ((ref notice-sender))
@@ -99,3 +109,11 @@
 (defn settled (sender)
   (err (refusal/delivery (delivery-refusal/notice-decision-settled
                            (clone (:id (:decision sender)))))))
+
+(type replan-not-due
+  (fn ((ref notice-sender))
+    (result unit refusal)))
+
+(defn replan-not-due (sender)
+  (err (refusal/delivery (delivery-refusal/notice-replan-not-due (clone (:id (:decision
+                                                                               sender)))))))
