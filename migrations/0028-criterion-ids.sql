@@ -38,7 +38,7 @@ INSERT INTO item_criteria (id, item_id, text)
 INSERT INTO criterion_verdicts (id, criterion_id, verdict, note, reviewer_session_id, head, created_at, carry_id, carried_from_verdict_id)
   SELECT v.id, c.id, v.verdict, v.note, v.reviewer_session_id, v.head, v.created_at, v.carry_id, v.carried_from_verdict_id
   FROM saved_criterion_verdicts v
-  JOIN saved_item_criteria c ON c.item_id = v.item_id AND c.position = v.position
+  LEFT JOIN saved_item_criteria c ON c.item_id = v.item_id AND c.position = v.position
   ORDER BY v.id;
 
 DELETE FROM sqlite_sequence WHERE name = 'criterion_verdicts';
