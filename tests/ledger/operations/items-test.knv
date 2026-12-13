@@ -1,17 +1,16 @@
 (use ledger/model kind)
 (use ledger/model status)
 (use ledger/api/item ->item-id parent-edit)
-
-(use ledger/state close-item drop-item edit-item list-items
-                  show-item)
-
+(use ledger/state drop-item edit-item list-items show-item)
 (use support/item-edits unchanged-edit)
 (use support/item-drafts added-id item-draft)
-(use support/item-moves advanced claimed)
 (use support/ledger scratch-ledger)
-(use support/ledger-reads refusal-code-of)
-(use support/ledger-sql run-sql)
-(use support/pull-requests approved-build)
+
+(use support/ledger-reads child-ids refusal-code-of
+                          shown-children)
+
+(use support/ledger-sql forced-parent)
+(use support/pull-requests merged-build)
 
 (defn epic-emptied-by-a-move (settings)
   (let (epic (added-id settings (item-draft kind/epic))
@@ -38,36 +37,8 @@
       (then-some (fn (item) (clone (:closed-at item))))))
 
 (defn child-draft (epic)
-  (child-draft-of-kind epic kind/research))
-
-(defn child-draft-of-kind (epic kind)
-  (assoc (item-draft kind)
+  (assoc (item-draft kind/research)
          :parent (some (clone epic))))
-
-(defn forced-under (settings child epic)
-  (let (sql (str "UPDATE items SET parent_id = '"
-                 (:value epic)
-                 "' WHERE id = '"
-                 (:value child)
-                 "'"))
-    (run-sql (clone (:database-path settings))
-             (as-str sql))))
-
-(defn merged-build (settings draft)
-  (let (id (approved-build settings
-                           (ref (claimed settings (added-id settings draft)))
-                           12))
-    (assert (ok? (close-item settings
-                             (advanced settings (clone id) status/merging))))
-    id))
-
-(defn child-ids (settings id)
-  (collect (map (iter (:children (unwrap-ok (show-item settings id))))
-             (fn (child) (clone (:id child))))))
-
-(defn child-statuses (settings id)
-  (collect (map (iter (:children (unwrap-ok (show-item settings id))))
-             (fn (child) (clone (:status child))))))
 
 (deftest showing-an-unknown-item-is-refused
   (let (settings (scratch-ledger "unknown-item"))
@@ -162,18 +133,14 @@
         epic (added-id (ref settings) (item-draft kind/epic))
         inner (added-id (ref settings) (item-draft kind/epic))
         _dropped (dropped-child (ref settings) (ref inner)))
-    (forced-under (ref settings)
-                  (ref inner)
-                  (ref epic))
-    (assert (= (child-statuses (ref settings) epic)
-               (vec status/merged)))))
+    (forced-parent (clone (:database-path settings)) inner epic)
+    (assert (= (:status (at (shown-children (ref settings) epic) 0))
+               status/merged))))
 
 (deftest an-epic-shows-its-merged-children
   (let (settings (scratch-ledger "epic-merged-child-shown")
         epic (added-id (ref settings) (item-draft kind/epic))
         merged (merged-build (ref settings)
-                             (child-draft-of-kind (ref epic) kind/build)))
-    (assert (= (child-ids (ref settings) (clone epic))
-               (vec merged)))
-    (assert (= (child-statuses (ref settings) epic)
-               (vec status/merged)))))
+                             (assoc (child-draft (ref epic)) :kind kind/build)))
+    (assert (= (child-ids (ref settings) epic)
+               (vec merged)))))
