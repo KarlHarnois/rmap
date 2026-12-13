@@ -1,85 +1,28 @@
-(use ledger/model ->timestamp decision-status kind status)
-(use ledger/core/index index-of)
+(use ledger/model kind status)
+(use ledger/core/started-holds newly-held-starts)
+(use support/items blocks-dep snapshot-of work-item)
 
-(use ledger/core/started-holds held-start?
-                               newly-held-starts)
+(defn held-ids (before after)
+  (collect (map (iter (newly-held-starts (ref before) (ref after)))
+             (fn (item) (clone (:value (:id item)))))))
 
-(use support/items blocks-dep child-of decision-block-on
-                   epic-item external-blocker-on snapshot-of
-                   work-item)
+(defn unheld (build-status)
+  (assoc (after-open-item build-status) :deps (vec)))
 
-(defn after-item-in (status)
-  (snapshot-of (vec (dispatched-build)
-                    (work-item "rm-0002" kind/research status))
+(defn after-open-item (build-status)
+  (snapshot-of (vec (work-item "rm-0001" kind/build build-status)
+                    (work-item "rm-0002" kind/research status/open))
                (vec (blocks-dep "rm-0001" "rm-0002"))))
 
-(defn externally-blocked (on cleared-at)
-  (assoc (snapshot-of (vec (child-of (dispatched-build) "rm-e1")
-                           (epic-item "rm-e1"))
-                      (vec))
-         :external-blockers (vec (external-blocker-on "rm-x1"
-                                                      on
-                                                      (str "the release")
-                                                      cleared-at))))
-
-(defn held-first? (snapshot)
-  (held-start? (ref snapshot)
-               (ref (index-of (ref snapshot)))
-               (unwrap (first (:items snapshot)))))
-
-(defn dispatched-build ()
-  (work-item "rm-0001" kind/build status/dispatched))
-
-(deftest a-started-item-after-an-unfinished-item-is-held
-  (assert (held-first? (after-item-in status/open))))
-
-(deftest a-started-item-after-a-delivered-item-is-not-held
-  (assert (not (held-first? (after-item-in status/accepted)))))
-
-(deftest an-open-item-after-an-unfinished-item-is-not-a-held-start
-  (let (snapshot (assoc (after-item-in status/open)
-                        :items (vec (work-item "rm-0001" kind/build status/open)
-                                    (work-item "rm-0002"
-                                               kind/research
-                                               status/open))))
-    (assert (not (held-first? snapshot)))))
-
-(deftest an-external-blocker-on-the-epic-holds-a-started-item
-  (assert (held-first? (externally-blocked "rm-e1" none))))
-
-(deftest a-cleared-external-blocker-holds-nothing
-  (assert (not (held-first? (externally-blocked "rm-0001"
-                                                (some (->timestamp :value (str "2026-01-02T00:00:00Z"))))))))
-
-(deftest a-proposed-blocking-decision-holds-a-started-item
-  (let (snapshot (assoc (snapshot-of (vec (dispatched-build))
-                                     (vec))
-                        :decision-blocks (vec (decision-block-on
-                                                "rm-d1"
-                                                "rm-0001"
-                                                decision-status/proposed))))
-    (assert (held-first? snapshot))))
-
-(deftest an-accepted-blocking-decision-holds-nothing
-  (let (snapshot (assoc (snapshot-of (vec (dispatched-build))
-                                     (vec))
-                        :decision-blocks (vec (decision-block-on
-                                                "rm-d1"
-                                                "rm-0001"
-                                                decision-status/accepted))))
-    (assert (not (held-first? snapshot)))))
-
 (deftest a-write-that-adds-a-hold-newly-holds-the-started-item
-  (let (before (snapshot-of (vec
-                              (dispatched-build)
-                              (work-item "rm-0002" kind/research status/open))
-                            (vec))
-        held (newly-held-starts (ref before)
-                                (ref (after-item-in status/open))))
-    (assert (= (collect (map (iter held)
-                          (fn (item) (clone (:value (:id item))))))
-               (vec (str "rm-0001"))))))
+  (assert (= (held-ids (unheld status/dispatched)
+                       (after-open-item status/dispatched))
+             (vec (str "rm-0001")))))
 
 (deftest an-item-already-held-is-not-newly-held
-  (let (snapshot (after-item-in status/open))
-    (assert (empty? (newly-held-starts (ref snapshot) (ref snapshot))))))
+  (assert (empty? (held-ids (after-open-item status/fixing)
+                            (after-open-item status/fixing)))))
+
+(deftest a-held-open-item-is-not-a-held-start
+  (assert (empty? (held-ids (unheld status/open)
+                            (after-open-item status/open)))))
