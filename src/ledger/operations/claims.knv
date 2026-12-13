@@ -1,0 +1,58 @@
+(module
+  "Claims an item for a session, or takes it over from an ended one, in one transaction.")
+
+(use ledger/model item item-id)
+(use ledger/model/sessions claim-request)
+(use ledger/core/move move)
+(use ledger/core/continued-starts continued-start)
+(use ledger/core/snapshot existing)
+(use ledger/sqlite/snapshot load-snapshot)
+(use ledger/operations/move-extras takeover->extra)
+(use ledger/operations/move-writes applied)
+(use ledger/operations/move-checks checked-move)
+(use ledger/operations/move-stores store-move)
+(use ledger/operations/takeovers takeover-of)
+(use ledger/operations/claim-starts claim-start)
+(use ledger/operations/session-names check-name-free)
+
+(use ledger/operations/transaction in-transaction now
+                                   settings transaction)
+
+(use ledger/failure failure)
+
+(export claim-item)
+
+(defn claim-item (settings id request)
+  (in-transaction settings
+    (fn (transaction)
+      (claim-in transaction
+                (ref settings)
+                (ref id)
+                (ref request)))))
+
+(type claim-in
+  (fn ((ref transaction)
+       (ref settings)
+       (ref item-id)
+       (ref claim-request))
+    (result item failure)))
+
+(defn claim-in (transaction settings id request)
+  (let (start (claim-start settings request))
+    (let-try (snapshot (load-snapshot (ref (:connection transaction)))
+              item (existing (ref snapshot) id)
+              _ (checked-move transaction
+                              (ref snapshot)
+                              (ref item)
+                              (move/claim (clone start)))
+              _ (check-name-free (ref (:connection transaction))
+                                 (ref (:session request)))
+              takeover (takeover-of (ref (:connection transaction))
+                                    (ref item)))
+      (store-move transaction
+                  (applied (ref item)
+                           (move/claim (continued-start (ref start)
+                                                        request
+                                                        (ref takeover)))
+                           (now transaction))
+                  (takeover->extra takeover)))))
