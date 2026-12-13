@@ -1,7 +1,13 @@
 (use ledger/model kind status)
-(use ledger/core/dependency-waits waiting-blockers)
+
+(use ledger/core/dependency-waits dropped-blockers
+                                  own-dropped-blockers
+                                  waiting-blockers)
+
 (use ledger/core/index index-of)
-(use support/items blocks-dep snapshot-of work-item)
+
+(use support/items blocks-dep child-of snapshot-of
+                   work-item)
 
 (defn waiting-ids (blocker-status)
   (let (item (work-item "rm-0001" kind/build status/dispatched)
@@ -13,6 +19,12 @@
                                           (ref (index-of (ref snapshot)))
                                           (ref item)))
                   (fn (id) (clone (:value id)))))))
+
+(defn dropped-ids (snapshot item)
+  (collect (map (iter (dropped-blockers (ref snapshot)
+                                        (ref (index-of (ref snapshot)))
+                                        (ref item)))
+                (fn (id) (clone (:value id))))))
 
 (deftest an-open-item-before-it-is-waited-on
   (assert (= (waiting-ids status/open)
@@ -27,3 +39,59 @@
 
 (deftest a-dropped-item-before-it-is-not-waited-on
   (assert (empty? (waiting-ids status/dropped))))
+
+(deftest a-dropped-item-before-it-is-a-dropped-blocker
+  (let (item (work-item "rm-0001" kind/build status/dispatched)
+        snapshot (snapshot-of (vec
+                                (clone item)
+                                (work-item "rm-0002" kind/build status/dropped)
+                                (work-item "rm-0003" kind/build status/open))
+                              (vec (blocks-dep "rm-0001" "rm-0002")
+                                   (blocks-dep "rm-0001" "rm-0003"))))
+    (assert (= (dropped-ids snapshot item)
+               (vec (str "rm-0002"))))))
+
+(deftest a-dropped-item-before-its-epic-is-a-dropped-blocker
+  (let (item (child-of (work-item "rm-0001" kind/build status/dispatched)
+                       "rm-epic")
+        snapshot (snapshot-of (vec
+                                (clone item)
+                                (work-item "rm-epic" kind/epic status/open)
+                                (work-item "rm-0002" kind/build status/dropped))
+                              (vec (blocks-dep "rm-epic" "rm-0002"))))
+    (assert (= (dropped-ids snapshot item)
+               (vec (str "rm-0002"))))))
+
+(deftest a-dropped-blocker-of-item-and-epic-is-named-once-in-id-order
+  (let (item (child-of (work-item "rm-0001" kind/build status/dispatched)
+                       "rm-epic")
+        snapshot (snapshot-of (vec
+                                (clone item)
+                                (work-item "rm-epic" kind/epic status/open)
+                                (work-item "rm-0002" kind/build status/dropped)
+                                (work-item "rm-0003" kind/build status/dropped))
+                              (vec (blocks-dep "rm-0001" "rm-0003")
+                                   (blocks-dep "rm-epic" "rm-0003")
+                                   (blocks-dep "rm-epic" "rm-0002"))))
+    (assert (= (dropped-ids snapshot item)
+               (vec (str "rm-0002") (str "rm-0003"))))))
+
+(deftest an-unfinished-item-before-it-is-no-dropped-blocker
+  (let (item (work-item "rm-0001" kind/build status/dispatched)
+        snapshot (snapshot-of (vec (clone item)
+                                   (work-item "rm-0002" kind/build status/open))
+                              (vec (blocks-dep "rm-0001" "rm-0002"))))
+    (assert (empty? (dropped-ids snapshot item)))))
+
+(deftest an-epics-dropped-blocker-is-not-the-items-own
+  (let (item (child-of (work-item "rm-0001" kind/build status/dispatched)
+                       "rm-epic")
+        snapshot (snapshot-of (vec
+                                (clone item)
+                                (work-item "rm-epic" kind/epic status/open)
+                                (work-item "rm-0002" kind/build status/dropped))
+                              (vec (blocks-dep "rm-epic" "rm-0002")))
+        own (own-dropped-blockers (ref snapshot)
+                                  (ref (index-of (ref snapshot)))
+                                  (ref item)))
+    (assert (empty? own))))
