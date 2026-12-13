@@ -1,7 +1,7 @@
 (module
   "Reads the next entries of a ledger connection: for each item, proposed decision and undelivered decision or ruling, its actions and the notices about it.")
 
-(use ledger/model session)
+(use ledger/model session snapshot)
 (use ledger/core/actions actor)
 (use ledger/core/next ->deliveries next-entry next-of)
 (use ledger/core/report-actions ->report-listing)
@@ -32,11 +32,14 @@
 (export every-next-entry next-within)
 
 (type every-next-entry
-  (fn ((ref connection))
+  (fn ((ref connection) (ref snapshot))
     (result (vec next-entry) failure)))
 
-(defn every-next-entry (connection)
-  (next-within connection (ref none) (ref none) none))
+(defn every-next-entry (connection snapshot)
+  (next-of-snapshot connection snapshot
+                    (ref none)
+                    (ref none)
+                    none))
 
 (type next-within
   (fn ((ref connection)
@@ -46,9 +49,22 @@
     (result (vec next-entry) failure)))
 
 (defn next-within (connection roadmap manager actor-filter)
+  (let-try (snapshot (load-snapshot connection))
+    (next-of-snapshot connection
+                      (ref snapshot)
+                      roadmap manager actor-filter)))
+
+(type next-of-snapshot
+  (fn ((ref connection)
+       (ref snapshot)
+       (ref (option string))
+       (ref (option session))
+       (option actor))
+    (result (vec next-entry) failure)))
+
+(defn next-of-snapshot (connection snapshot roadmap manager actor-filter)
   (let-try (scope (scope-named connection roadmap)
             roadmaps (all-roadmaps connection)
-            snapshot (load-snapshot connection)
             unread (reports-matching
                      connection
                      (ref (->report-query :item none
@@ -68,7 +84,7 @@
                                                  :item none))))
     (ok (taken-by
           (ref (next-of
-                 (ref snapshot)
+                 snapshot
                  (ref (selected-roadmaps (ref roadmaps) (ref scope) manager))
                  (ref (->deliveries :reports (->report-listing
                                                :unread unread
