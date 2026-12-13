@@ -1,0 +1,59 @@
+(module
+  "Answers whether something an item waits on holds it while it is started: an unfinished item it comes after, an uncleared external blocker on it or its epic, or a proposed or rejected decision that blocks it or its epic. A held started item takes no capacity, and the items a write newly holds are the ones a later resume goes back to.")
+
+(use ledger/model item kind snapshot)
+(use ledger/core/phases active?)
+(use ledger/core/index index-of ledger-index)
+(use ledger/core/dependency-waits waiting-blockers)
+(use ledger/core/decision-holds blocking-decisions)
+(use ledger/core/external-blockers blocking-external-blockers)
+(use ledger/core/snapshot find-item)
+
+(export held-start? newly-held-starts)
+
+(type newly-held-starts
+  (fn ((ref snapshot) (ref snapshot))
+    (vec item)))
+
+(defn newly-held-starts (before after)
+  (let (before-index (index-of before)
+        after-index (index-of after))
+    (collect (map (filter (iter (:items after))
+                    (fn (item)
+                      (and (held-start? after (ref after-index) item)
+                           (not
+                             (held-before? before (ref before-index) item)))))
+                  clone))))
+
+(type held-start?
+  (fn ((ref snapshot)
+       (ref ledger-index)
+       (ref item))
+    bool))
+
+(defn held-start? (snapshot index item)
+  (and (not= (:kind item) kind/epic)
+       (active? (:status item))
+       (waits-on-blocker? snapshot index item)))
+
+(type held-before?
+  (fn ((ref snapshot)
+       (ref ledger-index)
+       (ref item))
+    bool))
+
+(defn held-before? (snapshot index item)
+  (match (find-item snapshot (ref (:id item)))
+    ((some earlier) (held-start? snapshot index (ref earlier)))
+    (none false)))
+
+(type waits-on-blocker?
+  (fn ((ref snapshot)
+       (ref ledger-index)
+       (ref item))
+    bool))
+
+(defn waits-on-blocker? (snapshot index item)
+  (or (not (empty? (waiting-blockers snapshot index item)))
+      (not (empty? (blocking-decisions snapshot item)))
+      (not (empty? (blocking-external-blockers snapshot item)))))
