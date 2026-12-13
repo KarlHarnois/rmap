@@ -1,18 +1,11 @@
-(use support/factories/item-notices an-item-notice)
-
 (use ledger/model ->decision-id ->item-id ->timestamp
                   decision-status kind status)
 
-(use ledger/model/notice-kinds ->notice-kind)
-(use ledger/model/decision-notices ->decision-notice)
 (use ledger/core/actions action actor planned-by)
 (use ledger/core/decision-next ->decision-next)
 (use ledger/core/next ->next-item next-entry)
-
-(use ledger/core/notice-lines lines-of moved-subjects
-                              notice-subject
-                              noticed-subjects)
-
+(use ledger/core/notice-lines lines-of moved-subjects)
+(use ledger/core/notice-subjects notice-subject)
 (use support/items roadmap-of work-item)
 
 (defn item-entry (action actor)
@@ -23,23 +16,30 @@
                  :notices (vec))))
 
 (defn decision-entry (action)
-  (next-entry/listed-decision
-    (->decision-next :decision (->decision-id :value (str "rm-d1"))
-                     :roadmap (roadmap-of "rm-road" "manager")
-                     :status decision-status/proposed
-                     :title (str "Where?")
-                     :options (vec)
-                     :actions (vec (planned-by actor/manager action none none))
-                     :notices (vec))))
+  (decision-entry-with decision-status/proposed
+                       (vec (planned-by actor/manager action none none))))
 
-(defn item-notice (kind)
-  (assoc (an-item-notice)
-         :item (->item-id :value (str "rm-0001"))
-         :kind (->notice-kind :value (str kind))
-         :notified-at (->timestamp :value (str "t1"))))
+(defn decision-entry-with (status actions)
+  (next-entry/listed-decision (->decision-next
+                                :decision (->decision-id :value (str "rm-d1"))
+                                :roadmap (roadmap-of "rm-road" "manager")
+                                :status status
+                                :title (str "Where?")
+                                :options (vec)
+                                :actions actions
+                                :notices (vec))))
+
+(defn rejected-entry (actions)
+  (decision-entry-with
+    decision-status/rejected
+    (collect (map (iter actions)
+               (fn (action)
+                 (planned-by actor/manager (clone action) none none))))))
 
 (defn moved (before after)
-  (let (subjects (vec (item-subject) (decision-subject)))
+  (let (subjects (vec (item-subject)
+                      (decision-subject)
+                      (replan-subject)))
     (moved-subjects (ref (lines-of (ref before) (ref subjects)))
                     (ref (lines-of (ref after) (ref subjects))))))
 
@@ -49,15 +49,8 @@
 (defn decision-subject ()
   (notice-subject/decision (->decision-id :value (str "rm-d1"))))
 
-(deftest each-noticed-subject-is-named-once
-  (assert (= (noticed-subjects
-               (ref (vec (item-notice "stall") (item-notice "merge-failure")))
-               (ref (vec (->decision-notice
-                           :decision (->decision-id :value (str "rm-d1"))
-                           :kind (->notice-kind :value (str "ask"))
-                           :count 1
-                           :notified-at (->timestamp :value (str "t1"))))))
-             (vec (item-subject) (decision-subject)))))
+(defn replan-subject ()
+  (notice-subject/replan (->decision-id :value (str "rm-d1"))))
 
 (deftest the-same-actions-and-actors-move-nothing
   (let (entries (vec (item-entry action/send-fixes actor/manager)
@@ -81,3 +74,15 @@
   (assert (= (moved (vec (decision-entry action/ask))
                     (vec))
              (vec (decision-subject)))))
+
+(deftest a-delivery-leaving-a-rejected-decision-keeps-its-replan
+  (assert (= (moved (vec (rejected-entry (vec action/deliver-decision
+                                              action/replan)))
+                    (vec (rejected-entry (vec action/replan))))
+             (vec (decision-subject)))))
+
+(deftest a-replan-leaving-moves-only-the-replan
+  (assert (= (moved (vec (rejected-entry (vec action/deliver-decision
+                                              action/replan)))
+                    (vec (rejected-entry (vec action/deliver-decision))))
+             (vec (replan-subject)))))

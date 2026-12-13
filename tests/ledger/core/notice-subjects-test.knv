@@ -1,0 +1,67 @@
+(use support/factories/item-notices an-item-notice)
+(use ledger/model ->decision-id ->item-id ->timestamp)
+(use ledger/model/notice-kinds ->notice-kind)
+(use ledger/model/decision-notices ->decision-notice)
+(use ledger/core/actions action actor planned-by)
+
+(use ledger/core/notice-subjects notice-subject
+                                 noticed-subjects
+                                 subject-covers?
+                                 subject-entry)
+
+(defn item-notice (kind)
+  (assoc (an-item-notice)
+         :item (->item-id :value (str "rm-0001"))
+         :kind (->notice-kind :value (str kind))
+         :notified-at (->timestamp :value (str "t1"))))
+
+(defn decision-notice (kind)
+  (->decision-notice :decision (decision-id)
+                     :kind (->notice-kind :value (str kind))
+                     :count 1
+                     :notified-at (->timestamp :value (str "t1"))))
+
+(defn decision-id ()
+  (->decision-id :value (str "rm-d1")))
+
+(defn item-subject ()
+  (notice-subject/item (->item-id :value (str "rm-0001"))))
+
+(deftest each-noticed-subject-is-named-once
+  (assert (= (noticed-subjects
+               (ref (vec (item-notice "stall") (item-notice "merge-failure")))
+               (ref (vec (decision-notice "ask") (decision-notice "nudge"))))
+             (vec (item-subject)
+                  (notice-subject/decision (decision-id))))))
+
+(deftest a-replan-notice-has-the-replan-subject
+  (assert (= (noticed-subjects (ref (vec))
+                               (ref (vec (decision-notice "ask")
+                                         (decision-notice "replan"))))
+             (vec (notice-subject/decision (decision-id))
+                  (notice-subject/replan (decision-id))))))
+
+(deftest a-replan-subject-reads-its-decisions-entry
+  (assert (= (subject-entry (ref (notice-subject/replan (decision-id))))
+             (notice-subject/decision (decision-id)))))
+
+(deftest a-replan-subject-covers-only-the-replan-line
+  (let (replan (notice-subject/replan (decision-id)))
+    (assert (subject-covers?
+              (ref replan)
+              (ref (planned-by actor/manager action/replan none none))))
+    (assert (not (subject-covers? (ref replan)
+                                  (ref (planned-by actor/controller
+                                                   action/deliver-decision
+                                                   none
+                                                   none)))))))
+
+(deftest a-decision-subject-covers-every-line-but-the-replan
+  (let (decided (notice-subject/decision (decision-id)))
+    (assert (subject-covers? (ref decided)
+                             (ref (planned-by actor/controller
+                                              action/deliver-decision
+                                              none none))))
+    (assert (not (subject-covers?
+                   (ref decided)
+                   (ref (planned-by actor/manager action/replan none none)))))))
