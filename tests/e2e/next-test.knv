@@ -1,12 +1,14 @@
 (use json/value array copy-of field json json->bool
-                json->int json->items json->text object)
+                json->int json->items json->text null?
+                object)
 
 (use support/rmap database-with-roadmap error-code
                   initialized-database reply reported-done
                   research-id run-rmap run-rmap-text
                   text-at)
 
-(use support/pr-commands build-id report-build review-build
+(use support/pr-commands approved-on-first-head build-id
+                         report-build review-build
                          review-start
                          verify-and-review-build)
 
@@ -61,6 +63,9 @@
 
 (defn text-of (value key)
   (unwrap (json->text (unwrap (field value key)))))
+
+(defn int-of (value key)
+  (unwrap (json->int (unwrap (field value key)))))
 
 (defn listed? (reply id)
   (any? (iter (unwrap (json->items (unwrap (field reply "next")))))
@@ -541,7 +546,21 @@
                  (str "review")))
       (assert (= (text-of (ref action) "actor")
                  (str "controller")))
-      (assert (none? (field (ref action) "session"))))))
+      (assert (none? (field (ref action) "session")))
+      (assert (= (int-of (ref action) "pr") 1))
+      (assert (= (text-of (ref action) "reviewed_head")
+                 (str first-sha))))))
+
+(deftest an-approved-build-is-listed-for-merge-with-its-pull-request
+  (let (database (database-with-roadmap "e2e-next-merge-pr")
+        id (build-id (ref database)))
+    (approved-on-first-head (ref database) id)
+    (let (action (listed-action (ref database) id))
+      (assert (= (text-of (ref action) "action")
+                 (str "merge")))
+      (assert (= (int-of (ref action) "pr") 1))
+      (assert (= (text-of (ref action) "reviewed_head")
+                 (str first-sha))))))
 
 (deftest a-build-waiting-for-verdicts-with-a-live-review-session-is-listed-for-that-reviewer
   (let (database (database-with-roadmap "e2e-next-live-verify")
@@ -581,7 +600,9 @@
       (assert (= (text-of (ref action) "action")
                  (str "review")))
       (assert (= (text-of (ref action) "actor")
-                 (str "controller"))))))
+                 (str "controller")))
+      (assert (= (int-of (ref action) "pr") 1))
+      (assert (null? (unwrap (field (ref action) "reviewed_head")))))))
 
 (deftest taken-by-manager-lists-only-manager-lines
   (let (database (database-with-roadmap "e2e-next-taken-by-manager")
