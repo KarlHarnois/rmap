@@ -1,0 +1,42 @@
+(use ledger/sqlite/connection connection open query
+                              run-batch)
+
+(use ledger/sqlite/rows rows->values text-cell)
+(use ledger/sqlite/values sql-value text->sql)
+
+(export ledger-table ledger-tables run-schema-change)
+
+(def table-names-query
+  "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+
+(def column-names-query
+  "SELECT name FROM pragma_table_info(?1) ORDER BY cid")
+
+(defstruct ledger-table
+  :name string
+  :columns (vec string))
+
+(defn ledger-tables (database)
+  (let (connection (unwrap-ok (open (as-str database)))
+        names (texts-of (ref connection) table-names-query (vec)))
+    (collect (map (iter names)
+               (fn (name)
+                 (->ledger-table :name (clone name)
+                                 :columns (texts-of (ref connection)
+                                                    column-names-query
+                                                    (vec (text->sql (as-str name))))))))))
+
+(defn run-schema-change (database sql)
+  (let (connection (unwrap-ok (open (as-str database))))
+    (unwrap-ok (run-batch (ref connection) sql))))
+
+(type texts-of
+  (fn ((ref connection)
+       (ref str)
+       (vec sql-value))
+    (vec string)))
+
+(defn texts-of (connection sql parameters)
+  (let (rows (unwrap-ok (query connection sql (ref parameters))))
+    (unwrap-ok (rows->values (ref rows)
+                 (fn (row) (text-cell row 0))))))

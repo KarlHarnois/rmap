@@ -1,0 +1,43 @@
+(use json/value copy-of)
+
+(use support/export-gaps columns-without-field
+                         tables-without-list)
+
+(use support/export-ledger export-database)
+(use support/ledger-schema ledger-tables run-schema-change)
+(use support/rmap database-with-roadmap run-rmap)
+
+(defn exported (database)
+  (let (reply (run-rmap (clone database) (vec "export")))
+    (assert (= (:exit-code reply) 0))
+    (copy-of (:json reply))))
+
+(defn only-table (database name)
+  (collect (map (filter (iter (ledger-tables database))
+                  (fn (table)
+                    (= (:name table) (str name))))
+                clone)))
+
+(deftest the-export-lists-every-ledger-table-and-column
+  (let (database (export-database "e2e-export-schema")
+        document (exported (clone database))
+        tables (ledger-tables (clone database)))
+    (assert (= (vec (tables-without-list (ref document) (ref tables))
+                    (columns-without-field (ref document) (ref tables)))
+               (vec (vec) (vec))))))
+
+(deftest a-table-without-an-export-list-is-named
+  (let (database (database-with-roadmap "e2e-export-schema-table"))
+    (run-schema-change (clone database)
+                       "CREATE TABLE widgets (id INTEGER);")
+    (assert (= (tables-without-list (exported (clone database))
+                                    (ref (ledger-tables database)))
+               (vec (str "widgets"))))))
+
+(deftest a-column-the-export-records-lack-is-named
+  (let (database (database-with-roadmap "e2e-export-schema-column"))
+    (run-schema-change (clone database)
+                       "ALTER TABLE roadmaps ADD COLUMN mood TEXT;")
+    (assert (= (columns-without-field (exported (clone database))
+                                      (ref (only-table database "roadmaps")))
+               (vec (str "roadmaps.mood"))))))
