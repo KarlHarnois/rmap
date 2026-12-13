@@ -20,7 +20,7 @@ Run these checks before you push:
 knave check
 knave fmt --check
 knave lint
-for task in tasks/*.knv; do knave lint "$task"; done
+status=0; for task in tasks/*.knv; do knave lint "$task" || status=1; done; [ "$status" -eq 0 ]
 knave task ledelint
 knave test
 ```
