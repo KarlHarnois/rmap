@@ -1,7 +1,12 @@
 (use ledger/model ->session kind status)
-(use ledger/model/reports ->report-id report report-kind)
-(use ledger/core/actions action next-action planned)
-(use ledger/core/report-actions with-reports)
+(use ledger/model/reports ->report-id report-kind)
+
+(use ledger/core/actions ->cited-report action cited-report
+                         next-action planned)
+
+(use ledger/core/report-actions ->report-listing
+                                with-reports)
+
 (use support/items claimed work-item)
 (use support/reports read-report-on report-on)
 
@@ -14,6 +19,23 @@
 (defn worker ()
   (some (->session :name (str "worker"))))
 
+(defn done-only (newest-done)
+  (->report-listing :unread (vec) :newest-done newest-done))
+
+(defn unread-only (unread)
+  (->report-listing :unread unread :newest-done (vec)))
+
+(defn cited (id read)
+  (some (->cited-report :id (->report-id :value id) :read read)))
+
+(type cited-reports
+  (fn ((vec next-action))
+    (vec (option cited-report))))
+
+(defn cited-reports (actions)
+  (collect (map (iter actions)
+             (fn (planned) (clone (:report planned))))))
+
 (type report-ids
   (fn ((vec next-action))
     (vec (option int))))
@@ -22,66 +44,54 @@
   (collect (map (iter actions)
              (fn (planned)
                (map-some (:report planned)
-                 (fn (id) (:value id)))))))
+                 (fn (report) (:value (:id report))))))))
 
-(type done-reports
-  (fn ((vec next-action))
-    (vec (option report))))
+(deftest an-unread-done-report-is-accepted-as-unread
+  (assert (= (cited-reports (with-reports (accept)
+                                          (ref (done-only (vec (report-on
+                                                                 3
+                                                                 "rm-0001"
+                                                                 report-kind/done))))
+                                          (ref (reported-item))))
+             (vec (cited 3 (some false))))))
 
-(defn done-reports (actions)
-  (collect (map (iter actions)
-             (fn (planned)
-               (clone (:done-report planned))))))
+(deftest a-read-done-report-is-accepted-as-read
+  (assert (= (cited-reports (with-reports (accept)
+                                          (ref (done-only (vec (read-report-on
+                                                                 3
+                                                                 "rm-0001"
+                                                                 report-kind/done))))
+                                          (ref (reported-item))))
+             (vec (cited 3 (some true))))))
 
-(deftest an-unread-done-report-is-the-report-to-accept
-  (assert (= (done-reports (with-reports
-                             (accept)
-                             (ref (vec
-                                    (report-on 3 "rm-0001" report-kind/done)))
-                             (ref (reported-item))))
-             (vec (some (report-on 3 "rm-0001" report-kind/done))))))
-
-(deftest the-newest-done-report-is-the-one-to-accept
-  (assert (= (done-reports (with-reports
-                             (accept)
-                             (ref (vec
+(deftest the-newest-done-report-of-the-item-is-the-one-to-accept
+  (assert (= (report-ids (with-reports
+                           (accept)
+                           (ref (done-only
+                                  (vec
                                     (report-on 3 "rm-0001" report-kind/done)
-                                    (report-on 5 "rm-0001" report-kind/done)))
-                             (ref (reported-item))))
-             (vec (some (report-on 5 "rm-0001" report-kind/done))))))
-
-(deftest a-read-done-report-stays-the-report-to-accept
-  (assert (= (done-reports
-               (with-reports
-                 (accept)
-                 (ref (vec (read-report-on 3 "rm-0001" report-kind/done)))
-                 (ref (reported-item))))
-             (vec (some (read-report-on 3 "rm-0001" report-kind/done))))))
-
-(deftest the-newest-done-report-is-accepted-even-when-an-older-one-is-unread
-  (assert (= (done-reports
-               (with-reports
-                 (accept)
-                 (ref (vec (report-on 3 "rm-0001" report-kind/done)
-                           (read-report-on 5 "rm-0001" report-kind/done)))
-                 (ref (reported-item))))
-             (vec (some (read-report-on 5 "rm-0001" report-kind/done))))))
+                                    (report-on 5 "rm-0001" report-kind/done))))
+                           (ref (reported-item))))
+             (vec (some 5)))))
 
 (deftest another-item-report-is-ignored
-  (assert (= (done-reports
-               (with-reports
-                 (accept)
-                 (ref (vec (report-on 3 "rm-0002" report-kind/done)
-                           (report-on 4 "rm-0002" report-kind/question)))
-                 (ref (reported-item))))
-             (vec none))))
+  (assert
+    (= (cited-reports
+         (with-reports
+           (accept)
+           (ref (->report-listing
+                  :unread (vec (report-on 4 "rm-0002" report-kind/question))
+                  :newest-done (vec (report-on 3 "rm-0002" report-kind/done))))
+           (ref (reported-item))))
+       (vec none))))
 
 (deftest each-unread-question-adds-an-answer-after-the-status-action
   (let (actions (with-reports
                   (vec (planned action/work (worker) none))
-                  (ref (vec (report-on 2 "rm-0001" report-kind/question)
-                            (read-report-on 3 "rm-0001" report-kind/question)
-                            (report-on 4 "rm-0001" report-kind/question)))
+                  (ref (unread-only
+                         (vec (report-on 2 "rm-0001" report-kind/question)
+                              (read-report-on 3 "rm-0001" report-kind/question)
+                              (report-on 4 "rm-0001" report-kind/question))))
                   (ref (claimed
                          (work-item "rm-0001" kind/build status/dispatched)))))
     (assert (= (collect (map (iter actions)
@@ -91,20 +101,21 @@
     (assert (= (report-ids actions)
                (vec none (some 2) (some 4))))))
 
-(deftest the-answer-goes-to-the-manager
+(deftest the-answer-goes-to-the-manager-without-a-read-state
   (let (actions (with-reports
                   (vec)
-                  (ref (vec (report-on 2 "rm-0001" report-kind/question)))
+                  (ref (unread-only
+                         (vec (report-on 2 "rm-0001" report-kind/question))))
                   (ref (reported-item)))
         answer (ref (at actions 0)))
     (assert (= (:actor answer)
                (:actor (planned action/answer none none))))
-    (assert (= (:report answer)
-               (some (->report-id :value 2))))))
+    (assert (= (:report answer) (cited 2 none)))))
 
 (deftest a-finished-item-gets-no-answer
   (assert (empty? (with-reports
                     (vec)
-                    (ref (vec (report-on 2 "rm-0001" report-kind/question)))
+                    (ref (unread-only
+                           (vec (report-on 2 "rm-0001" report-kind/question))))
                     (ref (work-item "rm-0001" kind/research
                                     status/accepted))))))
