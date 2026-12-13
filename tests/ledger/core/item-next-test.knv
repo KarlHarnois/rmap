@@ -2,15 +2,16 @@
                   status)
 
 (use ledger/model/sessions ->live-session ->session-id)
+(use ledger/model/pull-requests ->head ->pr-number verdict)
 (use ledger/core/actions action)
 (use ledger/core/item-next status-actions)
 (use support/items claimed work-item)
+(use support/shas first-sha second-sha)
 
-(defn live-review (reviewer)
-  (->live-session :id (->session-id :value 9)
-                  :session (->session :name (str reviewer))
-                  :item (->item-id :value (str "rm-0001"))
-                  :kind session-kind/review))
+(use support/factories/pull-requests a-pull-request
+                                     a-review)
+
+(def older-sha "0000000000000000000000000000000000000000")
 
 (defn review-action-with (live-reviews)
   (let (item (claimed (work-item "rm-0001" kind/build status/in-review))
@@ -19,6 +20,39 @@
                                 (ref live-reviews)
                                 (ref item)))
     (clone (at actions 0))))
+
+(defn only-action (pull-requests live-reviews)
+  (clone (at (status-actions (ref pull-requests)
+                             (ref (vec))
+                             (ref live-reviews)
+                             (ref (in-review-build)))
+             0)))
+
+(defn in-review-build ()
+  (claimed (work-item "rm-0001" kind/build status/in-review)))
+
+(defn pull-request-with (reviews)
+  (assoc (a-pull-request)
+         :pr-number (->pr-number :value 7)
+         :head (->head :sha (str second-sha))
+         :reviews reviews))
+
+(defn reviewed (head-sha verdict)
+  (assoc (a-review)
+         :head (->head :sha (str head-sha))
+         :verdict verdict))
+
+(defn number-of (planned)
+  (:value (:number (unwrap (clone (:pull-request planned))))))
+
+(defn reviewed-head-of (planned)
+  (clone (:reviewed-head (unwrap (clone (:pull-request planned))))))
+
+(defn live-review (reviewer)
+  (->live-session :id (->session-id :value 9)
+                  :session (->session :name (str reviewer))
+                  :item (->item-id :value (str "rm-0001"))
+                  :kind session-kind/review))
 
 (deftest a-review-action-names-the-live-review-session
   (let (planned (review-action-with (vec (live-review "r1"))))
@@ -30,3 +64,63 @@
   (let (planned (review-action-with (vec)))
     (assert (= (:action planned) action/review))
     (assert (none? (:session planned)))))
+
+(deftest a-review-carries-the-pull-request-number
+  (let (planned (only-action (vec (pull-request-with (vec)))
+                             (vec)))
+    (assert (= (:action planned) action/review))
+    (assert (= (number-of (ref planned)) 7))))
+
+(deftest a-review-with-no-recorded-review-carries-no-reviewed-head
+  (let (planned (only-action (vec (pull-request-with (vec)))
+                             (vec)))
+    (assert (= (reviewed-head-of (ref planned)) none))))
+
+(deftest a-review-carries-the-head-of-the-newest-recorded-review
+  (let (reviews (vec (reviewed older-sha verdict/changes)
+                     (reviewed first-sha verdict/changes))
+        planned (only-action (vec (pull-request-with reviews))
+                             (vec)))
+    (assert (= (:action planned) action/review))
+    (assert (= (reviewed-head-of (ref planned))
+               (some (->head :sha (str first-sha)))))))
+
+(deftest a-live-review-carries-the-pull-request
+  (let (planned (only-action (vec (pull-request-with (vec)))
+                             (vec (live-review "r2"))))
+    (assert (= (:session planned)
+               (some (->session :name (str "r2")))))
+    (assert (= (number-of (ref planned)) 7))))
+
+(deftest a-review-with-no-pull-request-carries-none
+  (let (planned (only-action (vec) (vec)))
+    (assert (= (:action planned) action/review))
+    (assert (none? (:pull-request planned)))))
+
+(deftest a-merge-carries-the-pull-request-and-the-approved-head
+  (let (reviews (vec (reviewed second-sha verdict/approve))
+        planned (only-action (vec (pull-request-with reviews))
+                             (vec)))
+    (assert (= (:action planned) action/merge))
+    (assert (= (number-of (ref planned)) 7))
+    (assert (= (reviewed-head-of (ref planned))
+               (some (->head :sha (str second-sha)))))))
+
+(deftest a-send-fixes-carries-no-pull-request
+  (let (reviews (vec (reviewed second-sha verdict/changes))
+        planned (only-action (vec (pull-request-with reviews))
+                             (vec)))
+    (assert (= (:action planned) action/send-fixes))
+    (assert (none? (:pull-request planned)))))
+
+(deftest a-work-action-carries-no-pull-request
+  (let (planned (clone (at (status-actions (ref (vec (pull-request-with (vec))))
+                                           (ref (vec))
+                                           (ref (vec))
+                                           (ref (claimed (work-item
+                                                           "rm-0001"
+                                                           kind/build
+                                                           status/dispatched))))
+                           0)))
+    (assert (= (:action planned) action/work))
+    (assert (none? (:pull-request planned)))))
