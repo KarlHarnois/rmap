@@ -1,0 +1,32 @@
+(use ledger/model kind)
+(use support/factories/sessions a-session-end)
+(use ledger/sqlite/connection open query)
+(use ledger/sqlite/rows rows->values text-cell)
+(use ledger/sqlite/sessions end-session)
+
+(use support/ledger added-id claimed item-draft
+                    scratch-ledger)
+
+(use support/pull-requests in-review-build review-start-as)
+
+(defn live-session-names (connection)
+  (let (rows (unwrap-ok (query connection
+                               "SELECT name FROM sessions WHERE ended_at IS NULL ORDER BY id"
+                               (ref (vec)))))
+    (unwrap-ok (rows->values (ref rows)
+                 (fn (row) (text-cell row 0))))))
+
+(deftest ending-an-item-session-leaves-its-live-review-session
+  (let (settings (scratch-ledger "end-session-keeps-review")
+        id (in-review-build (ref settings)
+                            (ref (claimed (ref settings)
+                                          (added-id (ref settings)
+                                                    (item-draft kind/build))))
+                            12))
+    (review-start-as (ref settings) (ref id) "r1")
+    (let (connection (unwrap-ok (open (as-str (:database-path settings)))))
+      (unwrap-ok (end-session (ref connection)
+                              (ref id)
+                              (ref (a-session-end))))
+      (assert (= (live-session-names (ref connection))
+                 (vec (str "r1")))))))
