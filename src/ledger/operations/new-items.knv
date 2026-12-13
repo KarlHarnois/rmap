@@ -12,7 +12,12 @@
 (use ledger/operations/criteria resolve-criteria)
 (use ledger/operations/descriptions resolve-description)
 (use ledger/sqlite/items insert-item)
-(use ledger/sqlite/criteria insert-criteria)
+(use ledger/model/criteria criterion)
+(use ledger/core/criteria-revisions numbered-criteria)
+
+(use ledger/sqlite/criteria insert-criteria
+                            next-criterion-id)
+
 (use ledger/sqlite/deps insert-deps)
 (use ledger/sqlite/snapshot load-snapshot)
 (use ledger/sqlite/generated fresh-id)
@@ -59,41 +64,42 @@
                               (ref request))
             _ (check-description (ref description))
             _ (check-criteria (ref criteria))
-            id (fresh-id (ref (:connection transaction))))
+            id (fresh-id (ref (:connection transaction)))
+            first-criterion (next-criterion-id (ref (:connection transaction))))
     (store-item transaction
                 (request->item (ref request)
                                (->item-stamp :id (->item-id :value id)
                                              :roadmap-id roadmap-id
                                              :roadmap-name (str roadmap)
                                              :created-at (now transaction))
-                               description)
-                (ref request)
-                (ref criteria))))
+                               description
+                               (numbered-criteria (ref criteria)
+                                                  (ref first-criterion)))
+                (ref request))))
 
 (type store-item
-  (fn ((ref transaction)
-       item
-       (ref new-item)
-       (ref (vec string)))
+  (fn ((ref transaction) item (ref new-item))
     (result item failure)))
 
-(defn store-item (transaction item request texts)
+(defn store-item (transaction item request)
   (let-try (_ (insert-item (ref (:connection transaction))
                            (ref item))
-            criteria (insert-criteria (ref (:connection transaction))
-                                      (ref (:id item))
-                                      texts))
-    (let (stored (assoc item :criteria criteria))
-      (let-try (_ (insert-deps (ref (:connection transaction))
-                               (ref (draft-deps (ref stored) request)))
-                _ (record transaction (item-added (ref stored) request)))
-        (ok stored)))))
+            _ (insert-criteria (ref (:connection transaction))
+                               (ref (:id item))
+                               (ref (:criteria item)))
+            _ (insert-deps (ref (:connection transaction))
+                           (ref (draft-deps (ref item) request)))
+            _ (record transaction (item-added (ref item) request)))
+    (ok item)))
 
 (type request->item
-  (fn ((ref new-item) item-stamp (option string))
+  (fn ((ref new-item)
+       item-stamp
+       (option string)
+       (vec criterion))
     item))
 
-(defn request->item (request stamp description)
+(defn request->item (request stamp description criteria)
   (let-match ((item-stamp :id id
                           :roadmap-id roadmap-id
                           :roadmap-name roadmap-name
@@ -104,7 +110,7 @@
             :parent (clone (:parent request))
             :title (clone (:title request))
             :description description
-            :criteria (vec)
+            :criteria criteria
             :kind (:kind request)
             :status status/open
             :origin (:origin request)

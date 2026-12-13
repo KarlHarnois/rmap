@@ -18,7 +18,8 @@
                         try-each)
 
 (export all-criterion-records criterion-record-of
-        insert-criteria retire-criteria with-criteria)
+        insert-criteria next-criterion-id retire-criteria
+        with-criteria)
 
 (def record-columns
   "SELECT id, item_id, text, retired_at FROM item_criteria")
@@ -40,19 +41,23 @@
             records (rows->values (ref rows) row->criterion-record))
     (ok (map-some (first records) clone))))
 
+(defn next-criterion-id (connection)
+  (let-try (rows (query connection
+                        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'item_criteria'), 0) + 1"
+                        (ref (vec)))
+            row (single-row (ref rows))
+            id (int-cell row 0))
+    (ok (->criterion-id :value id))))
+
 (type insert-criteria
   (fn ((ref connection)
        (ref item-id)
-       (ref (vec string)))
-    (result (vec criterion) database-error)))
+       (ref (vec criterion)))
+    (result unit database-error)))
 
-(defn insert-criteria (connection id texts)
-  (loop (index 0
-         inserted (vec))
-    (if (< index (len texts))
-      (let-try (criterion (insert-criterion connection id (at texts index)))
-        (recur (inc index) (appended inserted criterion)))
-      (ok inserted))))
+(defn insert-criteria (connection id criteria)
+  (try-each criteria
+    (fn (criterion) (insert-criterion connection id criterion))))
 
 (type retire-criteria
   (fn ((ref connection)
@@ -90,18 +95,17 @@
 (type insert-criterion
   (fn ((ref connection)
        (ref item-id)
-       (ref string))
-    (result criterion database-error)))
+       (ref criterion))
+    (result unit database-error)))
 
-(defn insert-criterion (connection id text)
-  (let-try (rows (query connection
-                        "INSERT INTO item_criteria (item_id, text) VALUES (?1, ?2) RETURNING id"
-                        (ref (vec (text->sql (as-str (:value id)))
-                                  (text->sql (as-str text)))))
-            row (single-row (ref rows))
-            criterion-id (int-cell row 0))
-    (ok (->criterion :id (->criterion-id :value criterion-id)
-                     :text (clone text)))))
+(defn insert-criterion (connection id criterion)
+  (map-ok (execute
+            connection
+            "INSERT INTO item_criteria (id, item_id, text) VALUES (?1, ?2, ?3)"
+            (ref (vec (int->sql (:value (:id criterion)))
+                      (text->sql (as-str (:value id)))
+                      (text->sql (as-str (:text criterion))))))
+          (fn (_) (do))))
 
 (type retire-criterion
   (fn ((ref connection)
@@ -129,6 +133,3 @@
                 (fn (record)
                   (->criterion :id (clone (:id record))
                                :text (clone (:text record)))))))
-
-(defn appended (items extra)
-  (let (all items) (push! all extra) all))

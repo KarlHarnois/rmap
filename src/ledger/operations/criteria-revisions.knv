@@ -1,11 +1,14 @@
 (module
-  "Writes the criteria an item edit asks for: it retires each criterion that leaves the list and adds each new text, so no criterion or verdict is ever deleted.")
+  "Writes the criteria an item edit asks for: it retires each criterion that leaves the list and adds each new text under the next free id, so no criterion or verdict is ever deleted.")
 
 (use ledger/model item)
-(use ledger/model/criteria criterion)
 (use ledger/core/criteria-revisions revised-criteria)
 (use ledger/core/item-changes criteria-edit)
-(use ledger/sqlite/criteria insert-criteria retire-criteria)
+
+(use ledger/sqlite/criteria insert-criteria
+                            next-criterion-id
+                            retire-criteria)
+
 (use ledger/operations/transaction now transaction)
 (use ledger/failure failure)
 
@@ -28,27 +31,16 @@
     (result item failure)))
 
 (defn revise-criteria (transaction item texts)
-  (let (connection (ref (:connection transaction))
-        revision (revised-criteria (ref (:criteria item)) texts))
-    (let-try (_ (map-err (retire-criteria connection
-                                          (ref (:retired revision))
-                                          (ref (now transaction)))
-                         (fn (cause) (failure/database cause)))
-              added (map-err (insert-criteria connection
+  (let (connection (ref (:connection transaction)))
+    (map-err (let-try (next-id (next-criterion-id connection))
+               (let (revision (revised-criteria (ref (:criteria item))
+                                                texts
+                                                (ref next-id)))
+                 (let-try (_ (retire-criteria connection
+                                              (ref (:retired revision))
+                                              (ref (now transaction)))
+                           _ (insert-criteria connection
                                               (ref (:id item))
-                                              (ref (:added revision)))
-                             (fn (cause) (failure/database cause))))
-      (ok (assoc item
-                 :criteria (joined (clone (:kept revision))
-                                   (ref added)))))))
-
-(type joined
-  (fn ((vec criterion) (ref (vec criterion)))
-    (vec criterion)))
-
-(defn joined (kept added)
-  (let (all kept)
-    (for-each (iter added)
-      (fn (criterion)
-        (push! all (clone criterion))))
-    all))
+                                              (ref (:added revision))))
+                   (ok (assoc item :criteria (clone (:criteria revision)))))))
+             (fn (cause) (failure/database cause)))))
