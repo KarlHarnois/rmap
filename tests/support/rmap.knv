@@ -5,11 +5,15 @@
 (use process/command ->command command-output run-command)
 (use support/env-commands env-command)
 
+(use support/listed-refusals assert-listed-refusal
+                             with-listed-refusal)
+
 (export blocked-design-id built-binary database-with-roadmap
-        error-code initialized-database output->result reply
-        reported-done research-id run-rmap run-rmap-pair
-        run-rmap-text run-rmap-together run-rmap-with-stdin
-        text-at top-level-keys with-database)
+        error-code initialized-database output->result
+        owned-args reply reported-done research-id run-rmap
+        run-rmap-pair run-rmap-text run-rmap-together
+        run-rmap-with-stdin text-at top-level-keys
+        with-database)
 
 (rust-type child "std::process::Child")
 
@@ -39,10 +43,15 @@
   :json json)
 
 (defn run-rmap-pair (database first-args second-args)
-  (let (first (spawned (rmap-command (clone database) first-args))
+  (let (first-texts (owned-args (ref first-args))
+        second-texts (owned-args (ref second-args))
+        first (spawned (rmap-command (clone database) first-args))
         second (spawned (rmap-command database second-args)))
-    (pair (waited->result (unwrap-ok (wait-raw first)))
-          (waited->result (unwrap-ok (wait-raw second))))))
+    (pair (with-listed-refusal first-texts
+                               (waited->result (unwrap-ok (wait-raw first))))
+          (with-listed-refusal second-texts
+                               (waited->result (unwrap-ok (wait-raw
+                                                            second)))))))
 
 (type run-rmap-together
   (fn (string (vec (ref str)) int)
@@ -54,7 +63,13 @@
       (fn (_)
         (push! children
                (spawned (rmap-command (clone database) (clone args))))))
-    (waited-replies children)))
+    (let (replies (waited-replies children)
+          texts (owned-args (ref args)))
+      (for-each (iter replies)
+        (fn (reply)
+          (assert-listed-refusal (ref texts)
+                                 (ref (:json reply)))))
+      replies)))
 
 (defn error-code (reply) (text-at reply "error" "code"))
 
@@ -97,7 +112,13 @@
            "item" "id"))
 
 (defn run-rmap (database args)
-  (output->result (unwrap-ok (run-command (ref (rmap-command database args))))))
+  (with-listed-refusal (owned-args (ref args))
+                       (output->result (unwrap-ok (run-command (ref (rmap-command
+                                                                      database
+                                                                      (clone args))))))))
+
+(defn owned-args (args)
+  (collect (map (iter args) str)))
 
 (defn text-at (reply object key)
   (-> (:json reply)
@@ -121,9 +142,12 @@
   (fn (string (vec string) string) reply))
 
 (defn run-rmap-with-stdin (database args text)
-  (waited->result (unwrap-ok (run-with-stdin (built-binary)
-                                             (ref (with-database database args))
-                                             (as-str text)))))
+  (with-listed-refusal (clone args)
+                       (waited->result (unwrap-ok (run-with-stdin
+                                                    (built-binary)
+                                                    (ref (with-database database
+                                                                        args))
+                                                    (as-str text))))))
 
 (defn reported-done (database id)
   (assert (= (:exit-code
