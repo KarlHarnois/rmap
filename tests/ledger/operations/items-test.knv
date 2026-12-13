@@ -1,10 +1,21 @@
 (use ledger/model kind)
 (use ledger/model status)
-(use ledger/api/item ->item-id)
-(use ledger/state drop-item list-items show-item)
+(use ledger/api/item ->item-id parent-edit)
+(use ledger/state drop-item edit-item list-items show-item)
+(use support/item-edits unchanged-edit)
 (use support/item-drafts added-id item-draft)
 (use support/ledger scratch-ledger)
 (use support/ledger-reads refusal-code-of)
+
+(defn epic-emptied-by-a-move (settings)
+  (let (epic (added-id settings (item-draft kind/epic))
+        other (added-id settings (item-draft kind/epic))
+        _dropped (dropped-child settings (ref epic))
+        moved (added-id settings (child-draft (ref epic))))
+    (assert (ok? (edit-item settings moved
+                            (assoc (unchanged-edit)
+                                   :parent (parent-edit/move-under other)))))
+    epic))
 
 (defn dropped-child (settings epic)
   (let (child (added-id settings (child-draft epic)))
@@ -95,3 +106,23 @@
                         (child-draft (ref epic))))
     (assert (= (:closed-at (:item (unwrap-ok (show-item (ref settings) epic))))
                none))))
+
+(deftest an-epic-whose-last-open-child-moves-to-another-epic-shows-merged
+  (let (settings (scratch-ledger "emptied-epic-shown")
+        epic (epic-emptied-by-a-move (ref settings))
+        shown (:item (unwrap-ok (show-item (ref settings) (clone epic)))))
+    (assert (= (:status shown) status/merged))
+    (assert (some? (:closed-at shown)))
+    (assert (= (listed-closing (ref settings) (ref epic))
+               (:closed-at shown)))))
+
+(deftest an-epic-emptied-by-a-move-is-dropped-at-the-drop-time
+  (let (settings (scratch-ledger "emptied-epic-dropped")
+        epic (epic-emptied-by-a-move (ref settings))
+        dropped (unwrap-ok (drop-item (ref settings)
+                                      (clone epic)
+                                      (str "emptied")))
+        shown (:item (unwrap-ok (show-item (ref settings) epic))))
+    (assert (= (:status shown) status/dropped))
+    (assert (= (:closed-at shown) (:closed-at dropped)))
+    (assert (some? (:closed-at shown)))))
