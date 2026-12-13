@@ -48,6 +48,27 @@
         (map-some copy-of)
         unwrap)))
 
+(defn decision-notices (database id)
+  (unwrap (json->items (ref (decision-field (ref (:json (decision-show database
+                                                                       id)))
+                                            "notices")))))
+
+(defn held-item (database id)
+  (let (blocks (decision-field (ref (:json (decision-show database id)))
+                               "blocks"))
+    (unwrap (json->text (unwrap (first (unwrap (json->items (ref blocks)))))))))
+
+(type decision-field
+  (fn ((ref json) (ref str)) json))
+
+(defn decision-field (reply key)
+  (copy-of (unwrap (field (ref (unwrap (field reply "decision")))
+                          key))))
+
+(defn decision-show (database id)
+  (run-rmap (clone database)
+            (vec "decision" "show" (as-str id))))
+
 (defn notify (database id session kind)
   (run-rmap (clone database)
             (vec "decision" "notify"
@@ -85,6 +106,21 @@
                                                   (vec "next"))))))
       (assert (some? (json->text (ref (unwrap (field (ref replan)
                                                      "notified_at")))))))))
+
+(deftest dropping-the-held-item-clears-the-replan-notice
+  (let (database (database-with-roadmap "e2e-decision-replan-cleared")
+        id (blocking-id (ref database)))
+    (rejected (ref database) (ref id))
+    (notify (ref database) (ref id) "m1" "replan")
+    (assert (= (len (decision-notices (ref database) (ref id)))
+               1))
+    (assert (= (:exit-code
+                 (run-rmap (clone database)
+                           (vec "item" "drop"
+                                (as-str (held-item (ref database) (ref id)))
+                                "--reason" "Not needed.")))
+               0))
+    (assert (empty? (decision-notices (ref database) (ref id))))))
 
 (deftest a-replan-notice-about-a-rejected-decision-that-holds-no-item-is-refused
   (let (database (database-with-roadmap "e2e-decision-replan-none")
