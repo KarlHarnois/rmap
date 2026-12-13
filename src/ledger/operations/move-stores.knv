@@ -1,0 +1,48 @@
+(module
+  "Stores an approved move: its write, its extra, its event and the review session it ends.")
+
+(use ledger/model item)
+(use ledger/core/move move)
+
+(use ledger/move-events applied-move
+                        item-moved-with-context)
+
+(use ledger/operations/move-extras extra-context move-extra
+                                   write-extra)
+
+(use ledger/operations/move-writes write-move)
+
+(use ledger/operations/review-sessions end-live-review-session
+                                       superseded-review-end)
+
+(use ledger/operations/transaction now record transaction)
+(use ledger/failure failure)
+
+(export store-move)
+
+(type store-move
+  (fn ((ref transaction) applied-move move-extra)
+    (result item failure)))
+
+(defn store-move (transaction applied extra)
+  (let (connection (ref (:connection transaction)))
+    (let-try (review-end (end-review-for-move connection
+                                              (ref (:id (:after applied)))
+                                              (:move applied)
+                                              (now transaction))
+              _ (write-move transaction (ref applied))
+              _ (write-extra transaction (ref extra))
+              _ (record transaction
+                        (item-moved-with-context (ref applied)
+                                                 (ref review-end)
+                                                 (ref (extra-context (ref extra))))))
+      (ok (clone (:after applied))))))
+
+(defn end-review-for-move (connection item move now)
+  (match move
+    (close (end-live-review-session connection item
+                                    (superseded-review-end now)))
+    ((drop _)
+     (end-live-review-session connection item
+                              (superseded-review-end now)))
+    (_ (ok none))))
