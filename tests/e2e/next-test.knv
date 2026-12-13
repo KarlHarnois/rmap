@@ -1,5 +1,5 @@
-(use json/value array copy-of field json json->int
-                json->items json->text object)
+(use json/value array copy-of field json json->bool
+                json->int json->items json->text object)
 
 (use support/rmap database-with-roadmap error-code
                   initialized-database reply reported-done
@@ -26,6 +26,19 @@
   :database string
   :claimed string
   :blocked string)
+
+(defn report-of (ledger)
+  (unwrap (json->int (unwrap (field (ref (accept-action ledger)) "report")))))
+
+(type accept-action
+  (fn ((ref ledger-in-progress)) json))
+
+(defn accept-action (ledger)
+  (let (reply (run-rmap (clone (:database ledger))
+                        (vec "next")))
+    (first-action (ref (entry-for (ref (:json reply))
+                                  "next"
+                                  (as-str (:claimed ledger)))))))
 
 (defn entry-for (reply key id)
   (-> (unwrap (json->items (unwrap (field reply key))))
@@ -242,6 +255,22 @@
                                                            (as-str (:claimed ledger))))))
                         "action")
                (str "accept-report")))))
+
+(deftest accept-report-keeps-naming-its-done-report-once-read
+  (let (ledger (reported-research-ledger "e2e-next-report-read")
+        unread (accept-action (ref ledger))
+        report-id (report-of (ref ledger)))
+    (assert (= (json->bool (unwrap (field (ref unread) "read")))
+               (some false)))
+    (assert (= (:exit-code (run-rmap (clone (:database ledger))
+                                     (vec "report" "read"
+                                          (as-str (str report-id)))))
+               0))
+    (let (read (accept-action (ref ledger)))
+      (assert (= (json->int (unwrap (field (ref read) "report")))
+                 (some report-id)))
+      (assert (= (json->bool (unwrap (field (ref read) "read")))
+                 (some true))))))
 
 (deftest an-accepted-item-leaves-next
   (let (ledger (reported-research-ledger "e2e-next-accepted"))

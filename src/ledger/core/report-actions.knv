@@ -1,27 +1,33 @@
 (module
-  "Adds what unread reports ask of the manager to an item's next actions: the done report to accept, and each question to answer.")
+  "Adds what reports ask of the manager to an item's next actions: the newest done report to accept, with whether the manager read it, and each unread question to answer.")
 
 (use ledger/model item)
 (use ledger/model/reports report report-kind)
 
-(use ledger/core/actions action next-action
-                         planned-for-report)
+(use ledger/core/actions ->cited-report action cited-report
+                         next-action planned-for-report)
 
 (use ledger/core/phases finished?)
 
-(export with-reports)
+(export ->report-listing report-listing with-reports)
+
+(defstruct report-listing
+  :unread (vec report)
+  :newest-done (vec report))
 
 (type with-reports
   (fn ((vec next-action)
-       (ref (vec report))
+       (ref report-listing)
        (ref item))
     (vec next-action)))
 
-(defn with-reports (actions reports item)
+(defn with-reports (actions listing item)
   (let (listed (collect (map (iter actions)
                           (fn (planned)
-                            (with-done-report planned reports item)))))
-    (for-each (answer-actions reports item)
+                            (with-done-report planned
+                                              (ref (:newest-done listing))
+                                              item)))))
+    (for-each (answer-actions (ref (:unread listing)) item)
       (fn (answer)
         (push! listed (clone answer))))
     listed))
@@ -32,10 +38,10 @@
        (ref item))
     next-action))
 
-(defn with-done-report (planned reports item)
+(defn with-done-report (planned done-reports item)
   (if (= (:action planned) action/accept-report)
     (assoc (clone planned)
-           :report (newest-unread report-kind/done reports item))
+           :report (newest-done done-reports item))
     (clone planned)))
 
 (type answer-actions
@@ -51,9 +57,17 @@
                                      (some (clone (:session question)))
                                      (:id question)))))))
 
-(defn newest-unread (kind reports item)
-  (map-some (last (unread-of kind reports item))
-    (fn (report) (:id report))))
+(type newest-done
+  (fn ((ref (vec report)) (ref item))
+    (option cited-report)))
+
+(defn newest-done (done-reports item)
+  (map-some (last (reports-of report-kind/done done-reports item))
+            report->cited))
+
+(defn report->cited (report)
+  (->cited-report :id (clone (:id report))
+                  :read (some (some? (:read-at report)))))
 
 (type unread-of
   (fn (report-kind (ref (vec report))
@@ -61,10 +75,19 @@
     (vec report)))
 
 (defn unread-of (kind reports item)
+  (collect (map (filter (iter (reports-of kind reports item))
+                  (fn (report) (none? (:read-at report))))
+                clone)))
+
+(type reports-of
+  (fn (report-kind (ref (vec report))
+                   (ref item))
+    (vec report)))
+
+(defn reports-of (kind reports item)
   (collect (map (filter (iter reports)
                   (fn (report)
                     (and (= (:kind report) kind)
                          (= (ref (:item report))
-                            (ref (:id item)))
-                         (none? (:read-at report)))))
+                            (ref (:id item))))))
                 clone)))
