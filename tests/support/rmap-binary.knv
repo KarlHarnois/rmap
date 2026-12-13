@@ -1,0 +1,52 @@
+(module
+  "Builds the rmap binary once, gives the command line that runs it on a scratch ledger, and reads its JSON reply.")
+
+(use json/value json parse-json)
+(use process/command ->command command-output run-command)
+
+(export ->reply built-binary output->result owned-args reply
+        rmap-command waited->result with-database)
+
+(def binary-path "target/knave/rmap/rmap")
+
+(def once
+  (rust "{{ static BUILT: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *BUILT.get_or_init({0}) }}"
+    (fn ((fn () bool)) bool)))
+
+(defstruct reply
+  :exit-code i32
+  :json json)
+
+(defn rmap-command (database args)
+  (->command :program (str (built-binary))
+             :args (with-database database args)))
+
+(defn built-binary ()
+  (assert (once build-succeeds?))
+  binary-path)
+
+(defn with-database (database args)
+  (let (all (vec (str "--json") (str "--db") database))
+    (for-each args
+      (fn (arg) (push! all (str arg))))
+    all))
+
+(defn owned-args (args)
+  (collect (map (iter args) str)))
+
+(type output->result (fn (command-output) reply))
+
+(defn output->result (output)
+  (->reply :exit-code (:code output)
+           :json (unwrap-ok (parse-json (as-str (:stdout output))))))
+
+(defn waited->result (waited)
+  (let-match ((pair code text) waited)
+    (->reply :exit-code code
+             :json (unwrap-ok (parse-json (as-str text))))))
+
+(defn build-succeeds? ()
+  (= (:code (unwrap-ok (run-command (ref (->command :program (str "knave")
+                                                    :args (vec (str
+                                                                 "build")))))))
+     0))

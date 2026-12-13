@@ -1,12 +1,18 @@
-(use json/value field json json->entries json->text
-                parse-json)
+(module
+  "Runs the rmap binary on a scratch ledger, checks each refusal against the ledger's table, and sets up the ledgers e2e tests start from.")
 
+(use json/value field json->entries json->text)
 (use support/scratch scratch-database)
-(use process/command ->command command-output run-command)
+(use process/command command-output run-command)
 (use support/env-commands env-command)
+(use support/listed-refusals with-listed-refusal)
 
-(use support/listed-refusals assert-listed-refusal
-                             with-listed-refusal)
+(use support/rmap-binary built-binary output->result
+                         owned-args reply rmap-command
+                         with-database)
+
+(use support/rmap-processes run-rmap-pair run-rmap-together
+                            run-rmap-with-stdin)
 
 (export blocked-design-id built-binary database-with-roadmap
         error-code initialized-database output->result
@@ -14,62 +20,6 @@
         run-rmap-pair run-rmap-text run-rmap-together
         run-rmap-with-stdin text-at top-level-keys
         with-database)
-
-(rust-type child "std::process::Child")
-
-(def binary-path "target/knave/rmap/rmap")
-
-(def spawn-raw
-  (rust "std::process::Command::new({0}).args({1}).stdout(std::process::Stdio::piped()).spawn().map_err(|failure| failure.to_string())"
-    (fn ((ref str) (ref (vec string)))
-      (result child string))))
-
-(def wait-raw
-  (rust "{0}.wait_with_output().map(|output| (output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).to_string())).map_err(|failure| failure.to_string())"
-    (fn (child)
-      (result (pair i32 string) string))))
-
-(def once
-  (rust "{{ static BUILT: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *BUILT.get_or_init({0}) }}"
-    (fn ((fn () bool)) bool)))
-
-(def run-with-stdin
-  (rust "{{ match std::process::Command::new({0}).args({1}).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn() {{ Ok(mut child) => {{ let written = match child.stdin.as_mut() {{ Some(stdin) => std::io::Write::write_all(stdin, {2}.as_bytes()).map_err(|failure| failure.to_string()), None => Err(\"the process has no stdin\".to_string()), }}; match written {{ Ok(_) => match child.wait_with_output() {{ Ok(output) => Ok((output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).to_string())), Err(failure) => Err(failure.to_string()), }}, Err(failure) => Err(failure), }} }}, Err(failure) => Err(failure.to_string()), }} }}"
-    (fn ((ref str) (ref (vec string)) (ref str))
-      (result (pair i32 string) string))))
-
-(defstruct reply
-  :exit-code i32
-  :json json)
-
-(defn run-rmap-pair (database first-args second-args)
-  (let (first-texts (owned-args (ref first-args))
-        second-texts (owned-args (ref second-args))
-        first (spawned (rmap-command (clone database) first-args))
-        second (spawned (rmap-command database second-args)))
-    (pair (with-listed-refusal first-texts
-                               (waited->result (unwrap-ok (wait-raw first))))
-          (with-listed-refusal second-texts
-                               (waited->result (unwrap-ok (wait-raw
-                                                            second)))))))
-
-(type run-rmap-together
-  (fn (string (vec (ref str)) int)
-    (vec reply)))
-
-(defn run-rmap-together (database args copies)
-  (let (children (vec))
-    (for-each (range 0 copies)
-      (fn (_)
-        (push! children
-               (spawned (rmap-command (clone database) (clone args))))))
-    (let (replies (waited-replies children)
-          texts (owned-args (ref args)))
-      (for-each (iter replies)
-        (fn (reply)
-          (assert-listed-refusal (ref texts)
-                                 (ref (:json reply)))))
-      replies)))
 
 (defn error-code (reply) (text-at reply "error" "code"))
 
@@ -117,9 +67,6 @@
                                                                       database
                                                                       (clone args))))))))
 
-(defn owned-args (args)
-  (collect (map (iter args) str)))
-
 (defn text-at (reply object key)
   (-> (:json reply)
       (field object)
@@ -138,17 +85,6 @@
   (unwrap-ok (run-command
                (ref (env-command (vec "-u" "RMAP_JSON") (built-binary) args)))))
 
-(type run-rmap-with-stdin
-  (fn (string (vec string) string) reply))
-
-(defn run-rmap-with-stdin (database args text)
-  (with-listed-refusal (clone args)
-                       (waited->result (unwrap-ok (run-with-stdin
-                                                    (built-binary)
-                                                    (ref (with-database database
-                                                                        args))
-                                                    (as-str text))))))
-
 (defn reported-done (database id)
   (assert (= (:exit-code
                (run-rmap (clone database)
@@ -157,48 +93,3 @@
                               "--session" "s1" "--kind"
                               "done" "--text" "found it")))
              0)))
-
-(type output->result (fn (command-output) reply))
-
-(defn output->result (output)
-  (->reply :exit-code (:code output)
-           :json (unwrap-ok (parse-json (as-str (:stdout output))))))
-
-(defn built-binary ()
-  (assert (once build-succeeds?))
-  binary-path)
-
-(defn with-database (database args)
-  (let (all (vec (str "--json") (str "--db") database))
-    (for-each args
-      (fn (arg) (push! all (str arg))))
-    all))
-
-(defn rmap-command (database args)
-  (->command :program (str (built-binary))
-             :args (with-database database args)))
-
-(defn build-succeeds? ()
-  (= (:code (unwrap-ok (run-command (ref (->command :program (str "knave")
-                                                    :args (vec (str
-                                                                 "build")))))))
-     0))
-
-(defn spawned (command)
-  (unwrap-ok (spawn-raw (as-str (:program command))
-                        (ref (:args command)))))
-
-(defn waited-replies (children)
-  (let (pending children
-        replies (vec))
-    (for-each (range 0 (len pending))
-      (fn (_)
-        (push! replies
-               (waited->result (unwrap-ok (wait-raw (unwrap (pop!
-                                                              pending))))))))
-    replies))
-
-(defn waited->result (waited)
-  (let-match ((pair code text) waited)
-    (->reply :exit-code code
-             :json (unwrap-ok (parse-json (as-str text))))))
