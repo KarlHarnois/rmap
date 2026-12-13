@@ -1,0 +1,54 @@
+(use support/transcript/normalizer ->normalizer normalized
+                                   resolved)
+
+(use support/transcript/places directory-path
+                               prepared-places
+                               scratch-paths)
+
+(use support/transcript/runs run-step)
+(use support/transcript/steps normalization)
+
+(use support/transcript/snapshots ->recorded-snapshot
+                                  rendered)
+
+(export recorded-transcript)
+
+(defn recorded-transcript (steps)
+  (let (places (prepared-places))
+    (loop (index 0
+           normalizer (->normalizer :ids (vec)
+                                    :scratch-paths (scratch-paths (ref places)))
+           recorded (vec))
+      (if (< index (len steps))
+        (let-match ((pair next snapshot) (recorded-step normalizer
+                                                        (at steps index)
+                                                        (ref places)))
+          (recur (inc index) next (appended recorded snapshot)))
+        recorded))))
+
+(defn recorded-step (normalizer step places)
+  (let (output (run-step (ref (resolved-step (ref normalizer) step))
+                         (as-str (directory-path places (:directory step)))
+                         (as-str (:root places))))
+    (let-match ((pair next text) (normalized-as normalizer
+                                                step
+                                                (rendered step (ref output))))
+      (pair next
+            (->recorded-snapshot :name (clone (:name step)) :text text)))))
+
+(defn normalized-as (normalizer step text)
+  (match (:normalization step)
+    (normalization/ids-and-times (normalized normalizer (as-str text)))
+    (normalization/untouched (pair normalizer text))))
+
+(defn resolved-step (normalizer step)
+  (assoc (clone step)
+         :args (collect (map (iter (:args step))
+                          (fn (arg)
+                            (resolved normalizer (as-str arg)))))
+         :stdin (map-some (clone (:stdin step))
+                  (fn (text)
+                    (resolved normalizer (as-str text))))))
+
+(defn appended (items extra)
+  (let (all items) (push! all extra) all))

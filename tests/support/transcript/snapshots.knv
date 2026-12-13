@@ -1,0 +1,83 @@
+(use support/transcript/runs run-output)
+(use support/transcript/steps step)
+(use support/texts ending-with?)
+
+(export ->recorded-snapshot recorded-snapshot rendered
+        snapshot-names snapshot-text write-snapshot!)
+
+(def snapshot-directory "tests/fixtures/transcript")
+
+(def snapshot-extension ".txt")
+
+(def read-file
+  (rust "std::fs::read_to_string({0}).ok()"
+    (fn ((ref str)) (option string))))
+
+(def write-file
+  (rust "std::fs::write({0}, {1}).expect(\"the snapshot file can be written\")"
+    (fn ((ref str) (ref str)) unit)))
+
+(def file-names
+  (rust "std::fs::read_dir({0}).map(|entries| entries.filter_map(|entry| entry.ok()).map(|entry| entry.file_name().to_string_lossy().to_string()).collect::<Vec<String>>()).unwrap_or_default()"
+    (fn ((ref str)) (vec string))))
+
+(defstruct recorded-snapshot
+  :name string
+  :text string)
+
+(type rendered
+  (fn ((ref step) (ref run-output))
+    string))
+
+(defn rendered (step output)
+  (str (command-line step)
+       (stdin-section step)
+       "exit "
+       (:code output)
+       "\n" "--- stdout\n"
+       (:stdout output)
+       "--- stderr\n"
+       (:stderr output)))
+
+(defn snapshot-text (name)
+  (read-file (as-str (snapshot-path name))))
+
+(type write-snapshot!
+  (fn ((ref recorded-snapshot)) unit))
+
+(defn write-snapshot! (recorded)
+  (write-file (as-str (snapshot-path (as-str (:name recorded))))
+              (as-str (:text recorded))))
+
+(defn snapshot-names ()
+  (collect (map (filter (iter (file-names snapshot-directory))
+                  (fn (file)
+                    (ending-with? (as-str file) snapshot-extension)))
+                (fn (file)
+                  (str (subs (as-str file)
+                             0
+                             (- (len file) (len snapshot-extension))))))))
+
+(defn command-line (step)
+  (let (words (vec))
+    (for-each (:env step)
+      (fn (assignment)
+        (push! words (clone assignment))))
+    (push! words (str "rmap"))
+    (for-each (:args step)
+      (fn (arg)
+        (push! words (quoted (as-str arg)))))
+    (str "$ " (join words " ") "\n")))
+
+(defn quoted (arg)
+  (if (or (empty? arg) (contains? arg " "))
+    (str "'" arg "'")
+    (str arg)))
+
+(defn stdin-section (step)
+  (match (:stdin step)
+    ((some text) (str "--- stdin\n" text))
+    (none (str ""))))
+
+(defn snapshot-path (name)
+  (str snapshot-directory "/" name snapshot-extension))

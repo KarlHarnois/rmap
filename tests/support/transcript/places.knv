@@ -1,0 +1,72 @@
+(use ledger/sqlite/connection open run-batch)
+(use ledger/sqlite/migration-sources migration-sources)
+(use process/command ->command run-command)
+(use support/rmap built-binary)
+(use support/scratch scratch-directory)
+(use support/transcript/steps directory)
+
+(export ->places directory-path places prepared-places
+        scratch-paths)
+
+(def too-new-ledger "too-new.db")
+
+(def remove-tree
+  (rust "drop(std::fs::remove_dir_all({0}))"
+    (fn ((ref str)) unit)))
+
+(def create-directory
+  (rust "std::fs::create_dir_all({0}).expect(\"the scratch directory can be created\")"
+    (fn ((ref str)) unit)))
+
+(def canonical-path
+  (rust "std::fs::canonicalize({0}).map(|path| path.display().to_string()).unwrap_or_else(|_| {0}.to_string())"
+    (fn ((ref str)) string)))
+
+(defstruct places
+  :root string
+  :outside-repository string
+  :repository string)
+
+(defn prepared-places ()
+  (let (root (str (scratch-directory) "/transcript")
+        places (->places :root (clone root)
+                         :outside-repository (str root "/work")
+                         :repository (str root "/repository")))
+    (remove-tree (as-str root))
+    (create-directory (as-str (:outside-repository places)))
+    (succeeded! "git"
+                (vec "init" "--quiet" (as-str (:repository places))))
+    (with-too-new-ledger (ref places))
+    places))
+
+(defn directory-path (places directory)
+  (match directory
+    (outside-repository (clone (:outside-repository places)))
+    (repository (clone (:repository places)))))
+
+(defn scratch-paths (places)
+  (vec (canonical-path (as-str (:root places)))
+       (clone (:root places))))
+
+(defn with-too-new-ledger (places)
+  (let (path (str (:outside-repository places) "/" too-new-ledger))
+    (succeeded! (built-binary)
+                (vec "--db" (as-str path) "init"))
+    (let (connection (unwrap-ok (open (as-str path))))
+      (unwrap-ok (run-batch (ref connection)
+                            (as-str (str "PRAGMA user_version = "
+                                         (inc (newest-version))
+                                         ";")))))))
+
+(defn newest-version ()
+  (-> (migration-sources) iter (map :version) max unwrap))
+
+(type succeeded!
+  (fn ((ref str) (vec (ref str))) unit))
+
+(defn succeeded! (program args)
+  (assert (= (:code (unwrap-ok (run-command
+                                 (ref (->command :program (str program)
+                                                 :args (collect (map (iter args)
+                                                                     str)))))))
+             0)))
