@@ -1,5 +1,5 @@
 (module
-  "Works out the next action for a started item from its status.")
+  "Works out the next action for a started item from its status, with the pull request a review or merge acts on.")
 
 (use ledger/model item status)
 (use ledger/model/criteria criterion-verdict)
@@ -7,11 +7,13 @@
 (use ledger/model/sessions live-session)
 
 (use ledger/core/actions action actor next-action planned
-                         planned-by with-review-kind)
+                         planned-by with-pull-request-link
+                         with-review-kind)
 
 (use ledger/core/claims claimant)
 (use ledger/core/item-pull-requests pull-request-of)
 (use ledger/core/review-states review-step review-step-of)
+(use ledger/core/pull-request-links merge-link review-link)
 
 (export status-actions)
 
@@ -39,17 +41,37 @@
     (vec next-action)))
 
 (defn review-actions (pull-requests verdicts live-reviews item)
-  (match (review-step-of (pull-request-of pull-requests (ref (:id item)))
-                         verdicts live-reviews item)
-    (merge (claimed-actions action/merge item))
+  (let (pull-request (pull-request-of pull-requests (ref (:id item))))
+    (step-actions (review-step-of (ref pull-request)
+                                  verdicts live-reviews
+                                  item)
+                  (ref pull-request)
+                  item)))
+
+(type step-actions
+  (fn (review-step (ref (option pull-request))
+                   (ref item))
+    (vec next-action)))
+
+(defn step-actions (step pull-request item)
+  (match step
+    (merge (vec (with-pull-request-link (only-action action/merge item)
+                                        (merge-link pull-request))))
     ((live-review reviewer)
-     (vec (planned-by actor/worker action/review (some reviewer) none)))
+     (vec (with-pull-request-link
+            (planned-by actor/worker action/review (some reviewer) none)
+            (review-link pull-request))))
     (send-fixes (claimed-actions action/send-fixes item))
     ((start-review kind)
-     (vec (with-review-kind (planned action/review none none) kind)))
+     (vec (with-pull-request-link
+            (with-review-kind (planned action/review none none) kind)
+            (review-link pull-request))))
     (verify (claimed-actions action/verify item))))
 
 (defn claimed-actions (action item)
-  (vec (planned action
-                (claimant (ref (:claim item)))
-                none)))
+  (vec (only-action action item)))
+
+(defn only-action (action item)
+  (planned action
+           (claimant (ref (:claim item)))
+           none))
