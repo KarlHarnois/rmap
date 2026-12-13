@@ -1,0 +1,81 @@
+(use support/pr-commands approved-on-first-head
+                         build-claimed-by build-id
+                         report-build report-build-as
+                         review-existing-session
+                         review-start
+                         verify-and-review-build
+                         verify-criterion)
+
+(use support/rmap run-rmap)
+(use support/shas first-sha second-sha)
+
+(export carried-build merged-build stale-build)
+
+(defn stale-build (database)
+  (let (id (build-id (clone database)))
+    (assert (= (:exit-code (report-build database
+                                         (clone id)
+                                         "done"
+                                         (vec "--pr" "2" "--head" first-sha)))
+               0))
+    (assert (= (:exit-code (review-start database (clone id) "r2"))
+               0))
+    (assert (= (:exit-code
+                 (verify-criterion database (clone id) "r2" 1 first-sha))
+               0))
+    (assert (= (:exit-code (review-existing-session
+                             database
+                             (clone id)
+                             "r2" "approve" first-sha))
+               0))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "pr" "head" (as-str id) second-sha)))
+               0))
+    (assert (= (:exit-code (review-start database (clone id) "r3"))
+               0))
+    (assert (= (:exit-code
+                 (run-rmap (clone database)
+                           (vec "item" "verify"
+                                (as-str id)
+                                "1" "--failed" "--reviewer"
+                                "r3" "--head" second-sha)))
+               0))
+    id))
+
+(defn merged-build (database)
+  (let (id (build-id (clone database)))
+    (approved-on-first-head (clone database) (clone id))
+    (assert (= (:exit-code (run-rmap
+                             (clone database)
+                             (vec "item" "advance" (as-str id) "merging")))
+               0))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "item" "close" (as-str id))))
+               0))
+    id))
+
+(defn carried-build (database)
+  (let (id (build-claimed-by (clone database) "s2"))
+    (assert (= (:exit-code (report-build-as
+                             database
+                             (clone id)
+                             "s2" "done"
+                             (vec "--pr" "4" "--head" first-sha)))
+               0))
+    (assert (= (:exit-code (verify-and-review-build
+                             database
+                             (clone id)
+                             "r6" "approve" first-sha))
+               0))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "pr" "head" (as-str id) second-sha)))
+               0))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "pr" "carry"
+                                          (as-str id)
+                                          "--from" first-sha
+                                          "--to" second-sha
+                                          "--reason"
+                                          "clean merge of main")))
+               0))
+    id))
