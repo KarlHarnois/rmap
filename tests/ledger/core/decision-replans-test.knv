@@ -1,0 +1,63 @@
+(use ledger/model ->decision-id ->item-id ->timestamp
+                  decision-status kind status)
+
+(use ledger/model/decisions decision)
+(use ledger/model/notice-kinds ->notice-kind)
+(use ledger/model/decision-notices ->decision-notice)
+(use ledger/model/deliveries notice)
+
+(use ledger/core/decision-replans notices-besides-replan
+                                  replan-due? replan-notice)
+
+(use support/decisions sample-decision)
+(use support/items snapshot-of work-item)
+
+(type notified
+  (fn (decision (ref str) (ref str))
+    decision))
+
+(defn notified (decision kind at)
+  (assoc decision
+         :notices (vec (->decision-notice :decision (->decision-id :value (str "rm-d001"))
+                                          :kind (->notice-kind :value (str
+                                                                        kind))
+                                          :count 1
+                                          :notified-at (->timestamp :value (str at))))))
+
+(defn rejected-holding-build ()
+  (assoc (sample-decision decision-status/rejected)
+         :blocks (vec (->item-id :value (str "rm-0001")))))
+
+(defn snapshot-with-build (status)
+  (snapshot-of (vec (work-item "rm-0001" kind/build status))
+               (vec)))
+
+(deftest a-rejected-decision-that-holds-an-open-item-awaits-a-replan
+  (assert (replan-due? (ref (snapshot-with-build status/open))
+                       (ref (rejected-holding-build)))))
+
+(deftest a-rejected-decision-whose-held-item-finished-awaits-no-replan
+  (assert (not (replan-due? (ref (snapshot-with-build status/merged))
+                            (ref (rejected-holding-build))))))
+
+(deftest a-proposed-decision-that-holds-an-open-item-awaits-no-replan
+  (assert (not (replan-due? (ref (snapshot-with-build status/open))
+                            (ref (assoc (rejected-holding-build)
+                                        :status decision-status/proposed))))))
+
+(deftest a-decision-without-a-replan-notice-has-an-unsent-one
+  (assert (= (replan-notice (ref (notified (rejected-holding-build)
+                                           "ask" "t1")))
+             notice/unsent)))
+
+(deftest a-replan-notice-is-sent-at-its-time
+  (assert (= (replan-notice (ref (notified (rejected-holding-build)
+                                           "replan" "t2")))
+             (notice/sent (->timestamp :value (str "t2"))))))
+
+(deftest the-replan-notice-is-left-out-of-the-other-notices
+  (assert (empty? (notices-besides-replan
+                    (ref (notified (rejected-holding-build) "replan" "t1")))))
+  (assert (= (len (notices-besides-replan
+                    (ref (notified (rejected-holding-build) "ask" "t1"))))
+             1)))

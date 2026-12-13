@@ -1,4 +1,6 @@
-(use ledger/model ->decision-id ->timestamp decision-id)
+(use ledger/model ->decision-id ->timestamp decision-id
+                  kind)
+
 (use ledger/model/notice-kinds ->notice-kind)
 
 (use ledger/model/decision-notices ->decision-notice
@@ -7,17 +9,18 @@
 (use ledger/model/events event-type)
 (use ledger/api ->acceptance option-choice)
 (use ledger/decision-api accept-decision show-decision)
-(use ledger/operations/decision-notices notify-proposed-decision)
+(use ledger/operations/decision-notices notify-decision-kind)
 
-(use support/ledger all-events refusal-code-of
-                    scratch-ledger session-named)
+(use support/ledger added-id all-events item-draft
+                    refusal-code-of scratch-ledger
+                    session-named)
 
-(use support/decisions proposed-id)
+(use support/decisions proposed-id rejected-blocking-id)
 
 (defn notify (settings id session kind)
-  (notify-proposed-decision settings id
-                            (session-named session)
-                            (str kind)))
+  (notify-decision-kind settings id
+                        (session-named session)
+                        (str kind)))
 
 (defn event-count (settings)
   (len (unwrap-ok (all-events settings))))
@@ -34,6 +37,10 @@
                      :kind (->notice-kind :value (str kind))
                      :count count
                      :notified-at (->timestamp :value (str "2026-03-03T00:00:00Z"))))
+
+(defn rejected-blocking-build (settings)
+  (rejected-blocking-id settings
+                        (added-id settings (item-draft kind/build))))
 
 (defn accept (settings id)
   (unwrap-ok (accept-decision settings
@@ -93,4 +100,28 @@
         id (proposed-id (ref settings)))
     (assert (= (refusal-code-of
                  (notify (ref settings) (ref id) "manager" "Ask"))
+               (some (str "notice-kind-invalid"))))))
+
+(deftest a-replan-notice-about-a-rejected-decision-listed-for-replan-is-stored
+  (let (settings (scratch-ledger "decision-notice-replan")
+        id (rejected-blocking-build (ref settings))
+        before (event-count (ref settings))
+        shown (unwrap-ok (notify (ref settings) (ref id) "manager" "replan")))
+    (assert (= (:notices shown)
+               (vec (stored (ref id) "replan" 1))))
+    (assert (= (event-count (ref settings))
+               (inc before)))))
+
+(deftest a-replan-notice-about-a-proposed-decision-is-not-listed
+  (let (settings (scratch-ledger "decision-notice-replan-proposed")
+        id (proposed-id (ref settings)))
+    (assert (= (refusal-code-of
+                 (notify (ref settings) (ref id) "manager" "replan"))
+               (some (str "replan-not-listed"))))))
+
+(deftest an-invalid-kind-about-a-rejected-decision-is-refused-as-invalid
+  (let (settings (scratch-ledger "decision-notice-replan-kind")
+        id (rejected-blocking-build (ref settings)))
+    (assert (= (refusal-code-of
+                 (notify (ref settings) (ref id) "manager" "Replan"))
                (some (str "notice-kind-invalid"))))))
