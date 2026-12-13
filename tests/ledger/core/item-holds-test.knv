@@ -1,5 +1,5 @@
-(use ledger/model ->decision-id ->item-id decision-status
-                  item kind snapshot status)
+(use ledger/model ->decision-id ->item-id ->timestamp
+                  decision-status item kind snapshot status)
 
 (use ledger/model/decisions decision)
 (use ledger/core/actions action actor next-action planned)
@@ -8,7 +8,8 @@
 (use support/decisions sample-decision)
 (use support/design-reviews stop-in)
 
-(use support/items blocks-dep child-of claimed snapshot-of
+(use support/items blocks-dep child-of claimed
+                   external-blocker-on snapshot-of
                    work-item)
 
 (type raised
@@ -69,6 +70,13 @@
 
 (defn started (kind status)
   (claimed (work-item "rm-0001" kind status)))
+
+(defn externally-blocked (item cleared-at)
+  (assoc (lone-snapshot item)
+         :external-blockers (vec (external-blocker-on "rm-x1"
+                                                      "rm-0001"
+                                                      (str "the release")
+                                                      cleared-at))))
 
 (deftest a-reported-design-waits-on-a-proposed-decision-it-raised
   (let (item (started kind/design status/reported)
@@ -192,3 +200,23 @@
                (vec (str "rm-0002"))))
     (assert (= (waited-decisions planned)
                (decision-ids (vec "rm-d1"))))))
+
+(deftest a-started-item-with-an-external-blocker-waits-on-it
+  (let (item (started kind/build status/fixing)
+        planned (sole-action (held-in (ref (externally-blocked (ref item) none))
+                                      (ref (vec))
+                                      (ref item)
+                                      (one-action action/fix))))
+    (assert (= (:action planned) action/wait))
+    (assert (= (len (:external-blockers (unwrap (clone (:reasons planned)))))
+               1))))
+
+(deftest a-cleared-external-blocker-holds-nothing
+  (let (item (started kind/build status/fixing)
+        snapshot (externally-blocked (ref item)
+                                     (some (->timestamp :value (str "2026-01-02T00:00:00Z")))))
+    (assert (= (actions (held-in (ref snapshot)
+                                 (ref (vec))
+                                 (ref item)
+                                 (one-action action/fix)))
+               (vec action/fix)))))
