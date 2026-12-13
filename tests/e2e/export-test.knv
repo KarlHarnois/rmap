@@ -2,187 +2,11 @@
                 json->int json->items json->text object
                 parse-json same?)
 
-(use ledger/sqlite/connection open run-batch)
-
-(use support/pr-commands approved-on-first-head build-id
-                         report-build
-                         review-existing-session
-                         review-start verify-criterion)
-
-(use support/shas first-sha second-sha)
+(use support/export-ledger export-database)
+(use support/export-research claim)
 
 (use support/rmap database-with-roadmap research-id run-rmap
-                  run-rmap-text run-rmap-with-stdin text-at)
-
-(def write-file
-  (rust "std::fs::write({0}, {1}).map_err(|failure| failure.to_string())"
-    (fn ((ref str) (ref str))
-      (result unit string))))
-
-(def proposal
-  "{\"title\": \"Where do sessions live?\", \"context\": \"Sessions must survive a restart.\", \"options\": [{\"title\": \"Postgres\", \"description\": \"Keep them in the main database.\", \"pros\": [\"One store to run\"], \"cons\": [\"More load\"]}, {\"title\": \"Redis\", \"pros\": [\"Fast\"], \"skips\": [\"p1\"]}], \"recommendation\": {\"option\": 1, \"reason\": \"Postgres already runs.\"}}")
-
-(def proposal-document
-  "{\"proposals\": [{\"id\": \"p1\", \"title\": \"First\", \"kind\": \"build\", \"priority\": 2, \"description\": \"d\", \"criteria\": [\"c\"]}, {\"id\": \"p2\", \"title\": \"Second\", \"kind\": \"build\", \"priority\": 2, \"description\": \"d\", \"criteria\": [\"c\"], \"after\": [\"p1\"]}]}")
-
-(defn export-database (name)
-  (let (database (database-with-roadmap name)
-        research (research-id (clone database)))
-    (claim (clone database) (clone research) "w1")
-    (read-first-report (clone database)
-                       (report-done (clone database) (clone research) "w1"))
-    (add-proposals (clone database)
-                   (clone research)
-                   (str "m1"))
-    (merged-build (clone database))
-    (stale-build (clone database))
-    (dropped-id (clone database))
-    (let (blocked (added-id (clone database) "research")
-          blocker (added-id (clone database) "design")
-          decision-blocked (added-id (clone database) "research")
-          waiting (added-id (clone database) "research"))
-      (assert (= (:exit-code (run-rmap (clone database)
-                                       (vec "dep" "add"
-                                            (as-str blocked)
-                                            (as-str blocker))))
-                 0))
-      (assert (= (:exit-code (run-rmap (clone database)
-                                       (vec "item" "block"
-                                            (as-str waiting)
-                                            "--external"
-                                            "outside work")))
-                 0))
-      (assert (= (:exit-code (run-rmap (clone database)
-                                       (vec "item" "notify"
-                                            (as-str waiting)
-                                            "--session" "m1"
-                                            "--notice"
-                                            "stall")))
-                 0))
-      (insert-ruling (clone database) (as-str research))
-      (proposed-id (clone database) (clone decision-blocked)))
-    database))
-
-(defn stale-build (database)
-  (let (id (build-id (clone database)))
-    (assert (= (:exit-code (report-build database
-                                         (clone id)
-                                         "done"
-                                         (vec "--pr" "2" "--head" first-sha)))
-               0))
-    (assert (= (:exit-code (review-start database (clone id) "r2"))
-               0))
-    (assert (= (:exit-code
-                 (verify-criterion database (clone id) "r2" 1 first-sha))
-               0))
-    (assert (= (:exit-code (review-existing-session
-                             database
-                             (clone id)
-                             "r2" "approve" first-sha))
-               0))
-    (assert (= (:exit-code (run-rmap (clone database)
-                                     (vec "pr" "head" (as-str id) second-sha)))
-               0))
-    (assert (= (:exit-code (review-start database (clone id) "r3"))
-               0))
-    (assert (= (:exit-code
-                 (run-rmap (clone database)
-                           (vec "item" "verify"
-                                (as-str id)
-                                "1" "--failed" "--reviewer"
-                                "r3" "--head" second-sha)))
-               0))
-    id))
-
-(defn merged-build (database)
-  (let (id (build-id (clone database)))
-    (approved-on-first-head (clone database) (clone id))
-    (assert (= (:exit-code (run-rmap
-                             (clone database)
-                             (vec "item" "advance" (as-str id) "merging")))
-               0))
-    (assert (= (:exit-code (run-rmap (clone database)
-                                     (vec "item" "close" (as-str id))))
-               0))
-    id))
-
-(defn insert-ruling (database item)
-  (let (connection (unwrap-ok (open (as-str database))))
-    (unwrap-ok (run-batch (ref connection)
-                          (as-str (str "INSERT INTO rulings (id,item_id,question,choice,reason,supersedes_id,ruled_by,created_at) VALUES ('rm-r001','"
-                                       item
-                                       "','Q?','A','why',NULL,'owner','2026-03-03T00:00:00Z');"))))))
-
-(defn dropped-id (database)
-  (let (id (added-id (clone database) "design"))
-    (assert (= (:exit-code
-                 (run-rmap
-                   (clone database)
-                   (vec "item" "drop" (as-str id) "--reason" "not needed")))
-               0))
-    id))
-
-(defn added-id (database kind)
-  (let (reply (run-rmap (clone database)
-                        (vec "item" "add" "--roadmap" "road"
-                             "--title" "x" "--kind" kind
-                             "--description" "x"
-                             "--criterion" "x")))
-    (assert (= (:exit-code reply) 0))
-    (text-at (ref reply) "item" "id")))
-
-(defn proposed-id (database blocked)
-  (let (reply (run-rmap (clone database)
-                        (vec "decision" "propose"
-                             "--roadmap" "road" "--file"
-                             (as-str (document-file database))
-                             "--blocks"
-                             (as-str blocked))))
-    (assert (= (:exit-code reply) 0))
-    (text-at (ref reply) "decision" "id")))
-
-(defn document-file (database)
-  (let (path (str database ".json"))
-    (unwrap-ok (write-file (as-str path) proposal))
-    path))
-
-(defn read-first-report (database reply)
-  (let (id (recorded-report-id reply))
-    (assert (= (:exit-code (run-rmap (clone database)
-                                     (vec "report" "read" (as-str (str id)))))
-               0))))
-
-(defn recorded-report-id (reply)
-  (let (report (unwrap (field (:json reply) "report")))
-    (unwrap (json->int (ref (unwrap (field report "id")))))))
-
-(defn claim (database id session)
-  (assert (= (:exit-code
-               (run-rmap (clone database)
-                         (vec "item" "claim" (as-str id) "--session" session)))
-             0)))
-
-(defn report-done (database id session)
-  (let (reply (run-rmap (clone database)
-                        (vec "report" "add"
-                             (as-str id)
-                             "--session" session "--kind"
-                             "done" "--text" "found it")))
-    (assert (= (:exit-code reply) 0))
-    reply))
-
-(defn add-proposals (database source session)
-  (let (reply (run-rmap-with-stdin database
-                                   (vec (str "proposal")
-                                        (str "add")
-                                        (str (as-str source))
-                                        (str "--session")
-                                        (str (as-str session))
-                                        (str "--file")
-                                        (str "-"))
-                                   (str proposal-document)))
-    (assert (= (:exit-code reply) 0))
-    reply))
+                  run-rmap-text)
 
 (defn export-reply (database)
   (let (reply (run-rmap (clone database) (vec "export")))
@@ -249,6 +73,19 @@
                       (fn (record)
                         (= (record-approved? record) wanted)))
                     copy-of)))
+
+(defn stale-pull-request (document)
+  (unwrap (map-some (find (iter (listed (copy-of document) "pull_requests"))
+                      (fn (record)
+                        (and (not (record-approved? record))
+                             (has-stale-heads? record))))
+                    copy-of)))
+
+(defn has-stale-heads? (record)
+  (let (approval (unwrap (field (copy-of record) "approval")))
+    (> (len (unwrap (json->items (ref (unwrap (field approval
+                                                     "stale_heads"))))))
+       0)))
 
 (defn exported-item-blocked-by (document key)
   (unwrap (map-some (find (iter (listed (copy-of document) "items"))
@@ -406,13 +243,9 @@
   (let (database (export-database "e2e-export-approval")
         document (:json (export-reply (clone database)))
         approved (pull-request-with-approval document true)
-        stale (pull-request-with-approval document false))
+        stale (stale-pull-request document))
     (assert (same-as-pr-show? (clone database) approved))
-    (assert (same-as-pr-show? database (copy-of (ref stale))))
-    (let (approval (unwrap (field stale "approval")))
-      (assert (> (len (unwrap (json->items
-                                (ref (unwrap (field approval "stale_heads"))))))
-                 0)))))
+    (assert (same-as-pr-show? database stale))))
 
 (deftest the-export-matches-ready-on-readiness
   (let (database (export-database "e2e-export-readiness")

@@ -1,0 +1,70 @@
+(use json/value field json->int json->items)
+(use support/export-builds claimed-build)
+
+(use support/pr-commands report-build-as review-build
+                         review-start)
+
+(use support/rmap run-rmap run-rmap-with-stdin)
+(use support/shas first-sha)
+
+(export dismissed-build)
+
+(def accepting-findings-document
+  "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"the name is wrong\"}]}")
+
+(defn dismissed-build (database)
+  (let (id (claimed-build (clone database) "s3"))
+    (assert (= (:exit-code (report-build-as
+                             database
+                             (clone id)
+                             "s3" "done"
+                             (vec "--pr" "3" "--head" first-sha)))
+               0))
+    (let (dismissed (changes-review-id database (clone id) "r4"))
+      (dismiss database (clone id) (clone dismissed))
+      (accept-dismissal database (clone id) dismissed))
+    id))
+
+(defn changes-review-id (database id reviewer)
+  (let (reply (review-build database
+                            (clone id)
+                            reviewer "changes" first-sha)
+        pull-request (unwrap (field (:json reply) "pull_request"))
+        reviews (unwrap (json->items (ref (unwrap (field pull-request
+                                                         "reviews"))))))
+    (assert (= (:exit-code reply) 0))
+    (unwrap (json->int (ref (unwrap (field (unwrap (last reviews)) "id")))))))
+
+(defn dismiss (database id review)
+  (assert (= (:exit-code (run-rmap (clone database)
+                                   (vec "pr" "dismiss"
+                                        (as-str id)
+                                        "--review"
+                                        (as-str (str review))
+                                        "--reason"
+                                        "the finding is wrong"
+                                        "--by" "m1")))
+             0)))
+
+(defn accept-dismissal (database id review)
+  (assert (= (:exit-code (review-start database (clone id) "r5"))
+             0))
+  (assert (= (:exit-code (run-rmap-with-stdin (clone database)
+                                              (vec (str "pr")
+                                                   (str "review")
+                                                   (clone id)
+                                                   (str "--verdict")
+                                                   (str "changes")
+                                                   (str "--kind")
+                                                   (str "behavior")
+                                                   (str "--head")
+                                                   (str first-sha)
+                                                   (str "--reviewer")
+                                                   (str "r5")
+                                                   (str "--findings")
+                                                   (str "-")
+                                                   (str "--accepts-dismissal")
+                                                   (str review))
+                                              (str
+                                                accepting-findings-document)))
+             0)))
