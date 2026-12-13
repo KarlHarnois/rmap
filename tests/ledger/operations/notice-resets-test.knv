@@ -1,13 +1,17 @@
 (use ledger/model kind)
-(use ledger/decision-api ask-decision show-decision)
+
+(use ledger/decision-api ask-decision read-decision
+                         reject-decision show-decision)
+
 (use ledger/operations/item-notices notify-item)
-(use ledger/operations/decision-notices notify-proposed-decision)
-(use ledger/state show-item)
+(use ledger/operations/decision-notices notify-decision-kind)
+(use ledger/state drop-item show-item)
 
 (use support/ledger added-id claimed item-draft
                     scratch-ledger session-named)
 
-(use support/decisions proposed-id)
+(use support/decisions blocking-id proposed-id
+                       rejected-blocking-id)
 
 (defn build (settings)
   (added-id settings (item-draft kind/build)))
@@ -19,9 +23,15 @@
                           (str "stall"))))
 
 (defn notify-decision-ask (settings id)
-  (unwrap-ok (notify-proposed-decision settings id
-                                       (session-named "manager")
-                                       (str "ask"))))
+  (notify-decision settings id "ask"))
+
+(defn notify-decision-replan (settings id)
+  (notify-decision settings id "replan"))
+
+(defn notify-decision (settings id kind)
+  (unwrap-ok (notify-decision-kind settings id
+                                   (session-named "manager")
+                                   (str kind))))
 
 (defn item-notice-counts (settings id)
   (collect (map (iter (:notices (unwrap-ok (show-item settings (clone id)))))
@@ -72,3 +82,34 @@
     (build (ref settings))
     (assert (= (decision-notice-counts (ref settings) (ref id))
                (vec 1)))))
+
+(deftest the-managers-read-keeps-the-replan-notice
+  (let (settings (scratch-ledger "reset-replan-read")
+        id (rejected-blocking-id (ref settings)
+                                 (build (ref settings))))
+    (notify-decision-replan (ref settings) (ref id))
+    (unwrap-ok (read-decision (ref settings)
+                              (ref id)
+                              (session-named "manager")))
+    (assert (= (decision-notice-counts (ref settings) (ref id))
+               (vec 1)))))
+
+(deftest dropping-the-held-item-clears-the-replan-notice
+  (let (settings (scratch-ledger "reset-replan-dropped")
+        item (build (ref settings))
+        id (rejected-blocking-id (ref settings) (clone item)))
+    (notify-decision-replan (ref settings) (ref id))
+    (unwrap-ok (drop-item (ref settings)
+                          (clone item)
+                          (str "Not needed.")))
+    (assert (empty? (decision-notice-counts (ref settings) (ref id))))))
+
+(deftest rejecting-a-decision-clears-the-notices-sent-while-proposed
+  (let (settings (scratch-ledger "reset-replan-rejected")
+        id (blocking-id (ref settings)
+                        (build (ref settings))))
+    (notify-decision-ask (ref settings) (ref id))
+    (unwrap-ok (reject-decision (ref settings)
+                                (clone id)
+                                (str "Not now.")))
+    (assert (empty? (decision-notice-counts (ref settings) (ref id))))))

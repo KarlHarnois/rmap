@@ -1,7 +1,9 @@
+(use json/value copy-of field json json->items json->text)
 (use support/rmap run-rmap text-at)
 (use support/scratch scratch-database)
 
-(export proposed-decision)
+(export added-build blocking-decision decision-notices
+        held-item proposed-decision rejected-blocking-build)
 
 (def write-file
   (rust "std::fs::write({0}, {1}).map_err(|failure| failure.to_string())"
@@ -18,6 +20,57 @@
                              (as-str (document-file name)))))
     (assert (= (:exit-code reply) 0))
     (text-at (ref reply) "decision" "id")))
+
+(defn rejected-blocking-build (database name)
+  (let (build (added-build (clone database))
+        decision (blocking-decision (clone database) name (ref build)))
+    (assert (= (:exit-code (run-rmap
+                             database
+                             (vec "decision" "reject"
+                                  (as-str decision)
+                                  "--reason" "Not now.")))
+               0))
+    (pair decision build)))
+
+(defn added-build (database)
+  (text-at (ref (run-rmap database
+                          (vec "item" "add" "--roadmap"
+                               "road" "--title" "b" "--kind"
+                               "build" "--description"
+                               "a spec" "--criterion"
+                               "a criterion")))
+           "item" "id"))
+
+(defn blocking-decision (database name item)
+  (let (reply (run-rmap (clone database)
+                        (vec "decision" "propose"
+                             "--roadmap" "road" "--file"
+                             (as-str (document-file name))
+                             "--blocks"
+                             (as-str item))))
+    (assert (= (:exit-code reply) 0))
+    (text-at (ref reply) "decision" "id")))
+
+(defn decision-notices (database id)
+  (unwrap (json->items
+            (ref (decision-field
+                   (ref (:json (run-rmap database
+                                         (vec "decision" "show" (as-str id)))))
+                   "notices")))))
+
+(defn held-item (database id)
+  (let (blocks (decision-field
+                 (ref (:json (run-rmap database
+                                       (vec "decision" "show" (as-str id)))))
+                 "blocks"))
+    (unwrap (json->text (unwrap (first (unwrap (json->items (ref blocks)))))))))
+
+(type decision-field
+  (fn ((ref json) (ref str)) json))
+
+(defn decision-field (reply key)
+  (copy-of (unwrap (field (ref (unwrap (field reply "decision")))
+                          key))))
 
 (defn document-file (name)
   (let (path (str (scratch-database name) ".json"))
