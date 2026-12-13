@@ -1,11 +1,14 @@
 (module
-  "Decides when a rejected decision waits on the manager's replan: while it holds an unfinished item.")
+  "Decides when a rejected decision waits on the manager's replan, while it holds an unfinished item, and which notice is its replan notice: the latest replan notice sent since the decision was settled.")
 
 (use ledger/model decision-status snapshot)
-(use ledger/model/decisions decision)
+(use ledger/model/decisions decision outcome)
+(use ledger/model/decision-notices decision-notice)
+(use ledger/model/deliveries notice)
+(use ledger/model/notice-kinds replan?)
 (use ledger/core/decision-holds held-items)
 
-(export replan-due?)
+(export replan-due? replan-notice)
 
 (type replan-due?
   (fn ((ref snapshot) (ref decision))
@@ -14,3 +17,32 @@
 (defn replan-due? (snapshot decision)
   (and (= (:status decision) decision-status/rejected)
        (not (empty? (held-items snapshot decision)))))
+
+(type replan-notice
+  (fn ((ref decision)) notice))
+
+(defn replan-notice (decision)
+  (match (find (iter (:notices decision))
+           (fn (sent) (replan-since-decided? decision sent)))
+    ((some sent) (notice/sent (clone (:notified-at sent))))
+    (none notice/unsent)))
+
+(type replan-since-decided?
+  (fn ((ref decision) (ref decision-notice))
+    bool))
+
+(defn replan-since-decided? (decision sent)
+  (and (replan? (ref (:kind sent)))
+       (sent-since-decided? (ref (:outcome decision)) sent)))
+
+(type sent-since-decided?
+  (fn ((ref (option outcome))
+       (ref decision-notice))
+    bool))
+
+(defn sent-since-decided? (outcome sent)
+  (match outcome
+    ((some decided)
+     (>= (:value (:notified-at sent))
+         (:value (:decided-at decided))))
+    (none true)))

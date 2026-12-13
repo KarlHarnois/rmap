@@ -1,5 +1,11 @@
-(use ledger/model ->item-id decision-status kind status)
-(use ledger/core/decision-replans replan-due?)
+(use ledger/model ->decision-id ->item-id ->timestamp
+                  decision-status kind status)
+
+(use ledger/model/decisions ->outcome decision)
+(use ledger/model/notice-kinds ->notice-kind)
+(use ledger/model/decision-notices ->decision-notice)
+(use ledger/model/deliveries notice)
+(use ledger/core/decision-replans replan-due? replan-notice)
 (use support/decisions sample-decision)
 (use support/items snapshot-of work-item)
 
@@ -23,3 +29,45 @@
   (assert (not (replan-due? (ref (snapshot-with-build status/open))
                             (ref (assoc (rejected-holding-build)
                                         :status decision-status/proposed))))))
+
+(type rejected-at
+  (fn ((ref str)) decision))
+
+(defn rejected-at (at)
+  (assoc (rejected-holding-build)
+         :outcome (some (->outcome :option none
+                                   :option-id none
+                                   :justification (str "")
+                                   :consequences none
+                                   :decided-by (str "user")
+                                   :decided-at (->timestamp :value (str at))))))
+
+(type notified
+  (fn (decision (ref str) (ref str))
+    decision))
+
+(defn notified (decision kind at)
+  (assoc decision
+         :notices (vec (->decision-notice :decision (->decision-id :value (str "rm-d001"))
+                                          :kind (->notice-kind :value (str
+                                                                        kind))
+                                          :count 1
+                                          :notified-at (->timestamp :value (str at))))))
+
+(deftest a-decision-with-no-replan-notice-has-an-unsent-one
+  (assert (= (replan-notice (ref (notified (rejected-at "2026-01-03T00:00:00Z")
+                                           "ask"
+                                           "2026-01-04T00:00:00Z")))
+             notice/unsent)))
+
+(deftest a-replan-notice-sent-before-the-rejection-is-unsent
+  (assert (= (replan-notice (ref (notified (rejected-at "2026-01-03T00:00:00Z")
+                                           "replan"
+                                           "2026-01-02T00:00:00Z")))
+             notice/unsent)))
+
+(deftest a-replan-notice-sent-after-the-rejection-is-sent-at-its-time
+  (assert (= (replan-notice (ref (notified (rejected-at "2026-01-03T00:00:00Z")
+                                           "replan"
+                                           "2026-01-04T00:00:00Z")))
+             (notice/sent (->timestamp :value (str "2026-01-04T00:00:00Z"))))))
