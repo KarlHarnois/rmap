@@ -1,5 +1,5 @@
 (module
-  "Records that the roadmap's manager was sent a notice of some kind about a proposed decision, in one transaction with its event, and shows the decision.")
+  "Records that the roadmap's manager was sent a notice of some kind about a proposed decision, or a replan notice about a rejected decision that rmap next lists for replan, in one transaction with its event, and shows the decision.")
 
 (use ledger/model decision-id session)
 (use ledger/model/decisions decision)
@@ -7,9 +7,11 @@
 (use ledger/model/decision-notices decision-notice)
 (use ledger/core/notice-kinds notice-kind-of)
 
-(use ledger/core/decision-notices check-decision-notice
+(use ledger/core/decision-notices ->decision-notice-request
+                                  check-decision-notice
                                   next-decision-notice)
 
+(use ledger/sqlite/snapshot load-snapshot)
 (use ledger/decision-notice-events decision-kind-notified)
 
 (use ledger/sqlite/decision-notices decision-notice-of
@@ -32,24 +34,29 @@
 (defn notify-proposed-decision (settings id notified kind)
   (in-transaction settings
     (fn (transaction)
-      (let-try (owner (notifiable-decision transaction id (ref notified))
-                kind (notice-kind-of (as-str kind))
+      (let-try (kind (notice-kind-of (as-str kind))
+                owner (notifiable-decision transaction id notified (ref kind))
                 _ (store-notice transaction (ref owner) (ref kind)))
         (existing-decision (ref (:connection transaction)) id)))))
 
 (type notifiable-decision
   (fn ((ref transaction)
        (ref decision-id)
-       (ref session))
+       session
+       (ref notice-kind))
     (result decision failure)))
 
-(defn notifiable-decision (transaction id notified)
+(defn notifiable-decision (transaction id notified kind)
   (let-try (found (existing-decision (ref (:connection transaction)) id)
             roadmap (roadmap-required (ref (:connection transaction))
                                       (as-str (:roadmap-name found)))
-            _ (check-decision-notice (ref found)
-                                     (ref (:manager roadmap))
-                                     notified))
+            snapshot (load-snapshot (ref (:connection transaction)))
+            _ (check-decision-notice (ref snapshot)
+                                     (ref (->decision-notice-request
+                                            :decision (clone found)
+                                            :kind (clone kind)
+                                            :manager (clone (:manager roadmap))
+                                            :notified notified))))
     (ok found)))
 
 (type store-notice
