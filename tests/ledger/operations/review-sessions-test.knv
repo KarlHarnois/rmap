@@ -2,16 +2,19 @@
 (use ledger/model/pull-requests verdict)
 (use ledger/model kind status)
 (use ledger/delivery-api record-report record-review)
+(use ledger/api settings)
+(use ledger/sqlite/connection open query)
+(use ledger/sqlite/rows optional-text-cell rows->values)
 
 (use support/pull-requests in-review-build pr-report-as
                            review-as review-start-as)
 
-(use support/shas first-sha)
+(use support/shas first-sha second-sha)
 
 (use support/ledger added-id advanced claimed item-draft
                     scratch-ledger)
 
-(defn reviewed-build-reported-fixed-at-its-head (settings)
+(defn reviewed-build-reported-fixed-at (settings head)
   (let (id (in-review-build settings
                             (ref (claimed settings
                                           (added-id settings
@@ -23,12 +26,30 @@
                               (pr-report-as (ref id)
                                             report-kind/fixed
                                             none
-                                            (some (str first-sha)))))
+                                            (some (str head)))))
     id))
+
+(type review-end-reasons
+  (fn ((ref settings))
+    (vec (option string))))
+
+(defn review-end-reasons (settings)
+  (let (connection (unwrap-ok (open (as-str (:database-path settings))))
+        rows (unwrap-ok (query (ref connection)
+                               "SELECT end_reason FROM sessions WHERE kind = 'review' ORDER BY id"
+                               (ref (vec)))))
+    (unwrap-ok (rows->values (ref rows)
+                 (fn (row) (optional-text-cell row 0))))))
 
 (deftest a-fixed-report-at-the-current-head-keeps-the-live-review
   (let (settings (scratch-ledger "review-kept-on-same-head")
-        id (reviewed-build-reported-fixed-at-its-head (ref settings)))
+        id (reviewed-build-reported-fixed-at (ref settings) first-sha))
     (assert (ok? (record-review
                    (ref settings)
                    (review-as (ref id) "r1" verdict/approve first-sha))))))
+
+(deftest a-fixed-report-at-a-new-head-ends-the-live-review-as-superseded
+  (let (settings (scratch-ledger "review-superseded-on-new-head")
+        _ (reviewed-build-reported-fixed-at (ref settings) second-sha))
+    (assert (= (review-end-reasons (ref settings))
+               (vec (some (str "superseded")))))))
