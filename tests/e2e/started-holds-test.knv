@@ -1,0 +1,111 @@
+(use json/value field json json->items json->text)
+
+(use support/rmap database-with-roadmap reported-done
+                  research-id run-rmap text-at)
+
+(defstruct held-ledger
+  :database string
+  :build string
+  :dependency string)
+
+(defn held-ledger (name)
+  (let (database (database-with-roadmap name)
+        dependency (research-id (clone database))
+        build (build-id (ref database)))
+    (succeeds (ref database)
+              (vec "item" "claim" (as-str build) "--session" "w1"))
+    (succeeds (ref database)
+              (vec "dep" "add" (as-str build) (as-str dependency)))
+    (->held-ledger :database database
+                   :build build
+                   :dependency dependency)))
+
+(defn build-id (database)
+  (text-at (ref (run-rmap (clone database)
+                          (vec "item" "add" "--roadmap"
+                               "road" "--title" "b" "--kind"
+                               "build" "--description"
+                               "a spec" "--criterion"
+                               "a criterion")))
+           "item" "id"))
+
+(defn succeeds (database args)
+  (assert (= (:exit-code (run-rmap (clone database) args))
+             0)))
+
+(type delivered
+  (fn ((ref held-ledger)) unit))
+
+(defn delivered (ledger)
+  (succeeds (ref (:database ledger))
+            (vec "item" "claim"
+                 (as-str (:dependency ledger))
+                 "--session" "s1"))
+  (reported-done (ref (:database ledger))
+                 (ref (:dependency ledger)))
+  (succeeds (ref (:database ledger))
+            (vec "item" "close" (as-str (:dependency ledger)))))
+
+(type build-actions
+  (fn ((ref held-ledger)) (vec string)))
+
+(defn build-actions (ledger)
+  (let (reply (run-rmap (clone (:database ledger))
+                        (vec "next"))
+        entries (unwrap (json->items (ref (unwrap (field (ref (:json reply))
+                                                         "next"))))))
+    (-> entries iter
+        (find (fn (entry)
+                (= (text-field entry "item")
+                   (some (clone (:build ledger))))))
+        (map-some (fn (entry) (action-names entry)))
+        (unwrap-or (vec)))))
+
+(defn action-names (entry)
+  (-> (field entry "actions")
+      unwrap json->items unwrap iter
+      (map (fn (action)
+             (unwrap (text-field action "action"))))
+      collect))
+
+(type text-field
+  (fn ((ref json) (ref str))
+    (option string)))
+
+(defn text-field (value key)
+  (then-some (field value key)
+    (fn (present) (json->text present))))
+
+(defn ready-ids (database)
+  (let (reply (run-rmap database (vec "ready")))
+    (collect (map (iter (unwrap (json->items (unwrap (field (:json reply)
+                                                            "ready")))))
+                  (fn (item)
+                    (unwrap (json->text (unwrap (field item "id")))))))))
+
+(deftest a-dispatched-item-after-an-unfinished-item-keeps-its-claim
+  (let (ledger (held-ledger "started-hold-claim")
+        reply (run-rmap (clone (:database ledger))
+                        (vec "item" "show" (as-str (:build ledger)))))
+    (assert (= (text-at (ref reply) "item" "status")
+               (str "dispatched")))
+    (assert (= (text-at (ref reply) "item" "claimed_by")
+               (str "w1")))))
+
+(deftest next-lists-only-a-wait-for-a-held-started-item
+  (let (ledger (held-ledger "started-hold-wait"))
+    (assert (= (build-actions (ref ledger))
+               (vec (str "wait"))))))
+
+(deftest a-held-started-item-takes-no-capacity-slot
+  (let (ledger (held-ledger "started-hold-capacity"))
+    (succeeds (ref (:database ledger))
+              (vec "roadmap" "set" "road" "--max-active" "1"))
+    (assert (= (ready-ids (clone (:database ledger)))
+               (vec (clone (:dependency ledger)))))))
+
+(deftest next-lists-a-resume-once-the-dependency-is-delivered
+  (let (ledger (held-ledger "started-hold-resume"))
+    (delivered (ref ledger))
+    (assert (= (build-actions (ref ledger))
+               (vec (str "resume"))))))
