@@ -1,10 +1,24 @@
 (use ledger/model kind)
 (use ledger/model status)
 (use ledger/api ->item-id)
-(use ledger/state drop-item show-item)
+(use ledger/state drop-item list-items show-item)
 
 (use support/ledger added-id item-draft refusal-code-of
                     scratch-ledger)
+
+(defn dropped-child (settings epic)
+  (let (child (added-id settings (child-draft epic)))
+    (assert (ok? (drop-item settings (clone child) (str "obsolete"))))
+    child))
+
+(defn closing-of (settings id)
+  (clone (:closed-at (:item (unwrap-ok (show-item settings id))))))
+
+(defn listed-closing (settings id)
+  (-> (unwrap-ok (list-items settings none))
+      iter
+      (find (fn (item) (= (:id item) id)))
+      (then-some (fn (item) (clone (:closed-at item))))))
 
 (defn child-draft (epic)
   (assoc (item-draft kind/research)
@@ -55,3 +69,29 @@
         research (added-id (ref settings) (item-draft kind/research)))
     (assert (empty? (:children (unwrap-ok (show-item (ref settings)
                                                      research)))))))
+
+(deftest a-finished-epic-shows-the-latest-close-time-of-its-children
+  (let (settings (scratch-ledger "finished-epic-closed-at")
+        epic (added-id (ref settings) (item-draft kind/epic))
+        _first (dropped-child (ref settings) (ref epic))
+        last (dropped-child (ref settings) (ref epic))
+        shown (:item (unwrap-ok (show-item (ref settings) (clone epic)))))
+    (assert (= (:status shown) status/merged))
+    (assert (= (:closed-at shown)
+               (closing-of (ref settings) last)))))
+
+(deftest a-finished-epic-is-listed-with-its-close-time
+  (let (settings (scratch-ledger "finished-epic-listed-closed-at")
+        epic (added-id (ref settings) (item-draft kind/epic))
+        child (dropped-child (ref settings) (ref epic)))
+    (assert (= (listed-closing (ref settings) (ref epic))
+               (closing-of (ref settings) child)))))
+
+(deftest an-unfinished-epic-shows-no-close-time
+  (let (settings (scratch-ledger "unfinished-epic-closed-at")
+        epic (added-id (ref settings) (item-draft kind/epic))
+        _dropped (dropped-child (ref settings) (ref epic))
+        _open (added-id (ref settings)
+                        (child-draft (ref epic))))
+    (assert (= (:closed-at (:item (unwrap-ok (show-item (ref settings) epic))))
+               none))))
