@@ -1,0 +1,125 @@
+(use ledger/api/decision ->acceptance option-choice)
+(use ledger/delivery-api record-head record-review)
+(use ledger/state close-item)
+(use ledger/model status)
+(use ledger/model/pull-requests verdict)
+(use ledger/operations/decisions propose-decision)
+
+(use ledger/operations/decision-moves accept-decision
+                                      reject-decision)
+
+(use support/build-moves advance approved-in-review-build
+                         in-review-claimed-build)
+
+(use support/pull-requests review-as review-start-as
+                           reviewed)
+
+(use support/shas first-sha second-sha)
+(use support/decisions proposal-in)
+(use support/item-moves reported-research)
+(use support/ledger roadmap-name scratch-ledger)
+(use support/ledger-reads refusal-code-of)
+
+(defn rejected-raised-by (settings item)
+  (let (id (raised-by settings item none))
+    (unwrap-ok (reject-decision settings (clone id) (str "Not now.")))
+    id))
+
+(defn raised-by (settings item supersedes)
+  (clone (:id (unwrap-ok (propose-decision settings
+                                           (assoc (proposal-in roadmap-name)
+                                                  :item (some (clone item))
+                                                  :supersedes supersedes))))))
+
+(defn accepted (settings id)
+  (unwrap-ok (accept-decision settings
+                              (clone id)
+                              (->acceptance :option (option-choice/by-number 1)
+                                            :justification (str "Because.")
+                                            :consequences (str "Go on."))))
+  id)
+
+(deftest a-build-in-review-moves-to-merging-only-once-approved
+  (let (settings (scratch-ledger "merge-needs-approval")
+        id (in-review-claimed-build (ref settings)))
+    (assert (= (refusal-code-of
+                 (advance (ref settings) (clone id) status/merging))
+               (some (str "not-approved"))))
+    (reviewed (ref settings)
+              (ref id)
+              "r1" verdict/approve first-sha)
+    (assert (ok? (advance (ref settings) id status/merging)))))
+
+(deftest a-change-request-while-merging-is-recorded-and-blocks-the-close
+  (let (settings (scratch-ledger "close-held-by-changes")
+        id (approved-in-review-build (ref settings)))
+    (review-start-as (ref settings) (ref id) "r2")
+    (assert (ok? (advance (ref settings) (clone id) status/merging)))
+    (assert (ok? (record-review
+                   (ref settings)
+                   (review-as (ref id) "r2" verdict/changes first-sha))))
+    (assert (= (refusal-code-of (close-item (ref settings) (clone id)))
+               (some (str "not-approved"))))))
+
+(deftest a-change-request-holds-the-build-in-review
+  (let (settings (scratch-ledger "merge-held-by-changes")
+        id (approved-in-review-build (ref settings)))
+    (reviewed (ref settings)
+              (ref id)
+              "r2" verdict/changes first-sha)
+    (assert (= (refusal-code-of (advance (ref settings) id status/merging))
+               (some (str "not-approved"))))))
+
+(deftest a-recorded-head-voids-the-approval-of-the-older-head
+  (let (settings (scratch-ledger "merge-old-head")
+        id (approved-in-review-build (ref settings)))
+    (assert (ok? (record-head (ref settings)
+                              (clone id)
+                              (str second-sha))))
+    (assert (= (refusal-code-of (advance (ref settings) id status/merging))
+               (some (str "not-approved"))))))
+
+(deftest an-approval-counts-again-when-the-head-returns-to-its-sha
+  (let (settings (scratch-ledger "merge-head-returns")
+        id (approved-in-review-build (ref settings)))
+    (assert (ok? (record-head (ref settings)
+                              (clone id)
+                              (str second-sha))))
+    (assert (ok? (record-head (ref settings)
+                              (clone id)
+                              (str first-sha))))
+    (assert (ok? (advance (ref settings) id status/merging)))))
+
+(deftest a-build-cannot-merge-while-a-decision-it-raised-is-proposed
+  (let (settings (scratch-ledger "merge-held-by-proposed")
+        id (approved-in-review-build (ref settings)))
+    (raised-by (ref settings) (ref id) none)
+    (assert (= (refusal-code-of
+                 (advance (ref settings) (clone id) status/merging))
+               (some (str "decisions-pending"))))))
+
+(deftest a-rejected-raised-decision-holds-the-merge-until-a-successor-is-accepted
+  (let (settings (scratch-ledger "merge-held-by-rejected")
+        id (approved-in-review-build (ref settings))
+        rejected (rejected-raised-by (ref settings) (ref id))
+        successor (raised-by (ref settings)
+                             (ref id)
+                             (some rejected)))
+    (assert (= (refusal-code-of
+                 (advance (ref settings) (clone id) status/merging))
+               (some (str "decisions-pending"))))
+    (accepted (ref settings) successor)
+    (assert (ok? (advance (ref settings) id status/merging)))))
+
+(deftest a-research-item-cannot-close-while-a-decision-it-raised-is-rejected
+  (let (settings (scratch-ledger "close-held-by-rejected")
+        id (reported-research (ref settings)))
+    (rejected-raised-by (ref settings) (ref id))
+    (assert (= (refusal-code-of (close-item (ref settings) (clone id)))
+               (some (str "decisions-pending"))))))
+
+(deftest a-build-moves-to-fixing-while-a-decision-it-raised-is-proposed
+  (let (settings (scratch-ledger "fixing-not-held")
+        id (approved-in-review-build (ref settings)))
+    (raised-by (ref settings) (ref id) none)
+    (assert (ok? (advance (ref settings) id status/fixing)))))

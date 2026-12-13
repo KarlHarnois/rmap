@@ -1,0 +1,97 @@
+(use ledger/api ->session end-reason)
+(use ledger/api/item ->claim-request)
+(use ledger/state claim-item end-session)
+(use ledger/model kind)
+(use support/repositories repository-with-origin-head)
+(use support/pull-requests review-start-as)
+(use support/build-moves claim-of in-review-claimed-build)
+(use support/claim-sessions live-session research-claim)
+(use support/session-rows end-reasons)
+
+(use support/item-drafts added-id blocked-research
+                         item-draft research)
+
+(use support/item-moves claim-by claimed)
+(use support/ledger scratch-ledger)
+(use support/ledger-reads all-events refusal-code-of)
+
+(deftest claiming-an-epic-is-refused
+  (let (settings (scratch-ledger "claim-epic")
+        epic (added-id (ref settings) (item-draft kind/epic)))
+    (assert (= (refusal-code-of
+                 (claim-item (ref settings) epic (claim-by "worker")))
+               (some (str "epic-status-computed"))))))
+
+(deftest claiming-an-item-with-a-live-worker-is-refused
+  (let (settings (scratch-ledger "claim-twice")
+        item (claimed (ref settings)
+                      (research (ref settings)))
+        logged (len (unwrap-ok (all-events (ref settings)))))
+    (assert (= (refusal-code-of
+                 (claim-item (ref settings) item (claim-by "other")))
+               (some (str "worker-session-live"))))
+    (assert (= (len (unwrap-ok (all-events (ref settings))))
+               logged))))
+
+(deftest claiming-a-blocked-item-is-refused
+  (let (settings (scratch-ledger "claim-blocked")
+        blocker (research (ref settings))
+        blocked (blocked-research (ref settings) blocker))
+    (assert (= (refusal-code-of
+                 (claim-item (ref settings) blocked (claim-by "worker")))
+               (some (str "not-ready"))))))
+
+(deftest a-claim-defaults-the-branch-to-the-session-name
+  (let (settings (scratch-ledger "claim-defaults"))
+    (assert (= (research-claim (ref settings) (claim-by "s1"))
+               (live-session "s1" "s1" "main")))))
+
+(deftest a-claim-takes-its-default-base-from-origin-head
+  (let (settings (assoc (scratch-ledger "claim-origin-head")
+                        :repository (repository-with-origin-head
+                                      "claim-origin-head"
+                                      "trunk")))
+    (assert (= (research-claim (ref settings) (claim-by "s1"))
+               (live-session "s1" "s1" "trunk")))))
+
+(deftest a-claim-keeps-the-branch-and-base-it-is-given
+  (let (settings (scratch-ledger "claim-flags"))
+    (assert (= (research-claim (ref settings)
+                               (->claim-request :session (->session :name (str "s1"))
+                                                :branch (some (str "feature"))
+                                                :base (some (str "release"))))
+               (live-session "s1" "feature" "release")))))
+
+(deftest a-claim-under-the-name-of-a-live-session-is-refused
+  (let (settings (scratch-ledger "claim-session-busy")
+        first (research (ref settings))
+        second (research (ref settings)))
+    (assert (ok? (claim-item (ref settings) first (claim-by "s1"))))
+    (assert (= (refusal-code-of
+                 (claim-item (ref settings) second (claim-by "s1")))
+               (some (str "session-busy"))))))
+
+(deftest a-claim-under-the-name-of-a-live-review-session-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "claim-review-name-busy")
+        under-review (in-review-claimed-build (ref settings))
+        item (research (ref settings)))
+    (review-start-as (ref settings) (ref under-review) "r1")
+    (let (logged (len (unwrap-ok (all-events (ref settings)))))
+      (assert (= (refusal-code-of
+                   (claim-item (ref settings) item (claim-by "r1")))
+                 (some (str "session-busy"))))
+      (assert (= (len (unwrap-ok (all-events (ref settings))))
+                 logged))
+      (assert (= (end-reasons (ref settings))
+                 (vec none))))))
+
+(deftest a-name-is-free-again-once-its-session-ends
+  (let (settings (scratch-ledger "claim-name-reused")
+        first (research (ref settings))
+        second (research (ref settings)))
+    (assert (ok? (claim-item (ref settings) first (claim-by "s1"))))
+    (assert (ok? (end-session (ref settings)
+                              (->session :name (str "s1"))
+                              end-reason/abandoned)))
+    (assert (= (claim-of (claim-item (ref settings) second (claim-by "s1")))
+               (live-session "s1" "s1" "main")))))
