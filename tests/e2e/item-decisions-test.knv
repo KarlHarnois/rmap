@@ -1,0 +1,86 @@
+(use json/value copy-of field json json->int json->items
+                json->text)
+
+(use support/rmap database-with-roadmap run-rmap
+                  run-rmap-text)
+
+(use support/decision-commands added-build blocking-decision
+                               raised-decision)
+
+(defn shown-decisions (database item)
+  (unwrap (json->items (ref (copy-of (unwrap (field (ref (:json (shown database
+                                                                       item)))
+                                                    "decisions")))))))
+
+(defn shown (database item)
+  (run-rmap database (vec "item" "show" (as-str item))))
+
+(defn text-shown (database item)
+  (clone (:stdout
+           (run-rmap-text
+             (vec "--db" (as-str database) "item" "show" (as-str item))))))
+
+(defn link-and-status (decision)
+  (pair (text-of decision "link") (text-of decision "status")))
+
+(defn text-of (value key)
+  (unwrap (json->text (ref (unwrap (field value key))))))
+
+(type chosen-option
+  (fn ((ref json)) json))
+
+(defn chosen-option (decision)
+  (copy-of (unwrap (field decision "chosen_option"))))
+
+(defn accept (database decision)
+  (assert (= (:exit-code (run-rmap database
+                                   (vec "decision" "accept"
+                                        (as-str decision)
+                                        "--option" "2"
+                                        "--justification"
+                                        "Speed"
+                                        "--consequences"
+                                        "Run Redis")))
+             0)))
+
+(deftest item-show-lists-the-decisions-it-raised-and-waits-on
+  (let (database (database-with-roadmap "e2e-item-decisions")
+        item (added-build (clone database))
+        raised (raised-decision (clone database)
+                                "e2e-item-decisions-raised"
+                                (ref item))
+        blocking (blocking-decision (clone database)
+                                    "e2e-item-decisions-blocks"
+                                    (ref item))
+        decisions (shown-decisions (clone database) (clone item)))
+    (assert (= (collect (map (iter decisions)
+                          (fn (decision) (text-of decision "id"))))
+               (vec (clone raised) blocking)))
+    (assert (= (collect (map (iter decisions) link-and-status))
+               (vec (pair (str "raised") (str "proposed"))
+                    (pair (str "blocks") (str "proposed")))))
+    (assert (contains? (as-str (text-shown database item))
+                       (as-str (str "\n\nDecisions:\n  "
+                                    raised
+                                    "  raised  proposed  "))))))
+
+(deftest item-show-names-the-chosen-option-of-an-accepted-decision
+  (let (database (database-with-roadmap "e2e-item-decisions-chosen")
+        item (added-build (clone database))
+        raised (raised-decision (clone database)
+                                "e2e-item-decisions-chosen-doc"
+                                (ref item)))
+    (accept (clone database) raised)
+    (let (decisions (shown-decisions database item)
+          chosen (chosen-option (unwrap (first (ref decisions)))))
+      (assert (= (json->int (ref (unwrap (field (ref chosen) "number"))))
+                 (some 2)))
+      (assert (= (text-of (ref chosen) "title")
+                 (str "Redis"))))))
+
+(deftest item-show-without-linked-decisions-lists-none
+  (let (database (database-with-roadmap "e2e-item-decisions-none")
+        item (added-build (clone database)))
+    (assert (empty? (shown-decisions (clone database) (clone item))))
+    (assert (not (contains? (as-str (text-shown database item))
+                            "Decisions:")))))
