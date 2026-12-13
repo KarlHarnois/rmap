@@ -1,17 +1,18 @@
 (use ledger/model ->session kind status)
 
 (use ledger/model/notice-kinds ->notice-kind
+                               fix-round-start-notice-kind
                                resume-notice-kind)
 
 (use ledger/core/actions action actor planned-by)
 (use ledger/core/next-entry ->next-item next-entry)
 (use ledger/core/worker-notices worker-recipients)
-(use support/items id-of roadmap-of work-item)
+(use support/items claimed roadmap-of work-item)
 
 (defn recipients-of (kind planned id)
   (worker-recipients (ref kind)
                      (ref (entries-with planned))
-                     (ref (id-of id))))
+                     (ref (work-item id kind/build status/dispatched))))
 
 (defn entries-with (planned)
   (vec (next-entry/listed-item
@@ -25,23 +26,40 @@
               (some (->session :name (str "w1")))
               none))
 
+(defn claimant-recipients (item)
+  (worker-recipients (ref (fix-round-start-notice-kind))
+                     (ref (vec))
+                     (ref item)))
+
 (deftest a-resume-notice-may-go-to-the-session-of-the-resume
   (assert (= (recipients-of (resume-notice-kind)
                             (worker-action action/resume)
                             "rm-0001")
-             (vec (->session :name (str "w1"))))))
+             (some (vec (->session :name (str "w1")))))))
 
 (deftest a-resume-notice-goes-to-no-session-of-another-action
-  (assert (empty? (recipients-of (resume-notice-kind)
-                                 (worker-action action/work)
-                                 "rm-0001"))))
+  (assert (= (recipients-of (resume-notice-kind)
+                            (worker-action action/work)
+                            "rm-0001")
+             (some (vec)))))
 
-(deftest a-kind-outside-the-worker-notices-goes-to-no-worker
-  (assert (empty? (recipients-of (->notice-kind :value (str "stall"))
-                                 (worker-action action/resume)
-                                 "rm-0001"))))
+(deftest a-kind-outside-the-worker-notices-is-no-worker-kind
+  (assert (none? (recipients-of (->notice-kind :value (str "stall"))
+                                (worker-action action/resume)
+                                "rm-0001"))))
 
 (deftest a-resume-on-another-item-names-no-worker
-  (assert (empty? (recipients-of (resume-notice-kind)
-                                 (worker-action action/resume)
-                                 "rm-0002"))))
+  (assert (= (recipients-of (resume-notice-kind)
+                            (worker-action action/resume)
+                            "rm-0002")
+             (some (vec)))))
+
+(deftest a-fix-round-start-notice-goes-to-the-claiming-session
+  (assert (= (claimant-recipients
+               (claimed (work-item "rm-0001" kind/build status/fixing)))
+             (some (vec (->session :name (str "worker")))))))
+
+(deftest a-fix-round-start-notice-about-an-unclaimed-item-names-no-worker
+  (assert (= (claimant-recipients
+               (work-item "rm-0001" kind/build status/fixing))
+             (some (vec)))))
