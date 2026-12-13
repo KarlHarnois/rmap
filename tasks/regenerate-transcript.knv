@@ -1,0 +1,38 @@
+(module
+  "Rewrites every snapshot of the transcript test from the output of the current rmap. Run it only when a change is meant to alter output.")
+
+(use process/command ->command command-output run-command)
+
+(def snapshot-directory "tests/fixtures/transcript")
+
+(def snapshot-extension ".txt")
+
+(def test-command
+  (vec "RMAP_TRANSCRIPT_REGENERATE=1" "knave" "test"
+       "--filter" "e2e/transcript-test/"))
+
+(def remove-snapshots
+  (rust "std::fs::read_dir({0}).map_err(|failure| failure.to_string()).and_then(|entries| entries.filter_map(|entry| entry.ok()).map(|entry| entry.path()).filter(|path| path.to_string_lossy().ends_with({1})).try_for_each(|path| std::fs::remove_file(path).map_err(|failure| failure.to_string())))"
+    (fn ((ref str) (ref str))
+      (result unit string))))
+
+(deftask regenerate-transcript ()
+  (match (regenerate)
+    ((ok _)
+     (println (str "wrote the snapshots in " snapshot-directory)))
+    ((err failure) (eprintln failure) (exit 1))))
+
+(defn regenerate ()
+  (let-try (_ (remove-snapshots snapshot-directory snapshot-extension)
+            output (run-command (ref (->command :program (str "env")
+                                                :args (collect (map (iter test-command)
+                                                                    str))))))
+    (test-result output)))
+
+(type test-result
+  (fn (command-output) (result unit string)))
+
+(defn test-result (output)
+  (if (= (:code output) 0)
+    (ok (do))
+    (err (str (:stdout output) (:stderr output)))))
