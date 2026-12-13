@@ -1,0 +1,81 @@
+(use json/value copy-of field json json->items)
+
+(use support/export-json listed record-approved?
+                         record-ready? record-text
+                         same-field?)
+
+(use support/rmap run-rmap)
+
+(export blocked-entry-with exported-item-blocked-by
+        pull-request-with-approval ready-listed?
+        ready-record same-as-pr-show? same-blockage?
+        stale-pull-request)
+
+(type same-as-pr-show? (fn (string json) bool))
+
+(defn same-as-pr-show? (database record)
+  (let (id (record-text (ref record) "item")
+        shown (:json (run-rmap (clone database)
+                               (vec "pr" "show" (as-str id))))
+        pull-request (unwrap (field (copy-of shown) "pull_request")))
+    (and (same-field? (ref record) (ref pull-request) "approved")
+         (same-field? (ref record) (ref pull-request) "approval"))))
+
+(defn pull-request-with-approval (document wanted)
+  (unwrap (map-some (find (iter (listed (copy-of document) "pull_requests"))
+                      (fn (record)
+                        (= (record-approved? record) wanted)))
+                    copy-of)))
+
+(defn stale-pull-request (document)
+  (unwrap (map-some (find (iter (listed (copy-of document) "pull_requests"))
+                      (fn (record)
+                        (and (not (record-approved? record))
+                             (has-stale-heads? record))))
+                    copy-of)))
+
+(defn exported-item-blocked-by (document key)
+  (unwrap (map-some (find (iter (listed (copy-of document) "items"))
+                      (fn (record)
+                        (> (len (unwrap (json->items
+                                          (ref (unwrap (field (copy-of record)
+                                                              key))))))
+                           0)))
+                    copy-of)))
+
+(defn blocked-entry-with (ready key)
+  (unwrap (map-some (find (iter (listed (copy-of ready) "blocked"))
+                      (fn (entry)
+                        (> (len (unwrap (json->items
+                                          (ref (unwrap (field (copy-of entry)
+                                                              key))))))
+                           0)))
+                    copy-of)))
+
+(defn ready-record (document)
+  (unwrap (map-some (find (iter (listed (copy-of document) "items"))
+                      (fn (record) (record-ready? record)))
+                    copy-of)))
+
+(type ready-listed?
+  (fn ((ref json) string) bool))
+
+(defn ready-listed? (ready id)
+  (some? (find (iter (listed (copy-of ready) "ready"))
+           (fn (record)
+             (= (record-text record "id") (clone id))))))
+
+(type same-blockage? (fn (json json) bool))
+
+(defn same-blockage? (item blocked)
+  (and (same-field? (ref item) (ref blocked) "paused")
+       (same-field? (ref item) (ref blocked) "blockers")
+       (same-field? (ref item) (ref blocked) "dropped_blockers")
+       (same-field? (ref item) (ref blocked) "blocking_decisions")
+       (same-field? (ref item) (ref blocked) "external_blockers")))
+
+(defn has-stale-heads? (record)
+  (let (approval (unwrap (field (copy-of record) "approval")))
+    (> (len (unwrap (json->items (ref (unwrap (field approval
+                                                     "stale_heads"))))))
+       0)))
