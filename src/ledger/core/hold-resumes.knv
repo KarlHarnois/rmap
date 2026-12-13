@@ -1,0 +1,60 @@
+(module
+  "Adds a resume, taken by the claiming session, for a started item whose hold has cleared while it kept the status and the session it had when the hold came.")
+
+(use ledger/model item session)
+(use ledger/model/held-starts held-start)
+(use ledger/core/actions action next-action planned)
+(use ledger/core/claims claimed-by?)
+
+(export with-hold-resumes)
+
+(type with-hold-resumes
+  (fn ((vec next-action)
+       (ref (vec held-start))
+       (ref item))
+    (vec next-action)))
+
+(defn with-hold-resumes (actions held-starts item)
+  (match (resumed-session held-starts item)
+    ((some session) (with-resume actions session))
+    (none actions)))
+
+(type resumed-session
+  (fn ((ref (vec held-start)) (ref item))
+    (option session)))
+
+(defn resumed-session (held-starts item)
+  (-> held-starts iter
+      (find (fn (held) (resumes? held item)))
+      (map-some (fn (held) (clone (:session held))))))
+
+(type resumes?
+  (fn ((ref held-start) (ref item)) bool))
+
+(defn resumes? (held item)
+  (and (= (ref (:item held)) (ref (:id item)))
+       (= (:status held) (:status item))
+       (claimed-by? (ref (:claim item))
+                    (ref (:session held)))))
+
+(type with-resume
+  (fn ((vec next-action) session)
+    (vec next-action)))
+
+(defn with-resume (actions session)
+  (if (resumed? (ref actions) (ref session))
+    actions
+    (let (listed actions)
+      (push! listed (planned action/resume (some session) none))
+      listed)))
+
+(type resumed?
+  (fn ((ref (vec next-action)) (ref session))
+    bool))
+
+(defn resumed? (actions session)
+  (any? (iter actions)
+    (fn (planned)
+      (and (= (:action planned) action/resume)
+           (= (ref (:session planned))
+              (ref (some (clone session))))))))
