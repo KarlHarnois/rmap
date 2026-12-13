@@ -1,0 +1,67 @@
+(use json/value copy-of field json->int same?)
+
+(use support/export-json capacity-field listed record-ready?
+                         record-text)
+
+(use support/export-ledger export-database export-reply)
+
+(use support/export-lookups blocked-entry-with
+                            exported-item-blocked-by
+                            exported-item-with-id
+                            pull-request-with-approval
+                            ready-listed? ready-record
+                            same-as-pr-show? same-blockage?
+                            stale-pull-request)
+
+(use support/export-research claim)
+
+(use support/rmap database-with-roadmap research-id
+                  run-rmap)
+
+(deftest the-export-matches-pr-show-on-approval
+  (let (database (export-database "e2e-export-approval")
+        document (:json (export-reply (clone database)))
+        approved (pull-request-with-approval document true)
+        stale (stale-pull-request document))
+    (assert (same-as-pr-show? (clone database) approved))
+    (assert (same-as-pr-show? database stale))))
+
+(deftest the-export-matches-ready-on-readiness
+  (let (database (export-database "e2e-export-readiness")
+        document (:json (export-reply (clone database)))
+        ready-doc (:json (run-rmap database (vec "ready")))
+        ready (ready-record document)
+        dep-item (exported-item-blocked-by document "blockers")
+        dep-entry (blocked-entry-with ready-doc "blockers")
+        decision-item (exported-item-blocked-by document "blocking_decisions")
+        decision-entry (blocked-entry-with ready-doc "blocking_decisions"))
+    (assert (ready-listed? ready-doc (record-text (ref ready) "id")))
+    (assert (same-blockage? (copy-of (ref dep-item)) dep-entry))
+    (assert (same-blockage? (copy-of (ref decision-item))
+                            decision-entry))
+    (assert (not (record-ready? (ref dep-item))))
+    (assert (not (record-ready? (ref decision-item))))))
+
+(deftest the-export-carries-a-cap-on-items-and-roadmaps
+  (let (database (database-with-roadmap "e2e-export-cap")
+        first-item (research-id (clone database))
+        second-item (research-id (clone database))
+        third-item (research-id (clone database))
+        _cap (run-rmap (clone database)
+                       (vec "roadmap" "set" "road" "--max-active" "2"))
+        _first (claim (clone database) first-item "s1")
+        _second (claim (clone database) second-item "s2")
+        document (:json (export-reply (clone database)))
+        ready-doc (:json (run-rmap (clone database) (vec "ready")))
+        held (exported-item-with-id document (str third-item))
+        ready-blocked (unwrap (first (listed (copy-of ready-doc) "blocked")))
+        roadmap (unwrap (first (listed (copy-of document) "roadmaps"))))
+    (assert (not (record-ready? (ref held))))
+    (assert (= (json->int (ref (unwrap (field (copy-of roadmap) "max_active"))))
+               (some 2)))
+    (assert (same? (ref (unwrap (field (copy-of held) "capacity")))
+                   (ref (unwrap (field (copy-of ready-blocked) "capacity")))))
+    (assert (= (json->int (ref (capacity-field held "active")))
+               (some 2)))
+    (assert (= (json->int (ref (capacity-field held "max_active")))
+               (some 2)))))
