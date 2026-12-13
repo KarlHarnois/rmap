@@ -1,14 +1,16 @@
 (module
-  "Answers which items an item comes after are still unfinished, and which of them were dropped.")
+  "Answers which items an item comes after are still unfinished, and which items it or its epic comes after were dropped.")
 
 (use ledger/model item item-id snapshot status)
 
 (use ledger/core/index delivered-id? indexed-status
                        ledger-index)
 
-(use ledger/core/snapshot blocked-by)
+(use ledger/core/snapshot blocked-by find-item)
+(use ledger/core/collections distinct)
 
-(export dropped-id? waiting-blockers)
+(export dropped-blockers own-dropped-blockers
+        waiting-blockers)
 
 (type waiting-blockers
   (fn ((ref snapshot)
@@ -21,8 +23,61 @@
                   (fn (id) (waiting-on? index id)))
                 clone)))
 
-(defn dropped-id? (index id)
-  (= (indexed-status index id) (some status/dropped)))
+(type dropped-blockers
+  (fn ((ref snapshot)
+       (ref ledger-index)
+       (ref item))
+    (vec item-id)))
+
+(defn dropped-blockers (snapshot index item)
+  (let (dropped (own-dropped-blockers snapshot index item))
+    (for-each (epic-dropped-blockers snapshot index item)
+      (fn (id) (push! dropped (clone id))))
+    (in-id-order (distinct (ref dropped)))))
+
+(type own-dropped-blockers
+  (fn ((ref snapshot)
+       (ref ledger-index)
+       (ref item))
+    (vec item-id)))
+
+(defn own-dropped-blockers (snapshot index item)
+  (collect (map (filter (iter (blocked-by snapshot (ref (:id item))))
+                  (fn (id) (dropped-id? index id)))
+                clone)))
+
+(type epic-dropped-blockers
+  (fn ((ref snapshot)
+       (ref ledger-index)
+       (ref item))
+    (vec item-id)))
+
+(defn epic-dropped-blockers (snapshot index item)
+  (match (epic-of snapshot item)
+    ((some epic)
+     (own-dropped-blockers snapshot index (ref epic)))
+    (none (vec))))
+
+(type epic-of
+  (fn ((ref snapshot) (ref item))
+    (option item)))
+
+(defn epic-of (snapshot item)
+  (match (ref (:parent item))
+    ((some epic) (find-item snapshot epic))
+    (none none)))
+
+(type in-id-order
+  (fn ((vec item-id)) (vec item-id)))
+
+(defn in-id-order (ids)
+  (let (sorted ids)
+    (sort-by! sorted
+      (fn (id) (clone (:value id))))
+    sorted))
 
 (defn waiting-on? (index id)
   (not (or (delivered-id? index id) (dropped-id? index id))))
+
+(defn dropped-id? (index id)
+  (= (indexed-status index id) (some status/dropped)))
