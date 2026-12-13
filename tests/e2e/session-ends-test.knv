@@ -1,0 +1,67 @@
+(use json/value field json->text null?)
+
+(use support/rmap database-with-roadmap error-code
+                  research-id run-rmap text-at)
+
+(defn claimed-research (database session)
+  (let (item (research-id (clone database)))
+    (assert (= (:exit-code
+                 (run-rmap
+                   (clone database)
+                   (vec "item" "claim" (as-str item) "--session" session)))
+               0))
+    item))
+
+(defn end-session (database session reason)
+  (run-rmap (clone database)
+            (vec "session" "end" session "--reason" reason)))
+
+(defn claimant-null? (reply)
+  (null? (ref (unwrap (field (unwrap (field (ref (:json reply)) "item"))
+                             "claimed_by")))))
+
+(deftest ending-a-live-session-replies-with-the-item-unclaimed
+  (let (database (database-with-roadmap "e2e-session-end-live")
+        item (claimed-research (ref database) "s1")
+        reply (end-session (ref database) "s1" "abandoned"))
+    (assert (= (:exit-code reply) 0))
+    (assert (claimant-null? (ref reply)))
+    (assert (claimant-null? (ref (run-rmap (clone database)
+                                           (vec "item" "show" (as-str item))))))
+    (assert (= (text-at (ref reply) "session" "name")
+               (str "s1")))
+    (assert (= (json->text (unwrap (field (ref (:json reply)) "reason")))
+               (some (str "abandoned"))))))
+
+(deftest ending-a-live-session-records-the-chosen-reason
+  (let (database (database-with-roadmap "e2e-session-end-reason")
+        _ (claimed-research (ref database) "s1")
+        reply (end-session (ref database) "s1" "finished"))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (json->text (unwrap (field (ref (:json reply)) "reason")))
+               (some (str "finished"))))))
+
+(deftest an-unknown-reason-is-a-usage-error
+  (let (database (database-with-roadmap "e2e-session-end-bad-reason")
+        _ (claimed-research (ref database) "s1")
+        reply (end-session (ref database) "s1" "bogus"))
+    (assert (= (:exit-code reply) 2))
+    (assert (= (error-code (ref reply))
+               (str "usage")))))
+
+(deftest ending-an-ended-session-is-refused-as-not-live
+  (let (database (database-with-roadmap "e2e-session-end-ended")
+        _ (claimed-research (ref database) "s1"))
+    (assert (= (:exit-code (end-session (ref database) "s1" "abandoned"))
+               0))
+    (let (reply (end-session (ref database) "s1" "abandoned"))
+      (assert (= (:exit-code reply) 1))
+      (assert (= (error-code (ref reply))
+                 (str "session-not-live"))))))
+
+(deftest ending-an-unknown-session-is-refused-as-not-live
+  (let (database (database-with-roadmap "e2e-session-end-unknown")
+        reply (end-session (ref database) "ghost" "abandoned"))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "session-not-live")))))
