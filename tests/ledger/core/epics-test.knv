@@ -1,10 +1,36 @@
-(use ledger/model status)
-(use ledger/core/epics epic-status)
+(use ledger/model ->timestamp status)
+(use ledger/core/epics ->shown-state epic-state)
+
+(defn closed (status at)
+  (->shown-state :status status
+                 :closed-at (some (->timestamp :value (str at)))))
+
+(defn unclosed (status)
+  (->shown-state :status status :closed-at none))
+
+(defn state-with-children (children)
+  (epic-state (some (ref children))))
 
 (deftest an-epic-whose-children-are-accepted-or-merged-shows-merged
-  (assert (= (epic-status (some (ref (vec status/accepted status/merged))))
-             status/merged)))
+  (let (children (vec (closed status/accepted "2026-12-01T00:00:00.000Z")
+                      (closed status/merged "2026-12-02T00:00:00.000Z")))
+    (assert (= (:status (state-with-children children)) status/merged))))
+
+(deftest a-finished-epic-shows-the-latest-close-time-of-its-children
+  (let (children (vec (closed status/merged "2026-12-03T00:00:00.000Z")
+                      (closed status/dropped "2026-12-05T00:00:00.000Z")
+                      (closed status/accepted "2026-12-04T00:00:00.000Z")))
+    (assert (= (:closed-at (state-with-children children))
+               (some (->timestamp :value (str "2026-12-05T00:00:00.000Z")))))))
+
+(deftest a-finished-epic-whose-children-have-no-close-time-shows-none
+  (let (children (vec (unclosed status/merged)))
+    (assert (= (:closed-at (state-with-children children)) none))))
 
 (deftest an-epic-with-a-reported-child-shows-open
-  (assert (= (epic-status (some (ref (vec status/accepted status/reported))))
-             status/open)))
+  (let (children (vec (closed status/accepted "2026-12-01T00:00:00.000Z")
+                      (unclosed status/reported)))
+    (assert (= (state-with-children children) (unclosed status/open)))))
+
+(deftest an-epic-without-children-shows-open
+  (assert (= (epic-state none) (unclosed status/open))))

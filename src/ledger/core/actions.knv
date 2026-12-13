@@ -1,13 +1,17 @@
 (module
-  "Names each next action, the actor the table gives it, and builds an action, with the last notice of a delivery to the manager.")
+  "Names each next action, the actor the table gives it, and builds an action, with the report it cites, whether the manager read it, the last notice of a delivery to the manager, the notice of one kind about a decision, and the notice a line shows.")
 
 (use ledger/model blockage session)
 (use ledger/model/items review-kind)
 (use ledger/model/reports report-id)
 (use ledger/model/deliveries awaited-read notice)
 
-(export action actor actor-of next-action planned planned-by
-        planned-delivery planned-for-report planned-wait
+(use ledger/model/decision-notices kind-notice
+                                   kind-notice->notice)
+
+(export ->cited-report action actor actor-of cited-report
+        next-action planned planned-by planned-delivery
+        planned-for-report planned-wait shown-notice
         with-review-kind)
 
 (defstruct next-action
@@ -15,9 +19,14 @@
   :actor actor
   :session (option session)
   :reasons (option blockage)
-  :report (option report-id)
+  :report (option cited-report)
   :notice (option notice)
+  :kind-notice (option kind-notice)
   :review-kind (option review-kind))
+
+(defstruct cited-report
+  :id report-id
+  :read (option bool))
 
 (defenum action
   wait
@@ -43,7 +52,8 @@
   user)
 
 (defn planned-for-report (action session report)
-  (assoc (planned action session none) :report (some report)))
+  (assoc (planned action session none)
+         :report (some (->cited-report :id report :read none))))
 
 (type planned-delivery
   (fn (action (ref awaited-read)) next-action))
@@ -60,6 +70,16 @@
 (defn with-review-kind (planned kind)
   (assoc planned :review-kind kind))
 
+(type shown-notice
+  (fn ((ref next-action)) (option notice)))
+
+(defn shown-notice (planned)
+  (match (:notice planned)
+    ((some delivered) (some (clone delivered)))
+    (none (map-some (clone (:kind-notice planned))
+            (fn (shown)
+              (kind-notice->notice (ref shown)))))))
+
 (type planned-wait (fn (blockage) next-action))
 
 (defn planned-wait (reasons)
@@ -75,6 +95,7 @@
                  :reasons reasons
                  :report none
                  :notice none
+                 :kind-notice none
                  :review-kind none))
 
 (defn actor-of (action)

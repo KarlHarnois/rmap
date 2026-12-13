@@ -25,6 +25,12 @@ knave task ledelint
 knave test
 ```
 
+## Version
+
+The version is the `:version` setting of `defcli` in `src/cli/command-line/rmap-cli.knv`. To bump the version, change that setting in a pull request.
+
+`rmap --version` prints that version. A build of the Nix flake adds `-g` and the short hash of its commit, as in `rmap <version>-g3f0a85e`.
+
 ## Usage
 
 ```text
@@ -62,4 +68,5 @@ Options:
       --actor <NAME>  Who runs the command; RMAP_ACTOR, then USER, by default
       --json          Print JSON [env: RMAP_JSON]
   -h, --help          Print help
+  -V, --version       Print version
 ```

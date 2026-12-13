@@ -5,6 +5,7 @@
 
 (use ledger/model/criteria ->criterion-verdict
                            ->criterion-verdict-id
+                           criterion-id criterion-record
                            criterion-verdict
                            criterion-verdict-id
                            verify-request)
@@ -16,7 +17,7 @@
 (use ledger/core/phases finished?)
 (use ledger/core/item-pull-requests present-pull-request)
 
-(export approved-verdict check-position check-verifiable
+(export approved-verdict check-criterion check-verifiable
         check-verifier verdict-head)
 
 (type check-verifiable
@@ -27,11 +28,16 @@
     (err (refusal/item (item-refusal/item-closed (clone (:id item)))))
     (ok (do))))
 
-(defn check-position (item position)
-  (if (within-criteria? item position)
-    (ok (do))
-    (err (refusal/criterion (criterion-refusal/criterion-not-found (clone (:id item))
-                                                                   position)))))
+(type check-criterion
+  (fn ((ref item)
+       (ref criterion-id)
+       (ref (option criterion-record)))
+    (result unit refusal)))
+
+(defn check-criterion (item id record)
+  (match record
+    ((some present) (check-current-criterion item present))
+    (none (err (refusal/criterion (criterion-refusal/criterion-not-found (clone id)))))))
 
 (type check-verifier
   (fn ((ref session)
@@ -68,20 +74,13 @@
 (defn approved-verdict (item reviewer request id head now)
   (->criterion-verdict :id (clone id)
                        :item (clone (:id item))
-                       :position (:position request)
+                       :criterion (clone (:criterion request))
                        :verdict (:verdict request)
                        :note (clone (:note request))
                        :reviewer (clone reviewer)
                        :head head
                        :created-at (clone now)
                        :carried none))
-
-(type within-criteria?
-  (fn ((ref item) int) bool))
-
-(defn within-criteria? (item position)
-  (and (>= position 1)
-       (<= position (len (:criteria item)))))
 
 (type check-not-worker
   (fn ((ref session) (ref (vec session)))
@@ -129,3 +128,20 @@
     (err (refusal/criterion (criterion-refusal/verdict-head-not-current
                               (clone (:head present))
                               (clone named))))))
+
+(type check-current-criterion
+  (fn ((ref item) (ref criterion-record))
+    (result unit refusal)))
+
+(defn check-current-criterion (item record)
+  (cond
+    ((not= (ref (:item record))
+           (ref (:id item)))
+     (err (refusal/criterion (criterion-refusal/criterion-of-another-item
+                               (clone (:id record))
+                               (clone (:id item))
+                               (clone (:item record))))))
+    ((some? (:retired-at record))
+     (err (refusal/criterion (criterion-refusal/criterion-retired (clone (:id record))
+                                                                  (clone (:id item))))))
+    (else (ok (do)))))

@@ -1,5 +1,5 @@
 (module
-  "Lists items and shows one item with its dependencies, children, pull request, the decisions it raised and the notices about it sent to the roadmap's manager.")
+  "Lists items and shows one item with its dependencies, children, pull request, the decisions it raised or waits on and the notices about it sent to the roadmap's manager.")
 
 (use ledger/model dep external-blocker item item-id
                   snapshot)
@@ -9,7 +9,7 @@
 (use ledger/model/item-notices item-notice)
 
 (use ledger/core/index index-of ledger-index
-                       with-shown-status)
+                       with-shown-state)
 
 (use ledger/core/external-blockers external-blockers-of)
 (use ledger/core/snapshot deps-of existing in-scope?)
@@ -28,8 +28,11 @@
 (use ledger/sqlite/connection connection)
 (use ledger/model/pull-requests pull-request)
 (use ledger/operations/pull-requests pull-request-for)
-(use ledger/model/decisions decision)
-(use ledger/sqlite/raised-decisions decisions-raised-by)
+(use ledger/model/linked-decisions linked-decision)
+(use ledger/core/linked-decisions linked-decisions)
+
+(use ledger/sqlite/item-decisions decisions-blocking
+                                  decisions-raised-by)
 
 (export ->item-detail detail-within item-detail list-items
         show-item)
@@ -42,7 +45,7 @@
   :proposals (vec follow-up)
   :pull-request (option pull-request)
   :external-blockers (vec external-blocker)
-  :decisions (vec decision)
+  :decisions (vec linked-decision)
   :notices (vec item-notice))
 
 (type list-items
@@ -75,20 +78,21 @@
             pull-request (pull-request-for connection id)
             verdicts (criterion-verdicts-for connection id)
             proposals (follow-ups-of connection id)
-            decisions (decisions-raised-by connection id)
+            raised (decisions-raised-by connection id)
+            blocking (decisions-blocking connection id)
             notices (item-notices-of connection id))
     (let (index (index-of (ref snapshot))
           statuses (criterion-statuses (ref item) (ref verdicts)))
-      (ok (->item-detail :item (with-shown-status (ref index) (ref item))
-                         :deps (deps-of (ref snapshot) id)
-                         :children (children-of (ref snapshot) (ref index) id)
-                         :criterion-statuses statuses
-                         :proposals proposals
-                         :pull-request pull-request
-                         :external-blockers (external-blockers-of (ref snapshot)
-                                                                  id)
-                         :decisions decisions
-                         :notices notices)))))
+      (ok (->item-detail
+            :item (with-shown-state (ref index) (ref item))
+            :deps (deps-of (ref snapshot) id)
+            :children (children-of (ref snapshot) (ref index) id)
+            :criterion-statuses statuses
+            :proposals proposals
+            :pull-request pull-request
+            :external-blockers (external-blockers-of (ref snapshot) id)
+            :decisions (linked-decisions (ref raised) (ref blocking))
+            :notices notices)))))
 
 (defn items-within (connection roadmap)
   (let-try (scope (scope-named connection roadmap)
@@ -100,7 +104,7 @@
     (collect (map (filter (iter (:items snapshot))
                     (fn (item) (in-scope? item scope)))
                   (fn (item)
-                    (with-shown-status (ref index) item))))))
+                    (with-shown-state (ref index) item))))))
 
 (type children-of
   (fn ((ref snapshot)
@@ -111,7 +115,7 @@
 (defn children-of (snapshot index id)
   (let (children (collect (map (filter (iter (:items snapshot))
                                  (fn (item) (child-of? item id)))
-                               (fn (item) (with-shown-status index item)))))
+                               (fn (item) (with-shown-state index item)))))
     (sort-by! children
       (fn (child)
         (clone (:value (:id child)))))

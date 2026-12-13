@@ -1,19 +1,16 @@
 (module
-  "Builds each decision request from the command line, and completes a proposal or revision once its document is read.")
+  "Builds each decision request from the command line that needs no document.")
 
-(use ledger/api ->acceptance ->decision-id ->decision-query
-                ->decision-revision ->item-id ->new-decision
-                ->option-id decision-id decision-request
-                decision-status-names item-id option-choice
-                proposal supersedes-change)
+(use ledger/api decision-request)
 
-(use knave-commandant switch-state)
+(use ledger/api/decision ->acceptance ->decision-id
+                         ->decision-query ->option-id
+                         decision-status-names
+                         option-choice)
+
+(use cli/item-ids text->item-id)
 (use cli/choices optional-choice-of)
-(use cli/item-id-lists item-ids-of)
-
-(use cli/command-line/decision-commands decision-list-args
-                                        decision-propose-args
-                                        decision-revise-args)
+(use cli/command-line/decision-commands decision-list-args)
 
 (use cli/command-line/decision-outcome-commands decision-accept-args
                                                 decision-block-args
@@ -24,38 +21,7 @@
 (export decision-accept-request decision-block-request
         decision-deprecate-request decision-list-request
         decision-reject-request decision-unblock-request
-        pending-decision proposal-pending revision-pending
-        text->decision-id with-proposal)
-
-(defenum pending-decision
-  (propose placement)
-  (revise decision-id supersedes-change))
-
-(defstruct placement
-  :roadmap string
-  :item (option item-id)
-  :blocks (vec item-id)
-  :supersedes (option decision-id))
-
-(type proposal-pending
-  (fn ((ref decision-propose-args)) pending-decision))
-
-(defn proposal-pending (args)
-  (pending-decision/propose
-    (->placement :roadmap (clone (:roadmap args))
-                 :item (map-some (clone (:item args)) text->item-id)
-                 :blocks (item-ids-of (clone (:blocks args)))
-                 :supersedes (map-some (clone (:supersedes args))
-                                       text->decision-id))))
-
-(type revision-pending
-  (fn ((ref decision-revise-args)) pending-decision))
-
-(defn revision-pending (args)
-  (pending-decision/revise (text->decision-id (clone (:id args)))
-                           (supersedes-change-of (clone (:supersedes args))
-                                                 (clone (:no-supersedes
-                                                          args)))))
+        text->decision-id)
 
 (type decision-list-request
   (fn ((ref decision-list-args))
@@ -70,23 +36,6 @@
                                  :status status
                                  :item (map-some (clone (:item args))
                                                  text->item-id))))))
-
-(type with-proposal
-  (fn (pending-decision proposal) decision-request))
-
-(defn with-proposal (pending proposal)
-  (match pending
-    ((propose placement)
-     (decision-request/propose (->new-decision
-                                 :roadmap (clone (:roadmap placement))
-                                 :item (clone (:item placement))
-                                 :blocks (clone (:blocks placement))
-                                 :supersedes (clone (:supersedes placement))
-                                 :proposal proposal)))
-    ((revise id change)
-     (decision-request/revise (->decision-revision :id id
-                                                   :proposal proposal
-                                                   :supersedes change)))))
 
 (type decision-accept-request
   (fn ((ref decision-accept-args)) decision-request))
@@ -132,16 +81,3 @@
   (match (parse (as-str text))
     ((ok number) (option-choice/by-number number))
     ((err _) (option-choice/by-id (->option-id :value text)))))
-
-(defn supersedes-change-of (supersedes cleared)
-  (match supersedes
-    ((some id)
-     (supersedes-change/retarget (text->decision-id id)))
-    (none (cleared-supersedes cleared))))
-
-(defn cleared-supersedes (cleared)
-  (match cleared
-    (switch-state/on supersedes-change/clear)
-    (switch-state/off supersedes-change/keep)))
-
-(defn text->item-id (text) (->item-id :value text))

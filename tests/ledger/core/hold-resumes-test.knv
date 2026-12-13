@@ -1,0 +1,57 @@
+(use ledger/model ->session kind status)
+(use ledger/model/held-starts ->held-start)
+(use ledger/core/actions action planned)
+(use ledger/core/hold-resumes with-hold-resumes)
+(use support/items claimed id-of work-item)
+
+(defn resumed (held)
+  (with-hold-resumes (vec (planned action/fix none none))
+                     (ref (vec held))
+                     (ref (fixing-build))))
+
+(defn held-by (session status)
+  (->held-start :item (id-of "rm-0001")
+                :session (->session :name (str session))
+                :status status))
+
+(defn fixing-build ()
+  (claimed (work-item "rm-0001" kind/build status/fixing)))
+
+(defn listed-actions (actions)
+  (collect (map (iter actions)
+             (fn (planned) (:action planned)))))
+
+(deftest a-cleared-hold-lists-a-resume-for-the-claiming-session
+  (let (resume (unwrap (last (resumed (held-by "worker" status/fixing)))))
+    (assert (= (:action resume) action/resume))
+    (assert (= (:session resume)
+               (some (->session :name (str "worker")))))))
+
+(deftest a-hold-from-another-status-lists-no-resume
+  (assert (= (listed-actions (resumed (held-by "worker" status/dispatched)))
+             (vec action/fix))))
+
+(deftest a-hold-from-another-session-lists-no-resume
+  (assert (= (listed-actions (resumed (held-by "earlier" status/fixing)))
+             (vec action/fix))))
+
+(deftest a-listed-resume-for-the-session-is-not-repeated
+  (let (listed (vec (planned action/resume
+                             (some (->session :name (str "worker")))
+                             none))
+        actions (with-hold-resumes listed
+                                   (ref (vec (held-by "worker" status/fixing)))
+                                   (ref (fixing-build))))
+    (assert (= (listed-actions actions) (vec action/resume)))))
+
+(deftest a-resume-replaces-the-work-of-its-session
+  (let (worker (some (->session :name (str "worker")))
+        dispatched (claimed (work-item "rm-0001" kind/build status/dispatched))
+        listed (vec (planned action/work (clone worker) none)
+                    (planned action/answer (clone worker) none))
+        actions (with-hold-resumes listed
+                                   (ref (vec (held-by "worker"
+                                                      status/dispatched)))
+                                   (ref dispatched)))
+    (assert (= (listed-actions actions)
+               (vec action/answer action/resume)))))

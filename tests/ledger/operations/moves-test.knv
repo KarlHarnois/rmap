@@ -1,6 +1,7 @@
-(use ledger/api ->advancement ->claim-request ->session
-                claim end-reason failure kind-change
-                settings)
+(use ledger/api ->session end-reason failure settings)
+
+(use ledger/api/item ->advancement ->claim-request claim
+                     kind-change)
 
 (use json/value copy-of field json->bool json->text)
 (use ledger/refusal item-refusal refusal)
@@ -25,11 +26,22 @@
                            reviewed)
 
 (use support/shas first-sha second-sha)
+(use support/decisions proposal-in)
+(use support/ledger roadmap-name)
+(use ledger/api/decision ->acceptance option-choice)
+(use ledger/operations/decisions propose-decision)
 
-(use support/ledger added-id all-events blocked-research
-                    claim-by claimed item-draft
-                    refusal-code-of reported-research
-                    research scratch-ledger worker-name)
+(use ledger/operations/decision-moves accept-decision
+                                      reject-decision)
+
+(use support/item-drafts added-id blocked-research
+                         item-draft research)
+
+(use support/item-moves claim-by claimed reported-research
+                        worker-name)
+
+(use support/ledger scratch-ledger)
+(use support/ledger-reads all-events refusal-code-of)
 
 (def clock-time "2026-03-03T00:00:00Z")
 
@@ -72,6 +84,30 @@
   (assert (ok? (end-session settings
                             (->session :name (worker-name (ref id)))
                             end-reason/abandoned)))
+  id)
+
+(defn approved-in-review-build (settings)
+  (approved-build settings
+                  (ref (claimed settings (build settings)))
+                  12))
+
+(defn rejected-raised-by (settings item)
+  (let (id (raised-by settings item none))
+    (unwrap-ok (reject-decision settings (clone id) (str "Not now.")))
+    id))
+
+(defn raised-by (settings item supersedes)
+  (clone (:id (unwrap-ok (propose-decision settings
+                                           (assoc (proposal-in roadmap-name)
+                                                  :item (some (clone item))
+                                                  :supersedes supersedes))))))
+
+(defn accepted (settings id)
+  (unwrap-ok (accept-decision settings
+                              (clone id)
+                              (->acceptance :option (option-choice/by-number 1)
+                                            :justification (str "Because.")
+                                            :consequences (str "Go on."))))
   id)
 
 (defn fixing-build (settings)
@@ -465,3 +501,37 @@
                             (str "obsolete"))))
     (assert (= (review-end-reasons (ref settings))
                (vec (some (str "superseded")))))))
+
+(deftest a-build-cannot-merge-while-a-decision-it-raised-is-proposed
+  (let (settings (scratch-ledger "merge-held-by-proposed")
+        id (approved-in-review-build (ref settings)))
+    (raised-by (ref settings) (ref id) none)
+    (assert (= (refusal-code-of
+                 (advance (ref settings) (clone id) status/merging))
+               (some (str "decisions-pending"))))))
+
+(deftest a-rejected-raised-decision-holds-the-merge-until-a-successor-is-accepted
+  (let (settings (scratch-ledger "merge-held-by-rejected")
+        id (approved-in-review-build (ref settings))
+        rejected (rejected-raised-by (ref settings) (ref id))
+        successor (raised-by (ref settings)
+                             (ref id)
+                             (some rejected)))
+    (assert (= (refusal-code-of
+                 (advance (ref settings) (clone id) status/merging))
+               (some (str "decisions-pending"))))
+    (accepted (ref settings) successor)
+    (assert (ok? (advance (ref settings) id status/merging)))))
+
+(deftest a-research-item-cannot-close-while-a-decision-it-raised-is-rejected
+  (let (settings (scratch-ledger "close-held-by-rejected")
+        id (reported-research (ref settings)))
+    (rejected-raised-by (ref settings) (ref id))
+    (assert (= (refusal-code-of (close-item (ref settings) (clone id)))
+               (some (str "decisions-pending"))))))
+
+(deftest a-build-moves-to-fixing-while-a-decision-it-raised-is-proposed
+  (let (settings (scratch-ledger "fixing-not-held")
+        id (approved-in-review-build (ref settings)))
+    (raised-by (ref settings) (ref id) none)
+    (assert (ok? (advance (ref settings) id status/fixing)))))

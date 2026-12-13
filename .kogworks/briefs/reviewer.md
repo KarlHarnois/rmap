@@ -31,9 +31,11 @@ The worktree is already at the pull request head.
 **Record one verdict for each acceptance criterion.** Use `rmap item verify` with `--met` or `--failed`. Run:
 
 ```sh
-rmap item verify {{item}} <position> --met --head {{head}} --reviewer {{session}} --note '<evidence>'
-rmap item verify {{item}} <position> --failed --head {{head}} --reviewer {{session}} --note '<evidence>'
+rmap item verify {{item}} <criterion id> --met --head {{head}} --reviewer {{session}} --note '<evidence>'
+rmap item verify {{item}} <criterion id> --failed --head {{head}} --reviewer {{session}} --note '<evidence>'
 ```
+
+**Take each criterion id from `rmap item show {{item}}`.** Each criterion line starts with its id.
 
 **Choose the verdict by the criterion.** If the criterion holds, use `--met`. If the criterion fails, use `--failed`.
 

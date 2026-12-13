@@ -1,18 +1,33 @@
 (module
-  "Decides whether a session may be sent a notice of some kind about an item: the roadmap's manager, or a worker the notice kind may go to. Counts the notices of each kind.")
+  "Decides whether a session may be sent a notice of some kind about an item: the roadmap's manager for a manager kind, or a worker a worker kind may go to. Counts the notices of each kind.")
 
 (use ledger/model item item-id session timestamp)
 (use ledger/model/item-notices ->item-notice item-notice)
 (use ledger/model/notice-kinds notice-kind)
 (use ledger/core/phases finished?)
+(use ledger/core/next-entry next-entry)
+(use ledger/core/worker-notices worker-recipients)
 (use ledger/refusal delivery-refusal item-refusal refusal)
 
-(export ->notice-recipients check-notice-recipient
-        item-notices-of next-item-notice notice-recipients)
+(export check-notice-recipient item-notices-of
+        next-item-notice notice-recipients
+        notice-recipients-of)
 
-(defstruct notice-recipients
-  :manager session
-  :workers (vec session))
+(defenum notice-recipients
+  (manager session)
+  (workers (vec session)))
+
+(type notice-recipients-of
+  (fn ((ref (option notice-kind))
+       session
+       (ref (vec next-entry))
+       (ref item))
+    notice-recipients))
+
+(defn notice-recipients-of (kind manager entries item)
+  (match (worker-kind-recipients kind entries item)
+    ((some workers) (notice-recipients/workers workers))
+    (none (notice-recipients/manager manager))))
 
 (type check-notice-recipient
   (fn ((ref item)
@@ -21,11 +36,9 @@
     (result unit refusal)))
 
 (defn check-notice-recipient (item recipients notified)
-  (cond
-    ((finished? (:status item))
-     (err (refusal/item (item-refusal/item-closed (clone (:id item))))))
-    ((recipient? recipients notified) (ok (do)))
-    (else (err (refusal/delivery (delivery-refusal/notice-not-manager (clone notified)))))))
+  (if (finished? (:status item))
+    (err (refusal/item (item-refusal/item-closed (clone (:id item)))))
+    (check-recipient recipients notified)))
 
 (type next-item-notice
   (fn ((ref (option item-notice))
@@ -50,13 +63,34 @@
                     (= (ref (:item notice)) item)))
                 clone)))
 
-(type recipient?
+(type check-recipient
   (fn ((ref notice-recipients) (ref session))
-    bool))
+    (result unit refusal)))
 
-(defn recipient? (recipients notified)
-  (or (= (ref (:manager recipients)) notified)
-      (contains? (:workers recipients) (clone notified))))
+(defn check-recipient (recipients notified)
+  (match recipients
+    ((manager session)
+     (accepted-when (= session notified)
+                    (delivery-refusal/notice-not-manager (clone notified))))
+    ((workers sessions)
+     (accepted-when (contains? sessions (clone notified))
+                    (delivery-refusal/notice-not-worker (clone notified))))))
+
+(defn accepted-when (accepted refused)
+  (if accepted
+    (ok (do))
+    (err (refusal/delivery refused))))
+
+(type worker-kind-recipients
+  (fn ((ref (option notice-kind))
+       (ref (vec next-entry))
+       (ref item))
+    (option (vec session))))
+
+(defn worker-kind-recipients (kind entries item)
+  (match kind
+    ((some present) (worker-recipients present entries item))
+    (none none)))
 
 (type sent-count
   (fn ((ref (option item-notice))) int))

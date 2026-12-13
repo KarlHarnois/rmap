@@ -1,0 +1,74 @@
+(use support/rmap database-with-roadmap run-rmap
+                  run-rmap-text text-at)
+
+(use json/value field json->items json->text)
+
+(defn finished-epic (database)
+  (let (epic (added-id (clone database) (vec "--kind" "epic"))
+        child (added-id (clone database)
+                        (vec "--kind" "research" "--parent" (as-str epic))))
+    (assert (= (:exit-code
+                 (run-rmap
+                   (clone database)
+                   (vec "item" "drop" (as-str child) "--reason" "obsolete")))
+               0))
+    (pair epic child)))
+
+(defn added-id (database extra)
+  (let (args (vec (str "item")
+                  (str "add")
+                  (str "--roadmap")
+                  (str "road")
+                  (str "--title")
+                  (str "t")
+                  (str "--description")
+                  (str "d")
+                  (str "--criterion")
+                  (str "c")))
+    (for-each extra
+      (fn (arg) (push! args (str arg))))
+    (text-at (ref (run-rmap database args)) "item" "id")))
+
+(defn shown-closing (database id)
+  (text-at (ref (run-rmap database (vec "item" "show" (as-str id))))
+           "item" "closed_at"))
+
+(defn listed-closing (database id)
+  (-> (unwrap (json->items (unwrap (field (:json (run-rmap database
+                                                           (vec "item" "list")))
+                                          "items"))))
+      iter
+      (find (fn (item)
+              (= (then-some (field item "id") json->text)
+                 (some (clone id)))))
+      (then-some (fn (item)
+                   (then-some (field item "closed_at") json->text)))))
+
+(deftest item-show-prints-a-finished-epic-with-its-last-child-close-time
+  (let (database (database-with-roadmap "epic-close-shown")
+        ids (finished-epic (clone database))
+        closing (shown-closing (clone database)
+                               (clone (second ids))))
+    (assert (= (shown-closing (clone database)
+                              (clone (first ids)))
+               closing))))
+
+(deftest item-list-prints-a-finished-epic-with-its-last-child-close-time
+  (let (database (database-with-roadmap "epic-close-listed")
+        ids (finished-epic (clone database)))
+    (assert (= (listed-closing (clone database)
+                               (clone (first ids)))
+               (some (shown-closing (clone database)
+                                    (clone (second ids))))))))
+
+(deftest item-show-text-prints-a-finished-epic-close-time-in-its-closed-row
+  (let (database (database-with-roadmap "epic-close-text")
+        ids (finished-epic (clone database))
+        closing (shown-closing (clone database)
+                               (clone (second ids)))
+        output (run-rmap-text (vec "--db"
+                                   (as-str database)
+                                   "item" "show"
+                                   (as-str (first ids)))))
+    (assert (contains? (as-str (:stdout output))
+                       (as-str (str "  closed           " closing "\n"))))))

@@ -1,16 +1,22 @@
 (use support/shas first-sha)
-(use json/value field json->text)
+
+(use json/value copy-of field json->int json->items
+                json->text)
+
 (use support/rmap run-rmap run-rmap-with-stdin)
 
-(export approved-on-first-head build-id report-build
-        report-build-as review-build review-existing-session
-        review-start verify-and-review-build
-        verify-criterion)
+(export approved-on-first-head build-claimed-by build-id
+        first-criterion-id report-build report-build-as
+        review-build review-existing-session
+        review-existing-session-with review-start
+        verify-and-review-build verify-criterion)
 
 (def blocking-findings-document
   "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"the loop never ends\"}]}")
 
-(defn build-id (database)
+(defn build-id (database) (build-claimed-by database "s1"))
+
+(defn build-claimed-by (database session)
   (let (added (run-rmap (clone database)
                         (vec "item" "add" "--roadmap" "road"
                              "--title" "b" "--kind" "build"
@@ -22,8 +28,9 @@
                                                                     "item")))
                                                      "id"))))))
       (assert (= (:exit-code
-                   (run-rmap (clone database)
-                             (vec "item" "claim" (as-str id) "--session" "s1")))
+                   (run-rmap
+                     (clone database)
+                     (vec "item" "claim" (as-str id) "--session" session)))
                  0))
       id)))
 
@@ -63,33 +70,18 @@
   (run-rmap (clone database)
             (vec "review" "start" (as-str id) "--session" reviewer)))
 
-(defn verify-criterion (database id reviewer position sha)
+(defn verify-criterion (database id reviewer criterion-id sha)
   (run-rmap (clone database)
             (vec "item" "verify"
                  (as-str id)
-                 (as-str (position-text position))
+                 (as-str (criterion-id-text criterion-id))
                  "--met" "--reviewer" reviewer "--head"
                  sha)))
 
 (defn review-existing-session (database id reviewer verdict sha)
   (pr-review database id reviewer verdict sha))
 
-(defn verify-and-review-build (database id reviewer verdict sha)
-  (let (started (review-start (clone database) id reviewer))
-    (if (= (:exit-code started) 0)
-      (review-after-verify (clone database)
-                           id reviewer verdict sha)
-      started)))
-
-(defn position-text (position) (str position))
-
-(defn review-after-verify (database id reviewer verdict sha)
-  (let (verified (verify-criterion (clone database) id reviewer 1 sha))
-    (if (= (:exit-code verified) 0)
-      (pr-review database id reviewer verdict sha)
-      verified)))
-
-(defn pr-review (database id reviewer verdict sha)
+(defn review-existing-session-with (database id reviewer verdict sha extra)
   (let (args (vec (str "pr")
                   (str "review")
                   (clone id)
@@ -101,11 +93,41 @@
                   (str sha)
                   (str "--reviewer")
                   (str reviewer)))
+    (for-each extra
+      (fn (arg) (push! args (str arg))))
     (if (= verdict "changes")
       (with-blocking-findings database args)
       (run-rmap (clone database)
                 (collect (map (iter args)
                            (fn (arg) (as-str arg))))))))
+
+(defn verify-and-review-build (database id reviewer verdict sha)
+  (let (started (review-start (clone database) id reviewer))
+    (if (= (:exit-code started) 0)
+      (review-after-verify (clone database)
+                           id reviewer verdict sha)
+      started)))
+
+(defn first-criterion-id (database id)
+  (let (shown (run-rmap (clone database)
+                        (vec "item" "show" (as-str id)))
+        statuses (unwrap (json->items (unwrap (field (ref (:json shown))
+                                                     "criterion_verdicts")))))
+    (unwrap (json->int (ref (unwrap (field (copy-of (at statuses 0)) "id")))))))
+
+(defn review-after-verify (database id reviewer verdict sha)
+  (let (verified (verify-criterion (clone database)
+                                   id reviewer
+                                   (first-criterion-id (clone database) id)
+                                   sha))
+    (if (= (:exit-code verified) 0)
+      (pr-review database id reviewer verdict sha)
+      verified)))
+
+(defn pr-review (database id reviewer verdict sha)
+  (review-existing-session-with database id reviewer verdict
+                                sha
+                                (the (vec (ref str)) (vec))))
 
 (defn with-blocking-findings (database args)
   (let (all args)
@@ -114,3 +136,5 @@
     (run-rmap-with-stdin (clone database)
                          all
                          (str blocking-findings-document))))
+
+(defn criterion-id-text (criterion-id) (str criterion-id))
