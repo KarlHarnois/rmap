@@ -3,6 +3,8 @@
                   status)
 
 (use ledger/model/decisions decision)
+(use ledger/model/notice-kinds ->notice-kind)
+(use ledger/model/decision-notices ->decision-notice)
 (use ledger/core/actions action actor next-action)
 (use ledger/model/deliveries ->manager-read delivery notice)
 (use ledger/core/manager-reads due-to)
@@ -12,6 +14,25 @@
 
 (use support/decisions sample-decision)
 (use support/items roadmap-of snapshot-of work-item)
+
+(defn replan-entry (notices)
+  (entry-by (decision-entries (ref (snapshot-of (vec (open-build)) (vec)))
+                              (ref (roadmap-of "rm-road" "manager"))
+                              (ref (vec (replanned-with-notices notices))))
+            "rm-d1"))
+
+(defn replanned-with-notices (notices)
+  (assoc (holding (decision-with "rm-d1"
+                                 decision-status/rejected
+                                 "2026-01-01T00:00:00Z")
+                  "rm-0001")
+         :notices notices))
+
+(defn notice-of (kind at)
+  (->decision-notice :decision (->decision-id :value (str "rm-d1"))
+                     :kind (->notice-kind :value (str kind))
+                     :count 1
+                     :notified-at (->timestamp :value (str at))))
 
 (defn decision-with (id status created)
   (assoc (sample-decision status)
@@ -162,7 +183,16 @@
                                                               (ref decisions))
                                             "rm-d1"))))
     (assert (= (:action planned) action/replan))
-    (assert (= (:actor planned) actor/manager))))
+    (assert (= (:actor planned) actor/manager))
+    (assert (= (:notice planned) (some notice/unsent)))))
+
+(deftest a-replan-line-shows-the-replan-notice-of-its-decision
+  (let (entry (replan-entry (vec (notice-of "ask" "t1")
+                                 (notice-of "replan" "t2"))))
+    (assert (= (:notice (sole-action (ref entry)))
+               (some (notice/sent (->timestamp :value (str "t2"))))))
+    (assert (= (:notices entry)
+               (vec (notice-of "ask" "t1"))))))
 
 (deftest an-unread-rejected-decision-is-delivered-then-replanned
   (let (road (roadmap-of "rm-road" "manager")
