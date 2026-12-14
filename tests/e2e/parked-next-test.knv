@@ -1,0 +1,85 @@
+(use json/value copy-of field json->items json->text null?)
+(use support/rmap run-rmap run-rmap-text)
+
+(use support/parked-items accepted asked-ledger item-parked
+                          ledger-succeeds started-status)
+
+(defn next-text (ledger)
+  (clone (:stdout (run-rmap-text
+                    (vec "--db" (as-str (:database ledger)) "next")))))
+
+(defn next-entry-of (ledger)
+  (let (entries (unwrap (json->items (ref (unwrap (field (ref (:json (run-rmap
+                                                                       (clone (:database
+                                                                                ledger))
+                                                                       (vec "next"))))
+                                                         "next"))))))
+    (copy-of (unwrap (find (iter entries)
+                       (fn (entry)
+                         (listed-item? entry (ref (:item ledger)))))))))
+
+(defn listed-item? (entry id)
+  (match (field entry "item")
+    ((some listed) (= (json->text listed) (some (clone id))))
+    (none false)))
+
+(deftest a-rejected-decision-unparks-its-item
+  (let (ledger (asked-ledger "e2e-park-rejected" started-status/dispatched))
+    (ledger-succeeds (ref (:database ledger))
+                     (vec "decision" "reject"
+                          (as-str (:decision ledger))
+                          "--reason" "ask again"))
+    (assert (null? (ref (item-parked (ref ledger)))))
+    (assert (contains? (as-str (next-text (ref ledger)))
+                       (as-str
+                         (str "wait (decision " (:decision ledger) ")"))))))
+
+(deftest next-lists-a-parked-item-as-a-parked-wait
+  (let (ledger (asked-ledger "e2e-park-next" started-status/dispatched))
+    (assert (contains? (as-str (next-text (ref ledger)))
+                       (as-str (str "wait (decision "
+                                    (:decision ledger)
+                                    ", parked)"))))))
+
+(deftest next-marks-the-work-line-that-resumes-after-the-decision
+  (let (ledger (asked-ledger "e2e-park-resume-work"
+                             started-status/dispatched))
+    (ledger-succeeds (ref (:database ledger))
+                     (vec "session" "end" "s1" "--reason" "abandoned"))
+    (accepted (ref ledger))
+    (assert (contains? (as-str (next-text (ref ledger)))
+                       (as-str (str "work (resume after decision "
+                                    (:decision ledger)
+                                    ")"))))))
+
+(deftest next-marks-the-fix-line-that-resumes-after-the-decision
+  (let (ledger (asked-ledger "e2e-park-resume-fix" started-status/fixing))
+    (accepted (ref ledger))
+    (assert (contains? (as-str (next-text (ref ledger)))
+                       (as-str (str "fix (resume after decision "
+                                    (:decision ledger)
+                                    ")"))))))
+
+(deftest next-json-carries-the-park-and-then-the-resume
+  (let (ledger (asked-ledger "e2e-park-next-json"
+                             started-status/dispatched))
+    (assert (= (json->text (ref (unwrap (field (ref (unwrap (field (ref (next-entry-of
+                                                                          (ref ledger)))
+                                                                   "parked")))
+                                               "since"))))
+               (json->text (ref (unwrap (field (ref (item-parked (ref ledger)))
+                                               "since"))))))
+    (ledger-succeeds (ref (:database ledger))
+                     (vec "session" "end" "s1" "--reason" "abandoned"))
+    (accepted (ref ledger))
+    (assert (null? (ref (unwrap (field (ref (next-entry-of (ref ledger)))
+                                       "parked")))))
+    (let (work (copy-of (unwrap (first (unwrap (json->items
+                                                 (ref (unwrap (field (ref (next-entry-of
+                                                                            (ref
+                                                                              ledger)))
+                                                                     "actions")))))))))
+      (assert (= (json->text (ref (unwrap (field (ref (unwrap (field (ref work)
+                                                                     "resume")))
+                                                 "decision"))))
+                 (some (clone (:decision ledger))))))))
