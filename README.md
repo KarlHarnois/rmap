@@ -77,7 +77,7 @@ Topics:
 Options:
       --db <PATH>     The ledger file; ledger.db in the git directory by default
       --actor <NAME>  Who runs the command; RMAP_ACTOR, then USER, by default
-      --json          Print JSON [env: RMAP_JSON]
+  -j, --json          Print JSON [env: RMAP_JSON]
   -h, --help          Print help
   -V, --version       Print version
 
