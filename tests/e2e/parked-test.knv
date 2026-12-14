@@ -1,0 +1,103 @@
+(use json/value field json->items json->text null?)
+(use support/rmap run-rmap)
+
+(use support/parked-items accepted active-count asked-ledger
+                          item-parked ledger-succeeds
+                          ready-count rejected
+                          started-status)
+
+(defenum settlement
+  accept
+  reject)
+
+(defn assert-parks (name status expected)
+  (let (ledger (asked-ledger name status))
+    (assert (= (parked-decisions (ref ledger))
+               (vec (clone (:decision ledger)))))
+    (assert (= (item-status (ref ledger))
+               (str expected)))
+    (assert (= (ready-count (ref (:database ledger)))
+               1))))
+
+(defn assert-counts-again (name status expected settlement)
+  (let (ledger (asked-ledger name status))
+    (ledger-succeeds (ref (:database ledger))
+                     (vec "item" "claim"
+                          (as-str (:open ledger))
+                          "--session" "s2"))
+    (ledger-succeeds (ref (:database ledger))
+                     (vec "item" "add" "--roadmap" "road"
+                          "--title" "c" "--kind" "build"
+                          "--description" "a spec"
+                          "--criterion" "a criterion"))
+    (assert (= (active-count (ref (:database ledger)))
+               1))
+    (settle (ref ledger) settlement)
+    (assert (null? (ref (item-parked (ref ledger)))))
+    (assert (= (item-status (ref ledger))
+               (str expected)))
+    (assert (= (active-count (ref (:database ledger)))
+               2))
+    (assert (= (ready-count (ref (:database ledger)))
+               0))))
+
+(defn settle (ledger settlement)
+  (match settlement
+    (accept (accepted ledger))
+    (reject (rejected ledger))))
+
+(defn parked-decisions (ledger)
+  (collect (map (iter (unwrap (json->items (ref (unwrap (field (ref (item-parked
+                                                                      ledger))
+                                                               "decisions"))))))
+                (fn (id) (unwrap (json->text id))))))
+
+(defn item-status (ledger)
+  (text-of (ref (:json (run-rmap (clone (:database ledger))
+                                 (vec "item" "show" (as-str (:item ledger))))))
+           "status"))
+
+(defn text-of (reply key)
+  (unwrap (json->text (ref (unwrap (field (ref (unwrap (field reply "item")))
+                                          key))))))
+
+(deftest an-asked-decision-parks-a-dispatched-item
+  (assert-parks "e2e-park-dispatched"
+                started-status/dispatched "dispatched"))
+
+(deftest an-asked-decision-parks-a-reported-item
+  (assert-parks "e2e-park-reported" started-status/reported
+                "reported"))
+
+(deftest an-asked-decision-parks-an-in-review-item
+  (assert-parks "e2e-park-in-review"
+                started-status/in-review "in_review"))
+
+(deftest an-asked-decision-parks-a-fixing-item
+  (assert-parks "e2e-park-fixing" started-status/fixing
+                "fixing"))
+
+(deftest an-accepted-decision-counts-a-dispatched-item-again-over-the-cap
+  (assert-counts-again "e2e-resume-dispatched"
+                       started-status/dispatched
+                       "dispatched" settlement/accept))
+
+(deftest an-accepted-decision-counts-a-reported-item-again-over-the-cap
+  (assert-counts-again "e2e-resume-reported"
+                       started-status/reported "reported"
+                       settlement/accept))
+
+(deftest an-accepted-decision-counts-an-in-review-item-again-over-the-cap
+  (assert-counts-again "e2e-resume-in-review"
+                       started-status/in-review "in_review"
+                       settlement/accept))
+
+(deftest an-accepted-decision-counts-a-fixing-item-again-over-the-cap
+  (assert-counts-again "e2e-resume-fixing"
+                       started-status/fixing "fixing"
+                       settlement/accept))
+
+(deftest a-rejected-decision-counts-its-item-again-over-the-cap
+  (assert-counts-again "e2e-reject-recount"
+                       started-status/dispatched
+                       "dispatched" settlement/reject))
