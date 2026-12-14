@@ -68,10 +68,20 @@ Commands:
   export              Print the whole ledger as JSON
   help                Print the help of a command
 
+Topics:
+  decision-document   The JSON document decision propose and revise read
+  environment         The environment variables rmap reads
+  exit-codes          What each exit code means
+  refusals            Every refusal code and what it means
+
 Options:
       --db <PATH>     The ledger file; ledger.db in the git directory by default
       --actor <NAME>  Who runs the command; RMAP_ACTOR, then USER, by default
       --json          Print JSON [env: RMAP_JSON]
   -h, --help          Print help
   -V, --version       Print version
+
+More help:
+  Run rmap help <topic> to read a topic, and rmap <command> --help for a
+  command's flags and refusals.
 ```
