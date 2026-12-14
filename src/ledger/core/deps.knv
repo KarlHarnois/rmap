@@ -1,12 +1,11 @@
 (module
-  "Checks adding and removing a blocks dependency.")
+  "Checks adding and removing a blocks dependency, refusing an edge that would close a cycle.")
 
 (use ledger/model dep item-id snapshot)
 (use ledger/refusal dep-refusal refusal)
 (use ledger/core/snapshot blocks? existing)
-(use ledger/core/cycles closes-cycle?)
 
-(export check-dep-change dep-change)
+(export check-dep-change closes-cycle? dep-change)
 
 (defenum dep-change
   add
@@ -24,6 +23,16 @@
     (remove (check-dep-removal snapshot
                                (ref (:item dep))
                                (ref (:on dep))))))
+
+(type closes-cycle?
+  (fn ((ref (vec dep))
+       (ref item-id)
+       (ref item-id))
+    bool))
+
+(defn closes-cycle? (deps item on)
+  (or (= item on)
+      (reaches? (blocking-edges deps) on item)))
 
 (defn check-new-dep (snapshot item on)
   (let-try (_ (existing snapshot item)
@@ -52,3 +61,50 @@
       (and (blocks? dep)
            (= (ref (:item dep)) item)
            (= (ref (:on dep)) on)))))
+
+(defn blocking-edges (deps)
+  (collect (map (filter (iter deps)
+                  (fn (dep) (blocks? dep)))
+                clone)))
+
+(type reaches?
+  (fn ((vec dep) (ref item-id) (ref item-id))
+    bool))
+
+(defn reaches? (edges from target)
+  (loop (frontier (vec (clone from))
+         visited (vec))
+    (cond
+      ((empty? frontier) false)
+      ((contains? frontier (clone target)) true)
+      (else (let (seen (joined visited (ref frontier)))
+              (recur (next-frontier (ref edges)
+                                    (ref frontier)
+                                    (ref seen))
+                     seen))))))
+
+(type next-frontier
+  (fn ((ref (vec dep))
+       (ref (vec item-id))
+       (ref (vec item-id)))
+    (vec item-id)))
+
+(defn next-frontier (edges frontier seen)
+  (let (next (vec))
+    (for-each edges
+      (fn (dep)
+        (when (and (contains? frontier (clone (:item dep)))
+                   (not (contains? seen (clone (:on dep))))
+                   (not (contains? (ref next) (clone (:on dep)))))
+          (push! next (clone (:on dep))))))
+    next))
+
+(type joined
+  (fn ((vec item-id) (ref (vec item-id)))
+    (vec item-id)))
+
+(defn joined (visited frontier)
+  (let (all visited)
+    (for-each frontier
+      (fn (id) (push! all (clone id))))
+    all))

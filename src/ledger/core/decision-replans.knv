@@ -1,20 +1,16 @@
 (module
-  "Decides when a rejected decision waits on the manager's replan, while it holds an unfinished item, and which of its notices belong to its lines other than the replan line.")
+  "Decides when a rejected decision waits on the manager's replan, adds the replan line with the replan notice it was sent, and finds its other notices.")
 
 (use ledger/model decision-status snapshot)
 (use ledger/model/decisions decision)
-(use ledger/model/notices decision-notice replan?)
+
+(use ledger/model/notices decision-notice kind-notice
+                          replan?)
+
 (use ledger/core/decision-holds held-items)
+(use ledger/core/actions action next-action planned)
 
-(export notices-besides-replan replan-due?)
-
-(type replan-due?
-  (fn ((ref snapshot) (ref decision))
-    bool))
-
-(defn replan-due? (snapshot decision)
-  (and (= (:status decision) decision-status/rejected)
-       (not (empty? (held-items snapshot decision)))))
+(export notices-besides-replan replan-due? with-replan)
 
 (type notices-besides-replan
   (fn ((ref decision))
@@ -25,3 +21,40 @@
                   (fn (sent)
                     (not (replan? (ref (:kind sent))))))
                 clone)))
+
+(type with-replan
+  (fn ((vec next-action)
+       (ref snapshot)
+       (ref decision))
+    (vec next-action)))
+
+(defn with-replan (actions snapshot decision)
+  (if (replan-due? snapshot decision)
+    (let (all actions)
+      (push! all (replan-action decision))
+      all)
+    actions))
+
+(type replan-due?
+  (fn ((ref snapshot) (ref decision))
+    bool))
+
+(defn replan-due? (snapshot decision)
+  (and (= (:status decision) decision-status/rejected)
+       (not (empty? (held-items snapshot decision)))))
+
+(type replan-action
+  (fn ((ref decision)) next-action))
+
+(defn replan-action (decision)
+  (assoc (planned action/replan none none)
+         :kind-notice (some (sent-replan decision))))
+
+(type sent-replan
+  (fn ((ref decision)) kind-notice))
+
+(defn sent-replan (decision)
+  (match (find (iter (:notices decision))
+           (fn (sent) (replan? (ref (:kind sent)))))
+    ((some sent) (kind-notice/sent (clone sent)))
+    (none kind-notice/unsent)))

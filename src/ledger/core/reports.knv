@@ -1,18 +1,22 @@
 (module
-  "Decides whether a session may report on its item, the move the report makes, and the report it records.")
+  "Decides whether a session may report on its item, the move and report it records, and whether reading a report is allowed and ends the session that sent it.")
 
 (use ledger/model item session timestamp)
 
 (use ledger/model/reports ->report report report-id
                           report-kind)
 
-(use ledger/model/sessions session-id)
+(use ledger/model/sessions ->session-end end-reason
+                           session-id)
+
 (use ledger/refusal refusal report-refusal session-refusal)
 (use ledger/core/move move)
-(use ledger/core/transitions approved-move)
+(use ledger/core/transitions approved-move reporting-kinds)
 (use ledger/core/claims claimed-by?)
+(use ledger/core/session-changes session-change)
 
-(export ->report-stamp approved-report report-stamp
+(export ->report-stamp approved-report check-unread
+        marked-read read-session-change report-stamp
         stamped-report)
 
 (defstruct report-stamp
@@ -40,6 +44,29 @@
             :created-at (clone (:created-at stamp))
             :read-at none))
 
+(defn check-unread (report)
+  (match (:read-at report)
+    ((some _)
+     (err (refusal/report (report-refusal/report-already-read (:id report)))))
+    (none (ok (do)))))
+
+(defn marked-read (report now)
+  (assoc (clone report)
+         :read-at (some (clone now))))
+
+(type read-session-change
+  (fn ((ref report)
+       (ref item)
+       (ref (option session-id))
+       (ref timestamp))
+    session-change))
+
+(defn read-session-change (report item live now)
+  (if (ends-session? report item live)
+    (session-change/ended (->session-end :reason end-reason/finished
+                                         :at (clone now)))
+    session-change/kept))
+
 (defn check-claimant (item session)
   (if (claimed-by? (ref (:claim item)) session)
     (ok (do))
@@ -54,3 +81,15 @@
   (if (empty? (trim body))
     (err (refusal/report report-refusal/report-empty))
     (ok (do))))
+
+(type ends-session?
+  (fn ((ref report)
+       (ref item)
+       (ref (option session-id)))
+    bool))
+
+(defn ends-session? (report item live)
+  (and (= (:kind report) report-kind/done)
+       (contains? (reporting-kinds) (:kind item))
+       (= (deref live)
+          (some (:session-id report)))))

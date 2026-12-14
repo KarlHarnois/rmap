@@ -4,6 +4,7 @@
 (use ledger/model/decisions decision)
 
 (use ledger/core/decision-holds blocking-decisions
+                                check-raised-decisions-settled
                                 held-items
                                 holding-decisions)
 
@@ -11,6 +12,10 @@
 
 (use support/items child-of decision-block-on epic-item
                    snapshot-of work-item)
+
+(use ledger/refusal refusal)
+(use ledger/proposal-refusals proposal-refusal)
+(use support/factories/decisions a-decision)
 
 (type decision-on
   (fn ((ref str) decision-status) decision))
@@ -58,6 +63,17 @@
 
 (defn block (decision item status)
   (vec (decision-block-on decision item status)))
+
+(defn raised (id status)
+  (assoc (a-decision)
+         :id (->decision-id :value (str id))
+         :item (some (->item-id :value (str "rm-0001")))
+         :status status))
+
+(defn checked (decisions)
+  (check-raised-decisions-settled
+    (ref decisions)
+    (ref (work-item "rm-0001" kind/design status/reported))))
 
 (deftest only-proposed-and-rejected-decisions-hold
   (let (item (open-item "rm-0001")
@@ -208,3 +224,20 @@
                                            decision-status/proposed))))
     (assert (= (blocked-ids snapshot (open-item "rm-0001"))
                (vec (str "rm-d1") (str "rm-d2"))))))
+
+(deftest an-item-with-no-raised-decision-is-settled
+  (assert (ok? (checked (vec)))))
+
+(deftest accepted-superseded-and-deprecated-decisions-do-not-hold
+  (assert (ok? (checked (vec (raised "rm-d001" decision-status/accepted)
+                             (raised "rm-d002" decision-status/superseded)
+                             (raised "rm-d003" decision-status/deprecated))))))
+
+(deftest the-refusal-lists-each-proposed-or-rejected-decision
+  (assert
+    (= (unwrap-err (checked (vec (raised "rm-d002" decision-status/rejected)
+                                 (raised "rm-d003" decision-status/accepted)
+                                 (raised "rm-d001" decision-status/proposed))))
+       (refusal/proposal (proposal-refusal/decisions-pending
+                           (vec (->decision-id :value (str "rm-d001"))
+                                (->decision-id :value (str "rm-d002"))))))))
