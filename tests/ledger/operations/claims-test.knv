@@ -1,7 +1,7 @@
-(use ledger/api ->session end-reason settings)
+(use ledger/api ->session end-reason)
 (use ledger/api/item ->claim-request)
-(use ledger/state claim-item end-session show-item)
-(use ledger/model ->session item-id kind status)
+(use ledger/state claim-item end-session)
+(use ledger/model ->session kind status)
 (use support/repositories repository-with-origin-head)
 (use support/pull-requests review-start-as)
 
@@ -23,14 +23,8 @@
 (use support/item-moves claim-by claimed worker-name)
 (use support/ledger scratch-ledger)
 (use support/ledger-reads all-events refusal-code-of)
-
-(use ledger/model/sessions ->claim-request ->ended-worker
-                           ->session-start ->takeover
-                           takeover)
-
-(use ledger/operations/claims claim-start takeover-of)
+(use ledger/model/sessions ->claim-request)
 (use json/value field json->bool json->text)
-(use ledger/sqlite/connection open)
 
 (defn settings-on (name head)
   (assoc (scratch-ledger name)
@@ -41,15 +35,8 @@
                    :branch none
                    :base none))
 
-(type takeover-in
-  (fn ((ref settings) (ref item-id))
-    (option takeover)))
-
-(defn takeover-in (settings id)
-  (let (connection (unwrap-ok (open (as-str (:database-path settings))))
-        detail (unwrap-ok (show-item settings (clone id))))
-    (unwrap-ok (takeover-of (ref connection)
-                            (ref (:item detail))))))
+(defn takeover-flag (settings)
+  (field (ref (last-payload settings)) "takeover"))
 
 (deftest claiming-an-epic-is-refused
   (let (settings (scratch-ledger "claim-epic")
@@ -134,11 +121,8 @@
 
 (deftest a-claim-without-a-base-starts-from-the-default-branch
   (let (settings (settings-on "claim-start-default-base" "trunk"))
-    (assert (= (claim-start (ref settings)
-                            (ref (bare-request)))
-               (->session-start :session (->session :name (str "s2"))
-                                :branch (str "s2")
-                                :base (str "trunk"))))))
+    (assert (= (research-claim (ref settings) (bare-request))
+               (live-session "s2" "s2" "trunk")))))
 
 (deftest a-takeover-of-a-dispatched-item-starts-a-work-session-in-place
   (let (settings (scratch-ledger "takeover-dispatched")
@@ -212,22 +196,24 @@
                (vec none)))))
 
 (deftest a-first-claim-takes-over-from-no-session
-  (let (settings (scratch-ledger "takeover-of-open")
-        id (research (ref settings)))
-    (assert (none? (takeover-in (ref settings) (ref id))))))
+  (let (settings (scratch-ledger "takeover-of-open"))
+    (assert (ok? (claim-item (ref settings)
+                             (research (ref settings))
+                             (claim-by "s1"))))
+    (assert (none? (takeover-flag (ref settings))))))
 
 (deftest a-takeover-names-the-ended-worker
   (let (settings (scratch-ledger "takeover-of-ended")
         id (abandoned-build (ref settings))
-        name (worker-name (ref id)))
-    (assert (= (takeover-in (ref settings) (ref id))
-               (some (->takeover
-                       :ended (some (->ended-worker :session (->session :name (clone
-                                                                                name))
-                                                    :branch (some (clone name))
-                                                    :base (some (str "main"))))))))))
+        item (taken-over (ref settings) (ref id)))
+    (assert (= (:claim item)
+               (worker-session (ref id))))
+    (assert (= (json->text (unwrap (field (ref (last-payload (ref settings)))
+                                          "ended_session")))
+               (some (worker-name (ref id)))))))
 
 (deftest an-item-no-claim-accepts-takes-over-from-no-session
   (let (settings (scratch-ledger "takeover-of-in-review")
         id (in-review-claimed-build (ref settings)))
-    (assert (none? (takeover-in (ref settings) (ref id))))))
+    (assert (= (refusal-code-of (claim-item (ref settings) id (claim-by "s2")))
+               (some (str "invalid-transition"))))))

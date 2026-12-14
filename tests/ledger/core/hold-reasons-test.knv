@@ -2,10 +2,7 @@
                   decision-status kind status)
 
 (use ledger/core/index index-of)
-(use ledger/core/unblocked unblocked?)
-
-(use ledger/core/hold-reasons hold-reasons
-                              slot-freeing-hold? with-holds)
+(use ledger/core/hold-reasons slot-freeing-hold? with-holds)
 
 (use support/items blocks-dep child-of claimed
                    decision-block-on epic-item
@@ -36,10 +33,24 @@
                       (unwrap (first (:items snapshot)))))
 
 (defn first-reasons (snapshot decisions)
-  (hold-reasons (ref snapshot)
-                (ref (index-of (ref snapshot)))
-                (unwrap (first (:items snapshot)))
-                decisions))
+  (unwrap (clone (:reasons (sole-action (first-held snapshot decisions))))))
+
+(defn first-moves (snapshot)
+  (actions (first-held snapshot (vec))))
+
+(defn first-held (snapshot decisions)
+  (let (item (first-item (ref snapshot)))
+    (held-in snapshot
+             (ref decisions)
+             (ref item)
+             (one-action action/work))))
+
+(defn first-item (snapshot)
+  (clone (unwrap (first (:items snapshot)))))
+
+(defn raised-by-first (snapshot)
+  (vec (raised (unwrap (first (:items snapshot)))
+               decision-status/proposed)))
 
 (defn blocker-names (reasons)
   (collect (map (iter (:blockers reasons))
@@ -121,28 +132,31 @@
 
 (deftest a-wait-names-the-decisions-it-is-given
   (let (snapshot (snapshot-of (vec (dispatched-build))
-                              (vec))
-        raised (vec (->decision-id :value (str "rm-d1"))))
-    (assert (= (:decisions (first-reasons snapshot (clone raised)))
-               raised))))
+                              (vec)))
+    (assert (= (:decisions (first-reasons snapshot
+                                          (raised-by-first (ref snapshot))))
+               (decision-ids (vec "rm-d1"))))))
 
 (deftest a-started-item-after-an-unfinished-item-waits-on-it
   (assert (= (blocker-names (first-reasons (after-item-in status/open) (vec)))
              (vec (str "rm-0002")))))
 
 (deftest a-delivered-dependency-leaves-only-the-raised-decision
-  (let (raised (vec (->decision-id :value (str "rm-d1")))
-        reasons (first-reasons (after-item-in status/accepted)
-                               (clone raised)))
+  (let (snapshot (after-item-in status/accepted)
+        reasons (first-reasons (clone snapshot)
+                               (raised-by-first (ref snapshot))))
     (assert (= (blocker-names reasons) (vec)))
-    (assert (= (:decisions reasons) raised))))
+    (assert (= (:decisions reasons)
+               (decision-ids (vec "rm-d1"))))))
 
 (deftest one-wait-names-both-the-dependency-and-the-decision
-  (let (raised (vec (->decision-id :value (str "rm-d1")))
-        reasons (first-reasons (after-item-in status/open) (clone raised)))
+  (let (snapshot (after-item-in status/open)
+        reasons (first-reasons (clone snapshot)
+                               (raised-by-first (ref snapshot))))
     (assert (= (blocker-names reasons)
                (vec (str "rm-0002"))))
-    (assert (= (:decisions reasons) raised))))
+    (assert (= (:decisions reasons)
+               (decision-ids (vec "rm-d1"))))))
 
 (deftest a-started-item-with-an-external-blocker-waits-on-it
   (assert (= (len (:external-blockers
@@ -150,10 +164,9 @@
              1)))
 
 (deftest a-cleared-external-blocker-on-the-epic-is-no-hold-reason
-  (assert (unblocked? (ref (first-reasons (externally-blocked
-                                            "rm-e1"
-                                            (some (->timestamp :value (str "2026-01-02T00:00:00Z"))))
-                                          (vec))))))
+  (assert (= (first-moves (externally-blocked "rm-e1"
+                                              (some (->timestamp :value (str "2026-01-02T00:00:00Z")))))
+             (vec action/work))))
 
 (deftest a-reported-design-waits-on-a-proposed-decision-it-raised
   (let (item (started kind/design status/reported)
