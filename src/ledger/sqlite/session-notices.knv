@@ -1,0 +1,112 @@
+(module
+  "Reads and writes the `session_notices` table, and reads the latest session that carried a name.")
+
+(use ledger/model ->item-id ->session ->timestamp item-id
+                  session)
+
+(use ledger/model/sessions ->named-session ->session-id
+                           ->session-notice named-session
+                           session-id session-notice)
+
+(use ledger/model/notices ->notice-kind notice-kind)
+(use ledger/sqlite/values int->sql sql-value text->sql)
+
+(use ledger/sqlite/connection connection database-error
+                              execute query)
+
+(use ledger/sqlite/rows int-cell optional-text-cell
+                        rows->values text-cell)
+
+(export item-session-notices latest-session-named
+        save-session-notice session-notice-of)
+
+(def columns
+  "session_notices.session_id, sessions.name, sessions.item_id, session_notices.kind, session_notices.manager_session, session_notices.count, session_notices.notified_at")
+
+(type latest-session-named
+  (fn ((ref connection) (ref session))
+    (result (option named-session) database-error)))
+
+(defn latest-session-named (connection name)
+  (let-try (rows (query connection
+                        "SELECT id, name, item_id, ended_at FROM sessions WHERE name = ?1 AND item_id IS NOT NULL ORDER BY id DESC LIMIT 1"
+                        (ref (vec (text->sql (as-str (:name name))))))
+            found (rows->values (ref rows) row->named-session))
+    (ok (map-some (first found) clone))))
+
+(type item-session-notices
+  (fn ((ref connection) (ref item-id))
+    (result (vec session-notice) database-error)))
+
+(defn item-session-notices (connection item)
+  (notices-where connection " WHERE sessions.item_id = ?1"
+                 (vec (text->sql (as-str (:value item))))))
+
+(type session-notice-of
+  (fn ((ref connection)
+       (ref session-id)
+       (ref notice-kind))
+    (result (option session-notice) database-error)))
+
+(defn session-notice-of (connection id kind)
+  (let-try (found (notices-where connection
+                                 " WHERE session_notices.session_id = ?1 AND session_notices.kind = ?2"
+                                 (vec (int->sql (:value id))
+                                      (text->sql (as-str (:value kind))))))
+    (ok (map-some (first found) clone))))
+
+(type save-session-notice
+  (fn ((ref connection) (ref session-notice))
+    (result int database-error)))
+
+(defn save-session-notice (connection notice)
+  (execute connection
+           "INSERT INTO session_notices (session_id, kind, manager_session, count, notified_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (session_id, kind) DO UPDATE SET manager_session = ?3, count = ?4, notified_at = ?5"
+           (ref (vec (int->sql (:value (:session-id notice)))
+                     (text->sql (as-str (:value (:kind notice))))
+                     (text->sql (as-str (:name (:manager notice))))
+                     (int->sql (:count notice))
+                     (text->sql (as-str (:value (:notified-at notice))))))))
+
+(type notices-where
+  (fn ((ref connection)
+       (ref str)
+       (vec sql-value))
+    (result (vec session-notice) database-error)))
+
+(defn notices-where (connection condition values)
+  (let-try (rows (query connection
+                        (as-str (str "SELECT " columns
+                                     " FROM session_notices JOIN sessions ON sessions.id = session_notices.session_id"
+                                     condition
+                                     " ORDER BY session_notices.session_id, session_notices.kind"))
+                        (ref values)))
+    (rows->values (ref rows) row->session-notice)))
+
+(defn row->named-session (row)
+  (let-try (id (int-cell row 0)
+            name (text-cell row 1)
+            item (text-cell row 2)
+            ended-at (optional-text-cell row 3))
+    (ok (->named-session :id (->session-id :value id)
+                         :session (->session :name name)
+                         :item (->item-id :value item)
+                         :ended-at (map-some ended-at
+                                     (fn (value)
+                                       (->timestamp :value value)))))))
+
+(defn row->session-notice (row)
+  (let-try (id (int-cell row 0)
+            name (text-cell row 1)
+            item (text-cell row 2)
+            kind (text-cell row 3)
+            manager (text-cell row 4)
+            count (int-cell row 5)
+            notified-at (text-cell row 6))
+    (ok (->session-notice :session-id (->session-id :value id)
+                          :session (->session :name name)
+                          :item (->item-id :value item)
+                          :kind (->notice-kind :value kind)
+                          :manager (->session :name manager)
+                          :count count
+                          :notified-at (->timestamp :value notified-at)))))
