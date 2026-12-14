@@ -64,7 +64,7 @@ Commands:
   report              Record and read session reports
   review              Start a review session
   pr                  Record reviews and heads on a build's pull request
-  session             End live sessions
+  session             End sessions and record notices about ended sessions
   export              Print the whole ledger as JSON
   help                Print the help of a command
 
