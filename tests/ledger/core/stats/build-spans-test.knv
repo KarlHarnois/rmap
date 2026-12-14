@@ -1,0 +1,38 @@
+(use support/items id-of work-item)
+(use ledger/model ->duration ->timestamp kind status)
+(use ledger/model/stats ->status-change)
+(use ledger/core/stats/merged-builds latest-merged-builds)
+
+(use ledger/core/stats/build-spans dispatch-to-merge
+                                   span-of)
+
+(defn moved (status moved-at)
+  (->status-change :moved-item (id-of "b1")
+                   :moved-at (->timestamp :value (str moved-at))
+                   :moved-to status))
+
+(defn span-at (changes merged-at)
+  (span-of (ref (build-merged-at merged-at))
+           (ref changes)
+           (ref (vec))))
+
+(defn build-merged-at (text)
+  (let (merged (assoc (work-item "b1" kind/build status/merged)
+                      :closed-at (some (->timestamp :value (str text)))))
+    (clone (unwrap (first (latest-merged-builds (ref (vec merged))))))))
+
+(deftest a-span-runs-from-the-first-dispatch-to-the-merge
+  (let (span (unwrap (span-at (vec
+                                (moved status/open "2026-01-01T00:00:00Z")
+                                (moved status/dispatched "2026-01-01T01:00:00Z")
+                                (moved status/open "2026-01-01T02:00:00Z")
+                                (moved status/dispatched "2026-01-01T03:00:00Z")
+                                (moved status/merged "2026-01-01T05:00:00Z"))
+                              "2026-01-01T05:00:00Z")))
+    (assert (= (dispatch-to-merge (ref span))
+               (->duration :seconds 14400)))
+    (assert (= (len (:span-steps span)) 4))))
+
+(deftest a-build-never-dispatched-has-no-span
+  (assert (none? (span-at (vec (moved status/merged "2026-01-01T05:00:00Z"))
+                          "2026-01-01T05:00:00Z"))))

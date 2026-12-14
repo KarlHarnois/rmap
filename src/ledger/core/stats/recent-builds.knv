@@ -1,22 +1,21 @@
 (module
   "Measures the most recently merged builds: the median time from dispatch to merge, the median review rounds, where a round is one reviewed head, and the share of their time spent in each build stage, where review splits into time with a review session live and time between reviews.")
 
-(use ledger/model ->duration item-id)
+(use ledger/model ->duration duration item-id)
+(use ledger/model/instants duration-sum)
 (use ledger/model/pull-requests review)
 
 (use ledger/model/stats ->recent-builds ->stage-share
                         build-stage build-stages
                         stage-share)
 
-(use ledger/core/stats/medians int->float median
-                               whole-median)
-
+(use ledger/core/stats/medians median ratio whole-median)
 (use ledger/core/stats/merged-builds latest-merged-builds)
 
 (use ledger/core/stats/build-spans dispatch-to-merge
                                    span-of)
 
-(use ledger/core/stats/stage-seconds stage-seconds)
+(use ledger/core/stats/stage-time stage-time)
 
 (export recent-builds-of)
 
@@ -61,29 +60,29 @@
     (len heads)))
 
 (defn stage-shares-of (spans)
-  (let (seconds-by-stage (collect (map (iter build-stages)
-                                    (fn (stage)
-                                      (pair (deref stage)
-                                            (seconds-in spans (deref stage))))))
-        total (-> seconds-by-stage iter
-                  (map (fn (entry) (second (deref entry))))
-                  sum))
+  (let (time-by-stage (collect (map (iter build-stages)
+                                 (fn (stage)
+                                   (pair (deref stage)
+                                         (time-in spans (deref stage))))))
+        total (duration-sum (ref (collect (map (iter time-by-stage)
+                                            (fn (entry)
+                                              (clone (second entry))))))))
     (cond
-      ((= total 0) none)
-      (else (some (stage-shares-from (ref seconds-by-stage) total))))))
+      ((= (:seconds total) 0) none)
+      (else (some (stage-shares-from (ref time-by-stage) (ref total)))))))
 
 (type stage-shares-from
-  (fn ((ref (vec (pair build-stage int))) int)
+  (fn ((ref (vec (pair build-stage duration)))
+       (ref duration))
     (vec stage-share)))
 
-(defn stage-shares-from (seconds-by-stage total)
-  (collect (map (iter seconds-by-stage)
+(defn stage-shares-from (time-by-stage total)
+  (collect (map (iter time-by-stage)
              (fn (entry)
                (->stage-share :stage (first (deref entry))
-                              :share (/ (int->float (second (deref entry)))
-                                        (int->float total)))))))
+                              :share (ratio (:seconds (second entry))
+                                            (:seconds total)))))))
 
-(defn seconds-in (spans stage)
-  (-> spans iter
-      (map (fn (span) (stage-seconds span stage)))
-      sum))
+(defn time-in (spans stage)
+  (duration-sum (ref (collect (map (iter spans)
+                                (fn (span) (stage-time span stage)))))))
