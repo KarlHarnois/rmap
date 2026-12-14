@@ -1,13 +1,15 @@
 (module
   "Describes in plain text the next actions: one line per action, with its actor, its session, and the item, decision or ruling, and the notices to the manager about an item or a decision.")
 
-(use ledger/api case-name session)
+(use ledger/api case-name)
 
 (use ledger/api/decision decision-next decision-option
                          option-effect-names ruling-next)
 
 (use ledger/api/item actor-names next-entry next-item)
-(use cli/tables table)
+(use cli/field-kinds text-cell)
+(use cli/cells cell text-cell-of)
+(use cli/record-sections records-lines)
 (use cli/next-action-text action-text)
 
 (use cli/notice-fields decision-notices-suffix
@@ -15,56 +17,89 @@
 
 (export next-text)
 
+(defstruct next-line
+  :action string
+  :actor string
+  :session (option string)
+  :id string
+  :title string)
+
+(def next-line-fields
+  (vec (text-cell "ACTION" action-cell)
+       (text-cell "ACTOR" actor-cell)
+       (text-cell "SESSION" session-cell)
+       (text-cell "ID" id-cell)
+       (text-cell "TITLE" title-cell)))
+
 (defn next-text (items)
   (if (empty? items)
     (str "Nothing to do.")
-    (table (action-rows items))))
+    (records-lines (ref next-line-fields)
+                   (ref (next-lines items)))))
 
-(type action-rows
+(type next-lines
   (fn ((ref (vec next-entry)))
-    (vec (vec string))))
+    (vec next-line)))
 
-(defn action-rows (items)
-  (let (rows (vec))
+(defn next-lines (items)
+  (let (lines (vec))
     (for-each items
       (fn (entry)
-        (for-each (entry-rows entry)
-          (fn (cells) (push! rows (clone cells))))))
-    rows))
+        (for-each (entry-lines entry)
+          (fn (line) (push! lines (clone line))))))
+    lines))
 
-(defn entry-rows (entry)
+(defn entry-lines (entry)
   (match entry
-    ((next-entry/listed-item item) (item-rows item))
+    ((next-entry/listed-item item) (item-lines item))
     ((next-entry/listed-decision decision)
-     (decision-rows decision))
-    ((next-entry/listed-ruling ruling) (ruling-rows ruling))))
+     (decision-lines decision))
+    ((next-entry/listed-ruling ruling) (ruling-lines ruling))))
 
-(type item-rows
-  (fn ((ref next-item))
-    (vec (vec string))))
+(type item-lines
+  (fn ((ref next-item)) (vec next-line)))
 
-(defn item-rows (entry)
+(defn item-lines (entry)
   (let (notices (item-notices-suffix (ref (:notices entry))))
     (collect (map (iter (:actions entry))
                (fn (planned)
-                 (action-cells planned
+                 (next-line-of planned
                                (clone (ref notices))
                                (clone (:value (:id (:item entry))))
                                (clone (:title (:item entry)))))))))
 
-(type decision-rows
+(type decision-lines
   (fn ((ref decision-next))
-    (vec (vec string))))
+    (vec next-line)))
 
-(defn decision-rows (entry)
+(defn decision-lines (entry)
   (let (notices (decision-notices-suffix (ref (:notices entry))))
     (collect (map (iter (:actions entry))
                (fn (planned)
-                 (action-cells planned
+                 (next-line-of planned
                                (clone (ref notices))
                                (clone (:value (:decision entry)))
                                (str (:title entry)
                                     (options-text (ref (:options entry))))))))))
+
+(type ruling-lines
+  (fn ((ref ruling-next)) (vec next-line)))
+
+(defn ruling-lines (entry)
+  (collect (map (iter (:actions entry))
+             (fn (planned)
+               (next-line-of planned
+                             (str)
+                             (clone (:ruling entry))
+                             (clone (:question entry)))))))
+
+(defn next-line-of (planned suffix id title)
+  (->next-line :action (str (action-text planned) suffix)
+               :actor (str (case-name actor-names (:actor planned)))
+               :session (map-some (clone (:session planned))
+                          (fn (session) (clone (:name session))))
+               :id id
+               :title title))
 
 (type options-text
   (fn ((ref (vec decision-option)))
@@ -89,28 +124,22 @@
           (case-name option-effect-names effect)))
     (none (clone (:value (:id option))))))
 
-(type ruling-rows
-  (fn ((ref ruling-next))
-    (vec (vec string))))
+(defn action-cell (line)
+  (text-cell-of (:action line)))
 
-(defn ruling-rows (entry)
-  (collect (map (iter (:actions entry))
-             (fn (planned)
-               (action-cells planned
-                             (str)
-                             (clone (:ruling entry))
-                             (clone (:question entry)))))))
+(defn actor-cell (line)
+  (text-cell-of (:actor line)))
 
-(defn action-cells (planned suffix id title)
-  (vec (str (action-text planned) suffix)
-       (str (case-name actor-names (:actor planned)))
-       (session-text (ref (:session planned)))
-       id title))
+(type session-cell
+  (fn ((ref next-line)) cell))
 
-(type session-text
-  (fn ((ref (option session))) string))
+(defn session-cell (line)
+  (match (ref (:session line))
+    ((some name) (text-cell-of name))
+    (none cell/blank)))
 
-(defn session-text (session)
-  (match session
-    ((some present) (clone (:name present)))
-    (none (str "-"))))
+(defn id-cell (line)
+  (text-cell-of (:id line)))
+
+(defn title-cell (line)
+  (text-cell-of (:title line)))
