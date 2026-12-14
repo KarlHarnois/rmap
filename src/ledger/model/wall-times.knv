@@ -1,0 +1,66 @@
+(module
+  "Finds the instants of a time zone that show a wall time. A wall time a change skips resolves to the change, and a repeated one starts at its earliest instant.")
+
+(use ledger/model/instants ->instant instant)
+(use ledger/model/calendar seconds-per-day)
+
+(use ledger/model/zones local-seconds offsets-around
+                        time-zone zone-rules)
+
+(export first-instant-showing instants-showing
+        local-midnight)
+
+(def change-after
+  (rust "jiff::Timestamp::from_second({1}).ok().and_then(|at| {0}.following(at).next()).map(|change| change.timestamp().as_second())"
+    (fn ((ref zone-rules) int) (option int))))
+
+(type local-midnight
+  (fn ((ref time-zone) int) instant))
+
+(defn local-midnight (zone day-number)
+  (first-instant-showing zone (* day-number seconds-per-day)))
+
+(type first-instant-showing
+  (fn ((ref time-zone) int) instant))
+
+(defn first-instant-showing (zone wall)
+  (let (showing (instants-showing zone wall))
+    (unwrap-or (map-some (first (ref showing)) clone)
+               (skipped-wall-change zone wall))))
+
+(type instants-showing
+  (fn ((ref time-zone) int) (vec instant)))
+
+(defn instants-showing (zone wall)
+  (let (candidates (wall-candidates zone wall)
+        showing (collect (filter (copied (ref candidates))
+                           (fn (seconds)
+                             (shows-wall-time? zone (deref seconds) wall)))))
+    (sort! showing)
+    (dedup! showing)
+    (collect (map (iter showing)
+               (fn (seconds)
+                 (->instant :epoch-seconds (deref seconds)))))))
+
+(type shows-wall-time?
+  (fn ((ref time-zone) int int) bool))
+
+(defn shows-wall-time? (zone seconds wall)
+  (let (at (->instant :epoch-seconds seconds))
+    (= (local-seconds zone (ref at)) wall)))
+
+(type skipped-wall-change
+  (fn ((ref time-zone) int) instant))
+
+(defn skipped-wall-change (zone wall)
+  (let (before-change (unwrap-or (min (wall-candidates zone wall)) wall))
+    (->instant :epoch-seconds (unwrap-or (change-after (ref (:rules zone))
+                                                       before-change)
+                                         before-change))))
+
+(type wall-candidates
+  (fn ((ref time-zone) int) (vec int)))
+
+(defn wall-candidates (zone wall)
+  (collect (map (iter (offsets-around zone wall))
+             (fn (offset) (- wall (deref offset))))))
