@@ -1,0 +1,142 @@
+(use json/value copy-of field json->items json->text)
+
+(use support/rmap initialized-database run-rmap
+                  run-rmap-text text-at)
+
+(use support/pr-commands report-build-as)
+(use support/shas first-sha)
+(use support/decision-commands document-file)
+(use support/next-entries text-of)
+
+(defstruct two-roadmaps
+  :database string
+  :first roadmap-work
+  :second roadmap-work)
+
+(defstruct roadmap-work
+  :build string
+  :decision string
+  :options string)
+
+(defn two-roadmaps (name)
+  (let (database (initialized-database name))
+    (->two-roadmaps :first (roadmap-with-work (clone database) "a" "m1" "1")
+                    :second (roadmap-with-work (clone database) "b" "m2" "2")
+                    :database database)))
+
+(defn roadmap-with-work (database roadmap manager pr)
+  (succeeded (ref (run-rmap (clone database)
+                            (vec "new" roadmap "--manager" manager))))
+  (succeeded (ref (run-rmap (clone database)
+                            (vec "roadmap" "set" roadmap
+                                 "--design-review" "off"))))
+  (let (session (str "s-" roadmap)
+        build (claimed-build (clone database) roadmap (as-str session)))
+    (succeeded (ref (report-build-as (ref database)
+                                     build session "done"
+                                     (vec "--pr" pr "--head" first-sha))))
+    (let (proposal (run-rmap (clone database)
+                             (vec "decision" "propose"
+                                  "--roadmap" roadmap
+                                  "--file"
+                                  (as-str (document-file (str "e2e-next-scopes-"
+                                                              roadmap))))))
+      (succeeded (ref proposal))
+      (->roadmap-work :build build
+                      :decision (text-at (ref proposal) "decision" "id")
+                      :options (option-ids (ref proposal))))))
+
+(defn claimed-build (database roadmap session)
+  (let (build (text-at
+                (ref (run-rmap
+                       (clone database)
+                       (vec "item" "add" "--roadmap" roadmap
+                            "--title" "b" "--kind" "build"
+                            "--description" "a spec"
+                            "--criterion" "a criterion")))
+                "item" "id"))
+    (succeeded (ref (run-rmap
+                      database
+                      (vec "item" "claim" (as-str build) "--session" session))))
+    build))
+
+(defn succeeded (reply)
+  (assert (= (:exit-code reply) 0)))
+
+(defn option-ids (proposal)
+  (-> (field (ref (:json proposal)) "decision")
+      unwrap
+      (field "options")
+      unwrap json->items unwrap iter
+      (map (fn (option)
+             (unwrap (json->text (unwrap (field option "id"))))))
+      collect
+      (join ", ")))
+
+(defn next-json (database actor scope value)
+  (-> (:json (run-rmap (clone database)
+                       (vec "next" "--taken-by" actor scope value)))
+      (field "next")
+      unwrap json->items unwrap))
+
+(defn next-text (database actor scope value)
+  (clone (:stdout (run-rmap-text (vec "--db"
+                                      (as-str database)
+                                      "next" "--taken-by"
+                                      actor scope value)))))
+
+(defn only-action (entry)
+  (let (actions (unwrap (json->items (unwrap (field entry "actions")))))
+    (assert (= (len actions) 1))
+    (copy-of (unwrap (first actions)))))
+
+(deftest taken-by-controller-with-a-roadmap-lists-only-its-controller-lines-in-json
+  (let (ledger (two-roadmaps "e2e-next-scopes-controller-json")
+        entries (next-json (ref (:database ledger))
+                           "controller" "--roadmap" "a"))
+    (assert (= (len entries) 1))
+    (let (entry (copy-of (unwrap (first entries)))
+          action (only-action (ref entry)))
+      (assert (= (text-of (ref entry) "item")
+                 (clone (:build (:first ledger)))))
+      (assert (= (text-of (ref entry) "roadmap")
+                 (str "a")))
+      (assert (= (text-of (ref action) "action")
+                 (str "review")))
+      (assert (= (text-of (ref action) "actor")
+                 (str "controller"))))))
+
+(deftest taken-by-controller-with-a-roadmap-lists-only-its-controller-lines-in-text
+  (let (ledger (two-roadmaps "e2e-next-scopes-controller-text"))
+    (assert (= (next-text (ref (:database ledger))
+                          "controller" "--roadmap" "a")
+               (str "review (pr 1)  controller  -  "
+                    (:build (:first ledger))
+                    "  b\n")))))
+
+(deftest taken-by-manager-with-a-manager-lists-only-its-manager-lines-in-json
+  (let (ledger (two-roadmaps "e2e-next-scopes-manager-json")
+        entries (next-json (ref (:database ledger))
+                           "manager" "--manager" "m2"))
+    (assert (= (len entries) 1))
+    (let (entry (copy-of (unwrap (first entries)))
+          action (only-action (ref entry)))
+      (assert (= (text-of (ref entry) "decision")
+                 (clone (:decision (:second ledger)))))
+      (assert (= (text-of (ref entry) "roadmap")
+                 (str "b")))
+      (assert (= (text-of (ref action) "action")
+                 (str "ask")))
+      (assert (= (text-of (ref action) "actor")
+                 (str "manager"))))))
+
+(deftest taken-by-manager-with-a-manager-lists-only-its-manager-lines-in-text
+  (let (ledger (two-roadmaps "e2e-next-scopes-manager-text")
+        work (:second ledger))
+    (assert (= (next-text (ref (:database ledger))
+                          "manager" "--manager" "m2")
+               (str "ask  manager  -  "
+                    (:decision work)
+                    "  Where do sessions live? (options: "
+                    (:options work)
+                    ")\n")))))
