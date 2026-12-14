@@ -1,13 +1,17 @@
 (module
   "Describes the CLI as JSON from its declared command line: the commands under a path, found by walking the declared tree, with their operands and flags, the global flags, the environment variables, the exit codes, the refusal codes and the help topics, or one help topic.")
 
-(use ledger/api refusal-catalog)
+(use ledger/api refusal-catalog refusals-of-command)
 (use cli/help-spec rmap-help-spec)
 (use cli/exit-codes exit-codes)
 (use cli/environment-variables environment-variables)
 (use cli/output-fields record->json records->json)
 (use json/value json)
-(use knave-commandant command-spec)
+
+(use knave-commandant ->env command-spec parse-args-from
+                      topic topic-body)
+
+(use cli/command-line/rmap-cli matches->rmap)
 
 (use cli/help-fields command-fields
                      environment-variable-fields
@@ -20,7 +24,8 @@
 
 (defstruct named-command
   :name string
-  :spec command-spec)
+  :spec command-spec
+  :refusal-codes (vec string))
 
 (defn help-document (path)
   (let (root (rmap-help-spec))
@@ -41,13 +46,13 @@
                                         (ref (refusal-catalog))))
                    (pair (str "topics")
                          (records->json (ref topic-fields)
-                                        (ref (:topics root))))))))
+                                        (ref (printed-topics (ref root)))))))))
 
 (type topic-document
   (fn ((ref (vec string))) json))
 
 (defn topic-document (path)
-  (let (topics (:topics (rmap-help-spec)))
+  (let (topics (printed-topics (ref (rmap-help-spec))))
     (envelope (vec (pair (str "topic")
                          (match (find (iter topics)
                                   (fn (found)
@@ -56,6 +61,31 @@
                            ((some found)
                             (record->json (ref topic-fields) found))
                            (none json/null)))))))
+
+(type printed-topics
+  (fn ((ref command-spec)) (vec topic)))
+
+(defn printed-topics (root)
+  (collect (map (iter (:topics root))
+             (fn (found) (printed-topic root found)))))
+
+(type printed-topic
+  (fn ((ref command-spec) (ref topic))
+    topic))
+
+(defn printed-topic (root found)
+  (assoc (clone found)
+         :body (topic-body/text (topic-page root
+                                            (vec (str "help")
+                                                 (clone (:name found)))))))
+
+(defn topic-page (root words)
+  (match (parse-args-from rmap
+                          (->env :vars (vec))
+                          words
+                          (clone root))
+    ((err stop) (clone (:text stop)))
+    ((ok _) (str))))
 
 (type commands-at
   (fn ((ref command-spec) (ref (vec string)))
@@ -91,12 +121,22 @@
 (defn add-commands! (found spec name)
   (if (empty? (:subcommands spec))
     (push! found
-           (->named-command :name name :spec (clone spec)))
+           (->named-command :refusal-codes (refusal-codes-of (as-str name))
+                            :name name
+                            :spec (clone spec)))
     (for-each (iter (:subcommands spec))
       (fn (child)
         (add-commands! found child
                        (joined-name (ref name)
                                     (ref (:name child))))))))
+
+(defn refusal-codes-of (name)
+  (match (refusals-of-command name)
+    ((some listing)
+     (collect (map (iter (:refusals listing))
+                (fn (description)
+                  (clone (:code description))))))
+    (none (vec))))
 
 (defn joined-name (parent child)
   (if (empty? parent)
