@@ -1,8 +1,9 @@
 (use process/environment variable)
 (use support/rmap built-binary)
+(use support/transcript/places canonical-path)
 (use support/transcript/steps step)
 
-(export ->run-output run-output run-step)
+(export run-output run-step)
 
 (def time-zone "UTC")
 
@@ -10,13 +11,30 @@
 
 (def actor "wren")
 
-(def run-raw
-  (rust "{{ let mut command = std::process::Command::new(std::fs::canonicalize({0}).unwrap_or_else(|_| std::path::PathBuf::from({0}))); command.args({1}).env_clear().envs({2}.iter().map(|(name, value)| (name, value))).current_dir({3}).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()); match command.spawn() {{ Ok(mut child) => {{ let written = match child.stdin.take() {{ Some(mut stdin) => std::io::Write::write_all(&mut stdin, {4}.as_bytes()).map_err(|failure| failure.to_string()), None => Err(\"the process has no stdin\".to_string()), }}; match written {{ Ok(_) => match child.wait_with_output() {{ Ok(output) => Ok((output.status.code().unwrap_or(-1), (String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string()))), Err(failure) => Err(failure.to_string()), }}, Err(failure) => Err(failure), }} }}, Err(failure) => Err(failure.to_string()), }} }}"
+(rust-type child "std::process::Child")
+
+(rust-type child-stdin "std::process::ChildStdin")
+
+(def spawn-raw
+  (rust "std::process::Command::new({0}).args({1}).env_clear().envs({2}.iter().map(|(name, value)| (name, value))).current_dir({3}).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(|failure| failure.to_string())"
     (fn ((ref str)
          (ref (vec string))
          (ref (vec (pair string string)))
-         (ref str)
          (ref str))
+      (result child string))))
+
+(def taken-stdin
+  (rust "{0}.stdin.take()"
+    (fn ((mut child)) (option child-stdin))))
+
+(def write-all
+  (rust "{{ let mut stdin = {0}; std::io::Write::write_all(&mut stdin, {1}.as_bytes()).map_err(|failure| failure.to_string()) }}"
+    (fn (child-stdin (ref str))
+      (result unit string))))
+
+(def wait-raw
+  (rust "{0}.wait_with_output().map(|output| (output.status.code().unwrap_or(-1), (String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string()))).map_err(|failure| failure.to_string())"
+    (fn (child)
       (result (pair i32 (pair string string)) string))))
 
 (defstruct run-output
@@ -29,17 +47,38 @@
     run-output))
 
 (defn run-step (step directory scratch)
-  (let-match ((pair code (pair stdout stderr)) (unwrap-ok
-                                                 (run-raw (built-binary)
-                                                          (ref (:args step))
-                                                          (ref (step-environment
-                                                                 step
-                                                                 scratch))
-                                                          directory
-                                                          (as-str
-                                                            (unwrap-or (clone (:stdin
-                                                                                step))
-                                                                       (str ""))))))
+  (unwrap-ok (finished-run step directory scratch)))
+
+(type finished-run
+  (fn ((ref step) (ref str) (ref str))
+    (result run-output string)))
+
+(defn finished-run (step directory scratch)
+  (let-try (program (canonical-path (built-binary))
+            child (spawn-raw (as-str program)
+                             (ref (:args step))
+                             (ref (step-environment step scratch))
+                             directory))
+    (let (running child)
+      (try (written-stdin! (mut running)
+                           (as-str (stdin-text step))))
+      (map-ok (wait-raw running) raw->run-output))))
+
+(type written-stdin!
+  (fn ((mut child) (ref str))
+    (result unit string)))
+
+(defn written-stdin! (running text)
+  (match (taken-stdin running)
+    ((some stdin) (write-all stdin text))
+    (none (err (str "the process has no stdin")))))
+
+(defn stdin-text (step)
+  (unwrap-or (clone (:stdin step))
+             (str "")))
+
+(defn raw->run-output (raw)
+  (let-match ((pair code (pair stdout stderr)) raw)
     (->run-output :code code :stdout stdout :stderr stderr)))
 
 (defn step-environment (step scratch)
@@ -50,14 +89,9 @@
                       (setting "TZ" (str time-zone))
                       (setting "COLUMNS" (str terminal-columns))))
     (for-each (:env step)
-      (fn (assignment)
-        (push! settings (assignment->setting (as-str assignment)))))
+      (fn (extra)
+        (push! settings (clone extra))))
     settings))
 
 (defn setting (name value)
   (pair (str name) value))
-
-(defn assignment->setting (assignment)
-  (let (parts (collect (split assignment "=")))
-    (setting (at parts 0)
-             (str (at parts 1)))))

@@ -2,25 +2,18 @@
 (use ledger/sqlite/migration-sources migration-sources)
 (use process/command ->command run-command)
 (use support/rmap built-binary)
-(use support/scratch scratch-directory)
+(use support/repositories remove-tree)
+(use support/scratch create-directory scratch-directory)
 (use support/transcript/steps directory)
 
-(export ->places directory-path places prepared-places
+(export canonical-path directory-path places prepared-places
         scratch-paths)
 
 (def too-new-ledger "too-new.db")
 
-(def remove-tree
-  (rust "drop(std::fs::remove_dir_all({0}))"
-    (fn ((ref str)) unit)))
-
-(def create-directory
-  (rust "std::fs::create_dir_all({0}).expect(\"the scratch directory can be created\")"
-    (fn ((ref str)) unit)))
-
 (def canonical-path
-  (rust "std::fs::canonicalize({0}).map(|path| path.display().to_string()).unwrap_or_else(|_| {0}.to_string())"
-    (fn ((ref str)) string)))
+  (rust "std::fs::canonicalize({0}).map(|path| path.display().to_string()).map_err(|failure| failure.to_string())"
+    (fn ((ref str)) (result string string))))
 
 (defstruct places
   :root string
@@ -45,8 +38,14 @@
     (repository (clone (:repository places)))))
 
 (defn scratch-paths (places)
-  (vec (canonical-path (as-str (:root places)))
+  (vec (unwrap-or-root (canonical-path (as-str (:root places)))
+                       places)
        (clone (:root places))))
+
+(defn unwrap-or-root (resolved places)
+  (match resolved
+    ((ok path) path)
+    ((err _) (clone (:root places)))))
 
 (defn with-too-new-ledger (places)
   (let (path (str (:outside-repository places) "/" too-new-ledger))

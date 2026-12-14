@@ -1,9 +1,11 @@
 (use support/transcript/runs run-output)
 (use support/transcript/steps step)
-(use support/texts ending-with?)
+(use files/directory file-names-ending-with)
+(use support/scratch remove-file)
 
-(export ->recorded-snapshot recorded-snapshot rendered
-        snapshot-names snapshot-text write-snapshot!)
+(export ->recorded-snapshot recorded-snapshot
+        remove-snapshots! rendered snapshot-names
+        snapshot-text write-snapshot!)
 
 (def snapshot-directory "tests/fixtures/transcript")
 
@@ -12,10 +14,6 @@
 (def write-file
   (rust "std::fs::write({0}, {1}).expect(\"the snapshot file can be written\")"
     (fn ((ref str) (ref str)) unit)))
-
-(def file-names
-  (rust "std::fs::read_dir({0}).map(|entries| entries.filter_map(|entry| entry.ok()).map(|entry| entry.file_name().to_string_lossy().to_string()).collect::<Vec<String>>()).unwrap_or_default()"
-    (fn ((ref str)) (vec string))))
 
 (defstruct recorded-snapshot
   :name string
@@ -48,19 +46,23 @@
               (as-str (:text recorded))))
 
 (defn snapshot-names ()
-  (collect (map (filter (iter (file-names snapshot-directory))
-                  (fn (file)
-                    (ending-with? (as-str file) snapshot-extension)))
-                (fn (file)
-                  (str (subs (as-str file)
-                             0
-                             (- (len file) (len snapshot-extension))))))))
+  (collect (map (iter (snapshot-files))
+             (fn (file)
+               (str (subs (as-str file)
+                          0
+                          (- (len file) (len snapshot-extension))))))))
+
+(defn remove-snapshots! ()
+  (for-each (snapshot-files)
+    (fn (file)
+      (remove-file (as-str (str snapshot-directory "/" file))))))
 
 (defn command-line (step)
   (let (words (vec))
     (for-each (:env step)
-      (fn (assignment)
-        (push! words (clone assignment))))
+      (fn (setting)
+        (push! words
+               (str (first setting) "=" (second setting)))))
     (push! words (str "rmap"))
     (for-each (:args step)
       (fn (arg)
@@ -76,6 +78,16 @@
   (match (:stdin step)
     ((some text) (str "--- stdin\n" text))
     (none (str ""))))
+
+(defn snapshot-files ()
+  (unwrap-or (ok->some (file-names-ending-with snapshot-directory
+                                               snapshot-extension))
+             (vec)))
+
+(defn ok->some (listing)
+  (match listing
+    ((ok files) (some files))
+    ((err _) none)))
 
 (defn snapshot-path (name)
   (str snapshot-directory "/" name snapshot-extension))

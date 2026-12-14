@@ -1,6 +1,6 @@
-(export ->step bare-step-pair bare-text-step directory
-        flattened help-step json-env-step json-step
-        ledger-step-pair ledger-step-trio normalization
+(export ->step bare-step-pair directory flattened
+        json-env-step json-step ledger-step-pairs
+        ledger-step-trio ledger-text-step normalization
         stdin-step step text-step)
 
 (def ledger-file "ledger.db")
@@ -8,7 +8,7 @@
 (defstruct step
   :name string
   :directory directory
-  :env (vec string)
+  :env (vec (pair string string))
   :args (vec string)
   :stdin (option string)
   :normalization normalization)
@@ -30,13 +30,15 @@
        (json-step name (clone args))
        (json-env-step name args)))
 
-(type ledger-step-pair
-  (fn ((ref str) (vec (ref str)))
+(type ledger-step-pairs
+  (fn ((ref (vec (pair (ref str) (vec (ref str))))))
     (vec step)))
 
-(defn ledger-step-pair (name args)
-  (vec (text-step name (clone args))
-       (json-step name args)))
+(defn ledger-step-pairs (lines)
+  (flattened (collect (map (iter lines)
+                        (fn (line)
+                          (ledger-step-pair (first line)
+                                            (clone (second line))))))))
 
 (type json-env-step
   (fn ((ref str) (vec (ref str))) step))
@@ -44,21 +46,28 @@
 (defn json-env-step (name args)
   (assoc (text-step name args)
          :name (str name ".json-env")
-         :env (vec (str "RMAP_JSON=1"))))
+         :env (vec (pair (str "RMAP_JSON") (str "1")))))
 
 (type text-step
   (fn ((ref str) (vec (ref str))) step))
 
 (defn text-step (name args)
-  (bare-text-step name directory/outside-repository
-                  (ledger-args args)))
+  (ledger-text-step ledger-file name args))
+
+(type ledger-text-step
+  (fn ((ref str) (ref str) (vec (ref str)))
+    step))
+
+(defn ledger-text-step (ledger name args)
+  (owned-text-step name directory/outside-repository
+                   (ledger-args ledger args)))
 
 (type json-step
   (fn ((ref str) (vec (ref str))) step))
 
 (defn json-step (name args)
-  (bare-json-step name directory/outside-repository
-                  (ledger-args args)))
+  (owned-json-step name directory/outside-repository
+                   (ledger-args ledger-file args)))
 
 (type bare-step-pair
   (fn ((ref str) directory (vec (ref str)))
@@ -66,38 +75,10 @@
 
 (defn bare-step-pair (name directory args)
   (vec (bare-text-step name directory (clone args))
-       (bare-json-step name directory args)))
-
-(type bare-text-step
-  (fn ((ref str) directory (vec (ref str)))
-    step))
-
-(defn bare-text-step (name directory args)
-  (->step :name (str name ".text")
-          :directory directory
-          :env (vec)
-          :args (collect (map (iter args) str))
-          :stdin none
-          :normalization normalization/ids-and-times))
+       (owned-json-step name directory (prepended (vec) args))))
 
 (defn stdin-step (step text)
   (assoc step :stdin (some (str text))))
-
-(type help-step
-  (fn ((vec (ref str))) step))
-
-(defn help-step (words)
-  (let (args (collect (map (iter words) str))
-        path (vec (str "rmap")))
-    (push! args (str "--help"))
-    (for-each words
-      (fn (word) (push! path (str word))))
-    (->step :name (str (join path "-") ".help")
-            :directory directory/outside-repository
-            :env (vec)
-            :args args
-            :stdin none
-            :normalization normalization/untouched)))
 
 (type flattened
   (fn ((vec (vec step))) (vec step)))
@@ -110,22 +91,57 @@
           (fn (step) (push! all (clone step))))))
     all))
 
-(type bare-json-step
+(type ledger-step-pair
+  (fn ((ref str) (vec (ref str)))
+    (vec step)))
+
+(defn ledger-step-pair (name args)
+  (vec (text-step name (clone args))
+       (json-step name args)))
+
+(type bare-text-step
   (fn ((ref str) directory (vec (ref str)))
     step))
 
-(defn bare-json-step (name directory args)
-  (let (flagged (vec "--json"))
+(defn bare-text-step (name directory args)
+  (owned-text-step name directory (prepended (vec) args)))
+
+(type owned-text-step
+  (fn ((ref str) directory (vec string))
+    step))
+
+(defn owned-text-step (name directory args)
+  (->step :name (str name ".text")
+          :directory directory
+          :env (vec)
+          :args args
+          :stdin none
+          :normalization normalization/ids-and-times))
+
+(type owned-json-step
+  (fn ((ref str) directory (vec string))
+    step))
+
+(defn owned-json-step (name directory args)
+  (let (flagged (vec (str "--json")))
     (for-each args
-      (fn (arg) (push! flagged arg)))
-    (assoc (bare-text-step name directory flagged)
+      (fn (arg) (push! flagged (clone arg))))
+    (assoc (owned-text-step name directory flagged)
            :name (str name ".json"))))
 
 (type ledger-args
-  (fn ((vec (ref str))) (vec (ref str))))
+  (fn ((ref str) (vec (ref str)))
+    (vec string)))
 
-(defn ledger-args (args)
-  (let (all (vec "--db" ledger-file))
+(defn ledger-args (ledger args)
+  (prepended (vec "--db" ledger) args))
+
+(type prepended
+  (fn ((vec (ref str)) (vec (ref str)))
+    (vec string)))
+
+(defn prepended (head args)
+  (let (all (collect (map (iter head) str)))
     (for-each args
-      (fn (arg) (push! all arg)))
+      (fn (arg) (push! all (str arg))))
     all))
