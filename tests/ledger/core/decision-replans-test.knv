@@ -1,5 +1,5 @@
 (use ledger/model ->decision-id ->item-id ->timestamp
-                  decision-status kind status)
+                  decision-status kind snapshot status)
 
 (use ledger/model/decisions decision)
 
@@ -9,7 +9,7 @@
 (use ledger/core/decision-replans notices-besides-replan
                                   replan-due? with-replan)
 
-(use support/decisions sample-decision)
+(use support/decisions sample-decision with-decisions)
 (use support/items snapshot-of work-item)
 (use ledger/core/actions action actor next-action)
 
@@ -29,9 +29,19 @@
   (assoc (sample-decision decision-status/rejected)
          :blocks (vec (->item-id :value (str "rm-0001")))))
 
-(defn snapshot-with-build (status)
-  (snapshot-of (vec (work-item "rm-0001" kind/build status))
-               (vec)))
+(type due-with-build? (fn (status decision) bool))
+
+(defn due-with-build? (status decision)
+  (replan-due? (ref (build-held-by status (ref decision)))
+               (ref decision)))
+
+(type build-held-by
+  (fn (status (ref decision)) snapshot))
+
+(defn build-held-by (status decision)
+  (with-decisions (snapshot-of (vec (work-item "rm-0001" kind/build status))
+                               (vec))
+                  (ref (vec (clone decision)))))
 
 (defn notice-of (kind at)
   (->decision-notice :decision (->decision-id :value (str "rm-d001"))
@@ -44,29 +54,23 @@
 
 (defn replan-line (decision)
   (clone (unwrap (first (with-replan (vec)
-                                     (ref (snapshot-of (vec (work-item
-                                                              "rm-0001"
-                                                              kind/build
-                                                              status/open))
-                                                       (vec)))
+                                     (ref (build-held-by status/open decision))
                                      decision)))))
 
 (deftest a-rejected-decision-that-holds-an-open-item-awaits-a-replan
-  (assert (replan-due? (ref (snapshot-with-build status/open))
-                       (ref (rejected-holding-build)))))
+  (assert (due-with-build? status/open (rejected-holding-build))))
 
 (deftest a-rejected-decision-whose-held-item-finished-awaits-no-replan
-  (assert (not (replan-due? (ref (snapshot-with-build status/merged))
-                            (ref (rejected-holding-build))))))
+  (assert (not (due-with-build? status/merged (rejected-holding-build)))))
 
 (deftest a-proposed-decision-that-holds-an-open-item-awaits-no-replan
-  (assert (not (replan-due? (ref (snapshot-with-build status/open))
-                            (ref (assoc (rejected-holding-build)
-                                        :status decision-status/proposed))))))
+  (assert (not (due-with-build? status/open
+                                (assoc (rejected-holding-build)
+                                       :status decision-status/proposed)))))
 
 (deftest a-rejected-decision-that-holds-no-item-awaits-no-replan
-  (assert (not (replan-due? (ref (snapshot-with-build status/open))
-                            (ref (sample-decision decision-status/rejected))))))
+  (assert (not (due-with-build? status/open
+                                (sample-decision decision-status/rejected)))))
 
 (deftest the-replan-notice-is-left-out-of-the-other-notices
   (assert (empty? (notices-besides-replan
