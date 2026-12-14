@@ -1,0 +1,115 @@
+(module
+  "Marks the next actions of a started item for parking: its wait while it is parked, and its work or fix line once a decision it raised, asked of the owner, settled after its last work or fix session started, naming the decision that settled last.")
+
+(use ledger/model decision-id item item-id parking
+                  timestamp)
+
+(use ledger/model/decisions decision)
+(use ledger/model/park-marks park-mark worker-start)
+(use ledger/core/actions action next-action)
+
+(export with-park-marks)
+
+(type with-park-marks
+  (fn ((vec next-action)
+       (ref item)
+       (ref (vec decision))
+       (ref (vec worker-start)))
+    (vec next-action)))
+
+(defn with-park-marks (actions item decisions worker-starts)
+  (match (:parking item)
+    ((parked _)
+     (marked actions (vec action/wait) park-mark/parked-wait))
+    (unparked (resume-marked actions
+                             (resumed-decision decisions
+                                               (last-start worker-starts
+                                                           (ref (:id item)))
+                                               item)))))
+
+(type resume-marked
+  (fn ((vec next-action) (option decision-id))
+    (vec next-action)))
+
+(defn resume-marked (actions settled)
+  (match settled
+    ((some id)
+     (marked actions
+             (vec action/work action/fix)
+             (park-mark/resumed-after id)))
+    (none actions)))
+
+(type marked
+  (fn ((vec next-action) (vec action) park-mark)
+    (vec next-action)))
+
+(defn marked (actions marked-actions mark)
+  (collect (map (iter actions)
+             (fn (planned)
+               (if (contains? (ref marked-actions) (:action planned))
+                 (assoc (clone planned) :park-mark (clone mark))
+                 (clone planned))))))
+
+(type last-start
+  (fn ((ref (vec worker-start)) (ref item-id))
+    (option timestamp)))
+
+(defn last-start (worker-starts id)
+  (-> worker-starts iter
+      (find (fn (start) (= (ref (:item start)) id)))
+      (map-some (fn (start) (clone (:started-at start))))))
+
+(type resumed-decision
+  (fn ((ref (vec decision))
+       (option timestamp)
+       (ref item))
+    (option decision-id)))
+
+(defn resumed-decision (decisions since item)
+  (-> decisions iter
+      (filter (fn (decision)
+                (and (asked-raise? decision item)
+                     (settled-since? decision (ref since)))))
+      (max-by-key (fn (decision)
+                    (settled-order (deref decision))))
+      (map-some (fn (decision) (clone (:id decision))))))
+
+(type asked-raise?
+  (fn ((ref decision) (ref item)) bool))
+
+(defn asked-raise? (decision item)
+  (and (= (:item decision)
+          (some (clone (:id item))))
+       (some? (:asked-at decision))))
+
+(type settled-since?
+  (fn ((ref decision)
+       (ref (option timestamp)))
+    bool))
+
+(defn settled-since? (decision since)
+  (match (:outcome decision)
+    ((some outcome)
+     (after-start? (ref (:decided-at outcome)) since))
+    (none false)))
+
+(type after-start?
+  (fn ((ref timestamp)
+       (ref (option timestamp)))
+    bool))
+
+(defn after-start? (decided-at since)
+  (match since
+    ((some started-at)
+     (> (:value decided-at) (:value started-at)))
+    (none true)))
+
+(type settled-order
+  (fn ((ref decision))
+    (pair string string)))
+
+(defn settled-order (decision)
+  (pair (match (:outcome decision)
+          ((some outcome) (clone (:value (:decided-at outcome))))
+          (none (str "")))
+        (clone (:value (:id decision)))))

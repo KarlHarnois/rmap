@@ -1,5 +1,5 @@
 (module
-  "Lists the next actions for each started item, a replan for one that waits on a dropped item, with the notices about it sent to the manager, each proposed decision, each rejected decision awaiting a replan while it holds an unfinished item and each decision or ruling the manager has not read, roadmap by roadmap, in the order ready uses.")
+  "Lists the next actions for each started item, marked for parking, a replan for one that waits on a dropped item, with the notices about it sent to the manager, each proposed decision, each rejected decision awaiting a replan while it holds an unfinished item and each decision or ruling the manager has not read, roadmap by roadmap, in the order ready uses.")
 
 (use ledger/model roadmap snapshot)
 (use ledger/model/decisions decision)
@@ -22,6 +22,8 @@
 (use ledger/core/resumes resumable-reports with-resumes)
 (use ledger/core/hold-resumes with-hold-resumes)
 (use ledger/model/held-starts held-start)
+(use ledger/model/park-marks worker-start)
+(use ledger/core/park-marks with-park-marks)
 (use ledger/core/index index-of)
 
 (use ledger/core/next-entry ->next-item next-entry
@@ -38,7 +40,8 @@
   :rulings (vec ruling)
   :item-notices (vec item-notice)
   :blocked-reports (vec report)
-  :held-starts (vec held-start))
+  :held-starts (vec held-start)
+  :worker-starts (vec worker-start))
 
 (type next-of
   (fn ((ref snapshot)
@@ -68,9 +71,10 @@
     (for-each (ruling-deliveries roadmap deliveries)
       (fn (entry)
         (push! entries (clone entry))))
-    (for-each (roadmap-item-entries snapshot index deliveries roadmap)
-      (fn (entry)
-        (push! entries (clone entry))))
+    (for-each (roadmap-item-entries
+                snapshot index deliveries decisions roadmap)
+              (fn (entry)
+                (push! entries (clone entry))))
     (in-next-order snapshot entries)))
 
 (defn ruling-deliveries (roadmap deliveries)
@@ -78,21 +82,22 @@
              (fn (entry)
                (next-entry/listed-ruling (clone entry))))))
 
-(defn roadmap-item-entries (snapshot index deliveries roadmap)
+(defn roadmap-item-entries (snapshot index deliveries decisions roadmap)
   (-> (work-items-in snapshot roadmap)
       iter
       (filter started?)
-      (map (fn (item)
-             (next-entry/listed-item
-               (->next-item
-                 :item (clone item)
-                 :roadmap (clone roadmap)
-                 :actions (with-reports
-                            (actions-of snapshot index deliveries item)
-                            (ref (:reports deliveries))
-                            item)
-                 :notices (item-notices-of (ref (:item-notices deliveries))
-                                           (ref (:id item)))))))
+      (map
+        (fn (item)
+          (next-entry/listed-item
+            (->next-item
+              :item (clone item)
+              :roadmap (clone roadmap)
+              :actions (with-reports
+                         (actions-of snapshot index deliveries decisions item)
+                         (ref (:reports deliveries))
+                         item)
+              :notices (item-notices-of (ref (:item-notices deliveries))
+                                        (ref (:id item)))))))
       (filter (fn (entry) (filled? entry)))
       collect))
 
@@ -108,18 +113,22 @@
     ((next-entry/listed-ruling ruling)
      (not (empty? (:actions ruling))))))
 
-(defn actions-of (snapshot index deliveries item)
-  (with-replans
-    snapshot index item
-    (with-holds snapshot index item
-                (with-hold-resumes
-                  (with-resumes
-                    (status-actions (ref (:pull-requests deliveries))
-                                    (ref (:criterion-verdicts deliveries))
-                                    (ref (:live-reviews deliveries))
-                                    item)
-                    (ref (resumable-reports snapshot index
+(defn actions-of (snapshot index deliveries decisions item)
+  (with-park-marks (with-replans
+                     snapshot index item
+                     (with-holds snapshot index item
+                                 (with-hold-resumes
+                                   (with-resumes
+                                     (status-actions
+                                       (ref (:pull-requests deliveries))
+                                       (ref (:criterion-verdicts deliveries))
+                                       (ref (:live-reviews deliveries))
+                                       item)
+                                     (ref (resumable-reports
+                                            snapshot index
                                             (ref (:blocked-reports deliveries))
                                             item)))
-                  (ref (:held-starts deliveries))
-                  item))))
+                                   (ref (:held-starts deliveries))
+                                   item)))
+                   item decisions
+                   (ref (:worker-starts deliveries))))
