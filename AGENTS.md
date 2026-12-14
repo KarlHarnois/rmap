@@ -11,7 +11,7 @@
 
 **NEVER build a refusal's JSON fields in `src/cli/`.** The CLI prints the fields its explanation gives. A not-ready refusal is the one exception: the CLI prints its blockage, read through `failure->blockage`, with the encoders `rmap next` uses.
 
-**A file that reaches 150 lines has more than one responsibility or leaks its internal details to its callers, so treat it as a design problem, not a space problem.** Step back, then extract each responsibility that does not belong into its own module, or hide the leaked details behind its interface.
+**A source file that reaches 150 lines has more than one responsibility or leaks its internal details to its callers, so treat it as a design problem, not a space problem.** Step back, then extract each responsibility that does not belong into its own module, or hide the leaked details behind its interface. The limit applies to `src/` and `tasks/` only: a test file under `tests/` has no line limit, so NEVER split a test file for its length.
 
 **Give each source file at most one unit test file, at the same path under `tests/` with a `-test` suffix.** `src/ledger/operations/deps.knv` is tested in `tests/ledger/operations/deps-test.knv`. NEVER create a unit test file named after a feature or a behavior. Put tests that run the built binary in `tests/e2e/`.
 
