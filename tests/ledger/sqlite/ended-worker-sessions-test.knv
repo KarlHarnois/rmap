@@ -1,0 +1,57 @@
+(use ledger/api end-reason)
+(use ledger/state claim-item end-session)
+(use ledger/model ->session)
+(use ledger/model/sessions ->ended-worker)
+(use ledger/sqlite/connection open)
+(use ledger/sqlite/ended-worker-sessions last-ended-worker-session)
+
+(use support/build-moves claimed-build
+                         in-review-claimed-build)
+
+(use support/claim-sessions abandoned)
+(use support/item-moves claim-by worker-name)
+(use support/ledger scratch-ledger session-named)
+(use support/pull-requests review-start-as)
+
+(defn last-ended (settings id)
+  (let (connection (unwrap-ok (open (as-str (:database-path settings)))))
+    (unwrap-ok (last-ended-worker-session (ref connection) id))))
+
+(defn ended-on (name branch)
+  (some (->ended-worker :session (->session :name (str name))
+                        :branch (some (str branch))
+                        :base (some (str "main")))))
+
+(deftest the-latest-ended-worker-is-read
+  (let (settings (scratch-ledger "ended-workers-latest")
+        id (abandoned (ref settings)
+                      (claimed-build (ref settings)))
+        first-worker (worker-name (ref id)))
+    (assert (ok? (claim-item (ref settings)
+                             (clone id)
+                             (claim-by "s2"))))
+    (assert (ok? (end-session (ref settings)
+                              (session-named "s2")
+                              end-reason/abandoned)))
+    (assert (= (last-ended (ref settings) (ref id))
+               (ended-on "s2" (as-str first-worker))))))
+
+(deftest a-live-worker-is-ignored
+  (let (settings (scratch-ledger "ended-workers-live")
+        id (abandoned (ref settings)
+                      (claimed-build (ref settings)))
+        first-worker (worker-name (ref id)))
+    (assert (ok? (claim-item (ref settings)
+                             (clone id)
+                             (claim-by "s2"))))
+    (assert (= (last-ended (ref settings) (ref id))
+               (ended-on (as-str first-worker) (as-str first-worker))))))
+
+(deftest an-ended-review-session-is-ignored
+  (let (settings (scratch-ledger "ended-workers-review")
+        id (in-review-claimed-build (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (ok? (end-session (ref settings)
+                              (session-named "r1")
+                              end-reason/abandoned)))
+    (assert (none? (last-ended (ref settings) (ref id))))))
