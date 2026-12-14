@@ -1,0 +1,82 @@
+(module
+  "Runs the rmap binary as child processes: two or more at once, or one that reads standard input. Each reply passes the refusal table check.")
+
+(use support/rmap-binary built-binary owned-args reply
+                         rmap-command waited->result
+                         with-database)
+
+(use support/listed-refusals assert-listed-refusal
+                             with-listed-refusal)
+
+(export run-rmap-pair run-rmap-together run-rmap-with-stdin)
+
+(rust-type child "std::process::Child")
+
+(def spawn-raw
+  (rust "std::process::Command::new({0}).args({1}).stdout(std::process::Stdio::piped()).spawn().map_err(|failure| failure.to_string())"
+    (fn ((ref str) (ref (vec string)))
+      (result child string))))
+
+(def wait-raw
+  (rust "{0}.wait_with_output().map(|output| (output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).to_string())).map_err(|failure| failure.to_string())"
+    (fn (child)
+      (result (pair i32 string) string))))
+
+(def run-with-stdin
+  (rust "{{ match std::process::Command::new({0}).args({1}).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn() {{ Ok(mut child) => {{ let written = match child.stdin.as_mut() {{ Some(stdin) => std::io::Write::write_all(stdin, {2}.as_bytes()).map_err(|failure| failure.to_string()), None => Err(\"the process has no stdin\".to_string()), }}; match written {{ Ok(_) => match child.wait_with_output() {{ Ok(output) => Ok((output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).to_string())), Err(failure) => Err(failure.to_string()), }}, Err(failure) => Err(failure), }} }}, Err(failure) => Err(failure.to_string()), }} }}"
+    (fn ((ref str) (ref (vec string)) (ref str))
+      (result (pair i32 string) string))))
+
+(defn run-rmap-pair (database first-args second-args)
+  (let (first-texts (owned-args (ref first-args))
+        second-texts (owned-args (ref second-args))
+        first (spawned (rmap-command (clone database) first-args))
+        second (spawned (rmap-command database second-args)))
+    (pair (with-listed-refusal first-texts
+                               (waited->result (unwrap-ok (wait-raw first))))
+          (with-listed-refusal second-texts
+                               (waited->result (unwrap-ok (wait-raw
+                                                            second)))))))
+
+(type run-rmap-together
+  (fn (string (vec (ref str)) int)
+    (vec reply)))
+
+(defn run-rmap-together (database args copies)
+  (let (children (vec))
+    (for-each (range 0 copies)
+      (fn (_)
+        (push! children
+               (spawned (rmap-command (clone database) (clone args))))))
+    (let (replies (waited-replies children)
+          texts (owned-args (ref args)))
+      (for-each (iter replies)
+        (fn (reply)
+          (assert-listed-refusal (ref texts)
+                                 (ref (:json reply)))))
+      replies)))
+
+(type run-rmap-with-stdin
+  (fn (string (vec string) string) reply))
+
+(defn run-rmap-with-stdin (database args text)
+  (with-listed-refusal (clone args)
+                       (waited->result (unwrap-ok (run-with-stdin
+                                                    (built-binary)
+                                                    (ref (with-database database
+                                                                        args))
+                                                    (as-str text))))))
+
+(defn spawned (command)
+  (unwrap-ok (spawn-raw (as-str (:program command))
+                        (ref (:args command)))))
+
+(defn waited-replies (children)
+  (let (pending children
+        replies (vec))
+    (for-each (range 0 (len pending))
+      (fn (_)
+        (push! replies
+               (waited->result (unwrap-ok (wait-raw (unwrap (pop!
+                                                              pending))))))))
+    replies))
