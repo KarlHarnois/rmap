@@ -1,11 +1,24 @@
 (module
-  "Reads the findings document `pr review --findings` names, from a file or from standard input.")
+  "Reads the findings document `pr review --findings` names, and names the ledger call it makes once that document is read.")
 
 (use json/value parse-json)
-(use cli/document-sources document-source)
+(use cli/documents document-source)
 (use cli/findings-document-json json->finding-drafts)
+(use ledger/api pr-operation request)
+(use ledger/api/delivery review-request)
 
-(export read-finding-drafts)
+(use cli/ledger-calls ->ledger-call call-context
+                      ledger-call)
+
+(export findings-document->ledger-call
+        findings-document-call findings-document-call-of
+        read-finding-drafts)
+
+(defstruct findings-document-call
+  :database (option string)
+  :actor (option string)
+  :source document-source
+  :review review-request)
 
 (defn read-finding-drafts (source)
   (let-try (text (document-text source)
@@ -14,6 +27,26 @@
                          (str "the findings document is not valid JSON: "
                               (:cause failure)))))
     (json->finding-drafts (ref document))))
+
+(type findings-document-call-of
+  (fn ((ref call-context) document-source review-request)
+    findings-document-call))
+
+(defn findings-document-call-of (context source review)
+  (->findings-document-call :database (clone (:database context))
+                            :actor (clone (:actor context))
+                            :source source
+                            :review review))
+
+(type findings-document->ledger-call
+  (fn ((ref findings-document-call) _) ledger-call))
+
+(defn findings-document->ledger-call (call drafts)
+  (->ledger-call :database (clone (:database call))
+                 :actor (clone (:actor call))
+                 :request (request/pull-request (pr-operation/review
+                                                  (assoc (clone (:review call))
+                                                         :findings drafts)))))
 
 (defn document-text (source)
   (match source

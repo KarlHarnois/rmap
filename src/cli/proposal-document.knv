@@ -1,11 +1,27 @@
 (module
-  "Reads the proposal document `proposal add` names, from a file or from standard input.")
+  "Reads the proposal document `proposal add` names, and names the ledger call it makes once that document is read.")
 
 (use json/value parse-json)
-(use cli/document-sources document-source)
+(use cli/documents document-source path->document-source)
 (use cli/proposal-document-json json->proposal-drafts)
+(use ledger/api ->session request session)
+(use ledger/api/item ->item-id follow-up-draft item-id)
 
-(export read-proposal-drafts)
+(use cli/ledger-calls ->ledger-call call-context
+                      ledger-call)
+
+(use cli/command-line/proposal-commands proposal-add-args)
+
+(export ->proposal-document-call proposal-add-document-call
+        proposal-document->ledger-call
+        proposal-document-call read-proposal-drafts)
+
+(defstruct proposal-document-call
+  :database (option string)
+  :actor (option string)
+  :source document-source
+  :item item-id
+  :session session)
 
 (defn read-proposal-drafts (source)
   (let-try (text (document-text source)
@@ -14,6 +30,28 @@
                          (str "the proposal document is not valid JSON: "
                               (:cause failure)))))
     (json->proposal-drafts (ref document))))
+
+(type proposal-add-document-call
+  (fn ((ref call-context) (ref proposal-add-args))
+    proposal-document-call))
+
+(defn proposal-add-document-call (context args)
+  (->proposal-document-call :database (clone (:database context))
+                            :actor (clone (:actor context))
+                            :source (path->document-source (clone (:file args)))
+                            :item (->item-id :value (clone (:source args)))
+                            :session (->session :name (clone (:session args)))))
+
+(type proposal-document->ledger-call
+  (fn ((ref proposal-document-call) (vec follow-up-draft))
+    ledger-call))
+
+(defn proposal-document->ledger-call (call drafts)
+  (->ledger-call :database (clone (:database call))
+                 :actor (clone (:actor call))
+                 :request (request/proposal-add (clone (:item call))
+                                                (clone (:session call))
+                                                drafts)))
 
 (defn document-text (source)
   (match source

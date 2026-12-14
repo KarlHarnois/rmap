@@ -1,18 +1,27 @@
 (module
-  "Describes the event of a named live session ending, with the session it names.")
+  "Records how a move or a named end changes an item's session as event columns, and describes the event of a named live session ending.")
 
 (use json/value json text->json)
-(use ledger/model item)
+(use ledger/model item work-session)
 (use ledger/model/sessions live-session session-end)
 
 (use ledger/model/events ->event-draft event-draft
                          event-type)
 
-(use ledger/changes payload-with-changes)
-(use ledger/names case-name session-kind-names)
-(use ledger/session-columns ended-session-columns)
+(use ledger/changes column-change copy-change inserted
+                    payload-with-changes updated)
 
-(export session-ended)
+(use ledger/names case-name end-reason-names runtime-names
+                  session-kind-names)
+
+(use ledger/core/session-changes session-change)
+
+(use ledger/json-values claim->json optional-text->json
+                        optional-timestamp->json)
+
+(export ended-session-columns optional-ended-session-columns
+        session-changes session-ended
+        started-session-columns)
 
 (type session-ended
   (fn ((ref item)
@@ -29,6 +38,46 @@
                                                        end))
                                                 (session-context session))))
 
+(defn session-changes (before change)
+  (match change
+    ((started session) (started-session-columns session))
+    ((ended end) (ended-columns before end))
+    (kept (vec))))
+
+(type started-session-columns
+  (fn ((ref work-session))
+    (vec column-change)))
+
+(defn started-session-columns (session)
+  (vec (inserted "session"
+                 (text->json (as-str (:name (:session session)))))
+       (inserted "session_kind"
+                 (text->json (case-name session-kind-names (:kind session))))
+       (inserted "runtime"
+                 (text->json (case-name runtime-names (:runtime session))))
+       (inserted "branch"
+                 (optional-text->json (ref (:branch session))))
+       (inserted "base"
+                 (optional-text->json (ref (:base session))))
+       (inserted "started_at"
+                 (optional-timestamp->json (ref (some (clone (:started-at
+                                                               session))))))))
+
+(defn optional-ended-session-columns (end)
+  (match end
+    ((some present) (ended-session-columns present))
+    (none (vec))))
+
+(type ended-session-columns
+  (fn ((ref session-end))
+    (vec column-change)))
+
+(defn ended-session-columns (end)
+  (vec (inserted "ended_at"
+                 (text->json (as-str (:value (:at end)))))
+       (inserted "end_reason"
+                 (text->json (case-name end-reason-names (:reason end))))))
+
 (type session-context
   (fn ((ref live-session))
     (vec (pair string json))))
@@ -38,3 +87,12 @@
              (text->json (as-str (:name (:session session)))))
        (pair (str "session_kind")
              (text->json (case-name session-kind-names (:kind session))))))
+
+(defn ended-columns (before end)
+  (let (changes (vec (updated "session"
+                              (claim->json (ref (:claim before)))
+                              json/null)))
+    (for-each (ended-session-columns end)
+      (fn (change)
+        (push! changes (copy-change change))))
+    changes))

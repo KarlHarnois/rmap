@@ -1,5 +1,5 @@
 (use ledger/model ->session ->timestamp kind status)
-(use ledger/model/sessions ->session-id)
+(use ledger/model/sessions ->session-id end-reason)
 (use ledger/model/reports ->report-id report-kind)
 
 (use ledger/refusal item-refusal refusal report-refusal
@@ -8,9 +8,13 @@
 (use ledger/core/move move)
 
 (use ledger/core/reports ->report-stamp approved-report
-                         stamped-report)
+                         check-unread marked-read
+                         read-session-change stamped-report)
 
 (use support/items claimed snapshot-of work-item)
+(use support/factories/sessions a-session-end)
+(use ledger/core/session-changes session-change)
+(use support/reports read-report-on report-on)
 
 (defn verdict (item kind body)
   (approved-report (ref (snapshot-of (vec (clone item)) (vec)))
@@ -24,6 +28,19 @@
 
 (defn build (status)
   (claimed (work-item "rm-0001" kind/build status)))
+
+(defn change-on-read (kind item-kind live)
+  (read-session-change (ref (report-on 1 "rm-0001" kind))
+                       (ref (claimed
+                              (work-item "rm-0001" item-kind status/reported)))
+                       (ref live)
+                       (ref (now))))
+
+(defn now ()
+  (->timestamp :value (str "2026-01-03T00:00:00Z")))
+
+(defn live-sender ()
+  (some (->session-id :value 1)))
 
 (deftest a-done-report-on-a-dispatched-research-is-a-report-move
   (assert (= (verdict (research status/dispatched)
@@ -108,3 +125,52 @@
     (assert (= (:name (:session report))
                (str "worker")))
     (assert (none? (:read-at report)))))
+
+(deftest an-unread-report-can-be-read
+  (assert (ok? (check-unread (ref (report-on 1 "rm-0001"
+                                             report-kind/question))))))
+
+(deftest a-read-report-is-refused-as-already-read
+  (assert (= (unwrap-err (check-unread (ref (read-report-on
+                                              1 "rm-0001"
+                                              report-kind/question))))
+             (refusal/report (report-refusal/report-already-read
+                               (->report-id :value 1))))))
+
+(deftest marking-a-report-read-stamps-the-time
+  (assert (= (:read-at (marked-read (ref
+                                      (report-on 1 "rm-0001" report-kind/done))
+                                    (ref (now))))
+             (some (now)))))
+
+(deftest reading-a-research-done-report-ends-its-live-session
+  (assert (= (change-on-read report-kind/done kind/research
+                             (live-sender))
+             (session-change/ended (assoc (a-session-end)
+                                          :reason end-reason/finished
+                                          :at (now))))))
+
+(deftest reading-a-design-done-report-ends-its-live-session
+  (assert (= (change-on-read report-kind/done kind/design (live-sender))
+             (session-change/ended (assoc (a-session-end)
+                                          :reason end-reason/finished
+                                          :at (now))))))
+
+(deftest reading-a-question-keeps-the-session
+  (assert (= (change-on-read report-kind/question
+                             kind/research
+                             (live-sender))
+             session-change/kept)))
+
+(deftest reading-a-done-report-of-a-build-keeps-the-session
+  (assert (= (change-on-read report-kind/done kind/build (live-sender))
+             session-change/kept)))
+
+(deftest reading-after-the-sending-session-ended-keeps-the-item-session
+  (assert (= (change-on-read report-kind/done kind/research
+                             (some (->session-id :value 2)))
+             session-change/kept)))
+
+(deftest reading-when-no-session-is-live-changes-nothing
+  (assert (= (change-on-read report-kind/done kind/research none)
+             session-change/kept)))

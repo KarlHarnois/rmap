@@ -9,8 +9,12 @@
 (use ledger/model/pull-requests ->head review verdict)
 (use ledger/model/dismissals ->dismissal)
 
-(use ledger/core/head-dismissals dismissals-of
+(use ledger/core/head-dismissals check-not-dismissed-reviewer
+                                 dismissals-of
                                  dismissed-on-head)
+
+(use ledger/refusal refusal)
+(use ledger/dismissal-refusals dismissal-refusal)
 
 (defn review-at (id sha dismissal)
   (assoc (a-review)
@@ -25,16 +29,31 @@
                      :at (->timestamp :value (str "2026-01-04T00:00:00Z"))
                      :reason (str "wrong"))))
 
-(defn pull-request-with (reviews)
-  (assoc (a-pull-request)
-         :head (->head :sha (str first-sha))
-         :reviews reviews))
-
 (type ids (fn ((vec review)) (vec int)))
 
 (defn ids (reviews)
   (collect (map (iter reviews)
              (fn (review) (:value (:id review))))))
+
+(defn checked (reviewer head)
+  (check-not-dismissed-reviewer (ref (pull-request-with (vec (dismissed-review
+                                                               "r1"))))
+                                (ref (->session :name (str reviewer)))
+                                (ref (->head :sha (str head)))))
+
+(defn pull-request-with (reviews)
+  (assoc (a-pull-request)
+         :head (->head :sha (str first-sha))
+         :reviews reviews))
+
+(defn dismissed-review (reviewer)
+  (assoc (a-review)
+         :reviewer (->session :name (str reviewer))
+         :head (->head :sha (str first-sha))
+         :verdict verdict/changes
+         :dismissal (some (->dismissal :by (->session :name (str "m1"))
+                                       :at (->timestamp :value (str "2026-01-04T00:00:00Z"))
+                                       :reason (str "wrong")))))
 
 (deftest only-dismissed-reviews-on-the-current-head-are-listed
   (assert (= (ids (dismissed-on-head
@@ -46,3 +65,15 @@
 
 (deftest a-build-without-a-pull-request-has-no-dismissals
   (assert (= (dismissals-of (ref none)) (vec))))
+
+(deftest the-dismissed-reviewer-may-not-review-that-head-again
+  (assert (= (unwrap-err (checked "r1" first-sha))
+             (refusal/dismissal (dismissal-refusal/reviewer-dismissed
+                                  (->session :name (str "r1"))
+                                  (->head :sha (str first-sha)))))))
+
+(deftest a-fresh-reviewer-may-review-that-head
+  (assert (ok? (checked "r2" first-sha))))
+
+(deftest the-dismissed-reviewer-may-review-another-head
+  (assert (ok? (checked "r1" second-sha))))
