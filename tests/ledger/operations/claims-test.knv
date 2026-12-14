@@ -1,19 +1,55 @@
-(use ledger/api ->session end-reason)
+(use ledger/api ->session end-reason settings)
 (use ledger/api/item ->claim-request)
-(use ledger/state claim-item end-session)
-(use ledger/model kind)
+(use ledger/state claim-item end-session show-item)
+(use ledger/model ->session item-id kind status)
 (use support/repositories repository-with-origin-head)
 (use support/pull-requests review-start-as)
-(use support/build-moves claim-of in-review-claimed-build)
-(use support/claim-sessions live-session research-claim)
-(use support/session-rows end-reasons)
+
+(use support/build-moves advance claim-of claimed-build
+                         fixing-build
+                         in-review-claimed-build)
+
+(use support/claim-sessions abandoned abandoned-build
+                            fix-session last-payload
+                            live-session research-claim
+                            taken-over worker-session)
+
+(use support/session-rows end-reasons live-review-sessions
+                          review-end-reasons)
 
 (use support/item-drafts added-id blocked-research
                          item-draft research)
 
-(use support/item-moves claim-by claimed)
+(use support/item-moves claim-by claimed worker-name)
 (use support/ledger scratch-ledger)
 (use support/ledger-reads all-events refusal-code-of)
+
+(use ledger/model/sessions ->claim-request ->ended-worker
+                           ->session-start ->takeover
+                           takeover)
+
+(use ledger/operations/claims claim-start takeover-of)
+(use json/value field json->bool json->text)
+(use ledger/sqlite/connection open)
+
+(defn settings-on (name head)
+  (assoc (scratch-ledger name)
+         :repository (repository-with-origin-head name head)))
+
+(defn bare-request ()
+  (->claim-request :session (->session :name (str "s2"))
+                   :branch none
+                   :base none))
+
+(type takeover-in
+  (fn ((ref settings) (ref item-id))
+    (option takeover)))
+
+(defn takeover-in (settings id)
+  (let (connection (unwrap-ok (open (as-str (:database-path settings))))
+        detail (unwrap-ok (show-item settings (clone id))))
+    (unwrap-ok (takeover-of (ref connection)
+                            (ref (:item detail))))))
 
 (deftest claiming-an-epic-is-refused
   (let (settings (scratch-ledger "claim-epic")
@@ -95,3 +131,103 @@
                               end-reason/abandoned)))
     (assert (= (claim-of (claim-item (ref settings) second (claim-by "s1")))
                (live-session "s1" "s1" "main")))))
+
+(deftest a-claim-without-a-base-starts-from-the-default-branch
+  (let (settings (settings-on "claim-start-default-base" "trunk"))
+    (assert (= (claim-start (ref settings)
+                            (ref (bare-request)))
+               (->session-start :session (->session :name (str "s2"))
+                                :branch (str "s2")
+                                :base (str "trunk"))))))
+
+(deftest a-takeover-of-a-dispatched-item-starts-a-work-session-in-place
+  (let (settings (scratch-ledger "takeover-dispatched")
+        id (abandoned-build (ref settings))
+        item (taken-over (ref settings) (ref id)))
+    (assert (= (:status item) status/dispatched))
+    (assert (= (:claim item)
+               (worker-session (ref id))))))
+
+(deftest a-takeover-with-its-own-branch-and-base-keeps-them
+  (let (settings (scratch-ledger "takeover-own-branch")
+        id (abandoned-build (ref settings))
+        request (assoc (claim-by "s2")
+                       :branch (some (str "fresh"))
+                       :base (some (str "trunk"))))
+    (assert (= (claim-of (claim-item (ref settings) id request))
+               (live-session "s2" "fresh" "trunk")))))
+
+(deftest a-takeover-of-a-fixing-item-starts-a-fix-session-in-place
+  (let (settings (scratch-ledger "takeover-fixing")
+        id (abandoned (ref settings)
+                      (fixing-build (ref settings)))
+        item (taken-over (ref settings) (ref id)))
+    (assert (= (:status item) status/fixing))
+    (assert (= (:claim item)
+               (fix-session (worker-session (ref id)))))))
+
+(deftest a-takeover-event-names-the-ended-session
+  (let (settings (scratch-ledger "takeover-event")
+        id (abandoned-build (ref settings)))
+    (taken-over (ref settings) (ref id))
+    (let (payload (last-payload (ref settings)))
+      (assert (= (json->bool (unwrap (field (ref payload) "takeover")))
+                 (some true)))
+      (assert (= (json->text (unwrap (field (ref payload) "ended_session")))
+                 (some (worker-name (ref id))))))))
+
+(deftest a-first-claim-event-has-no-takeover
+  (let (settings (scratch-ledger "first-claim-event"))
+    (claimed-build (ref settings))
+    (assert (none? (field (ref (last-payload (ref settings)))
+                          "takeover")))))
+
+(deftest a-takeover-under-the-name-of-a-live-session-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "takeover-session-busy")
+        busy (claimed (ref settings)
+                      (research (ref settings)))
+        id (abandoned (ref settings)
+                      (claimed (ref settings)
+                               (research (ref settings))))
+        logged (len (unwrap-ok (all-events (ref settings)))))
+    (assert (= (refusal-code-of (claim-item (ref settings)
+                                            id
+                                            (claim-by (as-str (worker-name (ref busy))))))
+               (some (str "session-busy"))))
+    (assert (= (len (unwrap-ok (all-events (ref settings))))
+               logged))
+    (assert (= (end-reasons (ref settings))
+               (vec none (some (str "abandoned")))))))
+
+(deftest a-takeover-of-a-fixing-build-keeps-its-live-review-session
+  (let (settings (scratch-ledger "takeover-keeps-review")
+        id (in-review-claimed-build (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (ok? (advance (ref settings) (clone id) status/fixing)))
+    (abandoned (ref settings) (clone id))
+    (taken-over (ref settings) (ref id))
+    (assert (= (live-review-sessions (ref settings))
+               (vec (str "r1"))))
+    (assert (= (review-end-reasons (ref settings))
+               (vec none)))))
+
+(deftest a-first-claim-takes-over-from-no-session
+  (let (settings (scratch-ledger "takeover-of-open")
+        id (research (ref settings)))
+    (assert (none? (takeover-in (ref settings) (ref id))))))
+
+(deftest a-takeover-names-the-ended-worker
+  (let (settings (scratch-ledger "takeover-of-ended")
+        id (abandoned-build (ref settings))
+        name (worker-name (ref id)))
+    (assert (= (takeover-in (ref settings) (ref id))
+               (some (->takeover
+                       :ended (some (->ended-worker :session (->session :name (clone
+                                                                                name))
+                                                    :branch (some (clone name))
+                                                    :base (some (str "main"))))))))))
+
+(deftest an-item-no-claim-accepts-takes-over-from-no-session
+  (let (settings (scratch-ledger "takeover-of-in-review")
+        id (in-review-claimed-build (ref settings)))
+    (assert (none? (takeover-in (ref settings) (ref id))))))

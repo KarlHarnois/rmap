@@ -1,15 +1,29 @@
 (module
-  "Approves a requested move against the item's ledger state, the evidence the ledger holds for it.")
+  "Loads the snapshot and item a move is checked against, reads the evidence its requirements need, and approves the move against both.")
 
-(use ledger/model item snapshot)
+(use ledger/model item item-id snapshot)
 (use ledger/core/move move)
 (use ledger/core/transitions approved-move)
-(use ledger/core/requirements check-requirements)
-(use ledger/operations/move-evidence-reads move-evidence-for)
+
+(use ledger/core/requirements ->move-evidence
+                              check-requirements
+                              move-evidence)
+
 (use ledger/operations/transaction transaction)
 (use ledger/failure failure)
+(use ledger/core/snapshot existing)
+(use ledger/sqlite/snapshot load-snapshot)
+(use ledger/operations/pull-requests pull-request-for)
+(use ledger/sqlite/criterion-verdicts criterion-verdicts-for)
+(use ledger/sqlite/item-decisions decisions-raised-by)
+(use ledger/sqlite/connection connection)
 
-(export checked-move)
+(export checked-move load-item loaded-item
+        move-evidence-for)
+
+(defstruct loaded-item
+  :snapshot snapshot
+  :item item)
 
 (type checked-move
   (fn ((ref transaction)
@@ -24,3 +38,24 @@
                                         (ref (:id item)))
             _ (check-requirements item (ref move) (ref evidence)))
     (ok move)))
+
+(type load-item
+  (fn ((ref transaction) (ref item-id))
+    (result loaded-item failure)))
+
+(defn load-item (transaction id)
+  (let-try (snapshot (load-snapshot (ref (:connection transaction)))
+            item (existing (ref snapshot) id))
+    (ok (->loaded-item :snapshot snapshot :item item))))
+
+(type move-evidence-for
+  (fn ((ref connection) (ref item-id))
+    (result move-evidence failure)))
+
+(defn move-evidence-for (connection id)
+  (let-try (pull-request (pull-request-for connection id)
+            verdicts (criterion-verdicts-for connection id)
+            raised-decisions (decisions-raised-by connection id))
+    (ok (->move-evidence :pull-request pull-request
+                         :verdicts verdicts
+                         :raised-decisions raised-decisions))))
