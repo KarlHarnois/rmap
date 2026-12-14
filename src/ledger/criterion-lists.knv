@@ -1,0 +1,115 @@
+(module
+  "Writes the criteria a criterion refusal lists, as parts of its sentence and as its refusal fields.")
+
+(use json/value array int->json json object text->json)
+
+(use ledger/model/criteria criterion criterion-gap
+                           criterion-id criterion-result)
+
+(use ledger/names case-name criterion-result-names)
+
+(use ledger/refusal-explanations ->refusal-field
+                                 refusal-field)
+
+(export criteria-unmet-field criteria-unmet-message
+        item-criteria-field ledger-wide-hint
+        unverified-criteria-field
+        unverified-criteria-message)
+
+(defn ledger-wide-hint (item owned)
+  (str "; criterion ids are ledger-wide, and the criteria of "
+       (:value item)
+       " are "
+       (join (collect (map (iter owned)
+                        (fn (id) (str (:value id)))))
+             ", ")))
+
+(type item-criteria-field
+  (fn ((ref (vec criterion-id)))
+    refusal-field))
+
+(defn item-criteria-field (owned)
+  (->refusal-field :key (str "item_criteria")
+                   :value (array (collect (map (iter owned)
+                                            (fn (id)
+                                              (int->json (:value id))))))))
+
+(defn unverified-criteria-message (reviewer head unverified)
+  (str "the reviewer "
+       (:name reviewer)
+       " cannot approve before it records a verdict on the head "
+       (:sha head)
+       " for every acceptance criterion; without one: "
+       (join (collect (map (iter unverified)
+                        (fn (criterion)
+                          (str (:value (:id criterion))))))
+             ", ")))
+
+(type unverified-criteria-field
+  (fn ((ref (vec criterion)))
+    refusal-field))
+
+(defn unverified-criteria-field (unverified)
+  (->refusal-field :key (str "criteria")
+                   :value (array (collect (map (iter unverified)
+                                               criterion->json)))))
+
+(defn criteria-unmet-message (gaps)
+  (str "a build needs a met verdict on its current head for every acceptance criterion: "
+       (join (collect (map (iter gaps) gap-sentence))
+             "; ")))
+
+(type criteria-unmet-field
+  (fn ((ref (vec criterion-gap)))
+    refusal-field))
+
+(defn criteria-unmet-field (gaps)
+  (->refusal-field :key (str "criteria")
+                   :value (array (collect (map (iter gaps)
+                                               criterion-gap->json)))))
+
+(type criterion->json
+  (fn ((ref criterion)) json))
+
+(defn criterion->json (criterion)
+  (object (vec (pair (str "id")
+                     (int->json (:value (:id criterion))))
+               (pair (str "text")
+                     (text->json (as-str (:text criterion)))))))
+
+(type gap-sentence
+  (fn ((ref criterion-gap)) string))
+
+(defn gap-sentence (gap)
+  (str "criterion "
+       (:value (:id gap))
+       " \""
+       (:text gap)
+       "\" "
+       (gap-state (:verdict gap))))
+
+(defn gap-state (verdict)
+  (match verdict
+    ((some _) (str "failed"))
+    (none (str "has no verdict on the current head"))))
+
+(type criterion-gap->json
+  (fn ((ref criterion-gap)) json))
+
+(defn criterion-gap->json (gap)
+  (object (vec (pair (str "id")
+                     (int->json (:value (:id gap))))
+               (pair (str "text")
+                     (text->json (as-str (:text gap))))
+               (pair (str "verdict")
+                     (verdict->json (ref (:verdict gap)))))))
+
+(type verdict->json
+  (fn ((ref (option criterion-result)))
+    json))
+
+(defn verdict->json (verdict)
+  (match verdict
+    ((some present)
+     (text->json (case-name criterion-result-names present)))
+    (none json/null)))
