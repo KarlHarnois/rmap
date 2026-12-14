@@ -1,10 +1,10 @@
-(use json/value copy-of field json->int json->text null?)
+(use json/value copy-of field null?)
 (use ledger/model/reports report-kind)
 
 (use ledger/api ->roadmap-change ->session cap-change
                 settings)
 
-(use ledger/api/item ->follow-up-draft item-id)
+(use ledger/api/item item-id)
 (use ledger/decision-api propose-decision)
 (use ledger/delivery-api record-report)
 
@@ -12,13 +12,17 @@
                   change-roadmap drop-item export-ledger)
 
 (use ledger/model kind status)
-(use ledger/model/decisions option-draft)
 (use ledger/model/pull-requests verdict)
 (use ledger/sqlite/connection open run-batch)
-(use support/decisions proposal-in)
+(use support/decisions follow-up-after proposal-with-skips)
 (use support/item-drafts added-id item-draft research)
 (use support/item-moves claimed)
 (use support/ledger roadmap-name scratch-ledger)
+
+(use support/export-json option-skip-key ordered-numbers?
+                         proposal-key proposal-row-key
+                         record-int record-text)
+
 (use support/ledger-reads all-events)
 (use support/pull-requests in-review-build reviewed)
 (use support/shas first-sha)
@@ -51,36 +55,6 @@
         (insert-ruling (ref settings) (ref reported))
         decision)
       settings)))
-
-(defn follow-up-after (id after)
-  (->follow-up-draft :id (str id)
-                     :title (str id)
-                     :kind kind/build
-                     :priority 2
-                     :description (str "d")
-                     :criteria (vec (str "c") (str "c2"))
-                     :after after
-                     :decision none))
-
-(defn proposal-with-skips (roadmap)
-  (let (request (proposal-in roadmap)
-        proposal (clone (:proposal request))
-        options (:options proposal))
-    (assoc request
-           :proposal (assoc
-                       proposal
-                       :options (vec
-                                  (skipping (unwrap (get options 0)) "p2" "p1")
-                                  (skipping (unwrap (get options 1))
-                                            "p4" "p3"))))))
-
-(type skipping
-  (fn ((ref option-draft) (ref str) (ref str))
-    option-draft))
-
-(defn skipping (option first-skip second-skip)
-  (assoc (clone option)
-         :skips (vec (str first-skip) (str second-skip))))
 
 (defn reported-research (settings)
   (let (id (claimed settings (research settings)))
@@ -122,60 +96,30 @@
       (fn (value) (clone value)))
     (= keys expected)))
 
-(defn proposal-row-key (record)
-  (pair (proposal-key record)
-        (json-int-value record "position")))
-
-(defn proposal-key (record)
-  (pair (json-text-value record "item")
-        (json-text-value record "proposal_id")))
-
-(defn option-skip-key (record)
-  (pair (pair (json-text-value record "decision_id")
-              (json-int-value record "option_number"))
-        (json-int-value record "position")))
-
-(defn ordered-numbers? (values key)
-  (let (keys (collect (map (iter values)
-                        (fn (value)
-                          (unwrap (json->int (ref (unwrap (field (copy-of value)
-                                                                 key))))))))
-        expected (collect (map (iter keys) clone)))
-    (sort-by! expected
-      (fn (value) (clone value)))
-    (= keys expected)))
-
 (defn proposal-references-resolve? (document items decisions proposal-ids)
-  (and
-    (every? (:export-item-proposals document)
-      (fn (record)
-        (and (holds? items (json-text-value record "item"))
-             (or (null-text? (ref (unwrap (field (copy-of record)
-                                                 "decision_id"))))
-                 (holds? decisions (json-text-value record "decision_id"))))))
-    (every? (:export-proposal-criteria document)
-      (fn (record)
-        (and (holds? items (json-text-value record "item"))
-             (holds? proposal-ids (json-text-value record "proposal_id")))))
-    (every? (:export-proposal-deps document)
-      (fn (record)
-        (and (holds? items (json-text-value record "item"))
-             (holds? proposal-ids (json-text-value record "proposal_id"))
-             (or (holds? proposal-ids (json-text-value record "on_id"))
-                 (holds? items (json-text-value record "on_id"))))))
-    (every? (:export-option-skips document)
-      (fn (record)
-        (and (holds? decisions (json-text-value record "decision_id"))
-             (holds? proposal-ids (json-text-value record "proposal_id")))))))
+  (and (every? (:export-item-proposals document)
+         (fn (record)
+           (and (holds? items (record-text record "item"))
+                (or (null-text? (ref (unwrap (field (copy-of record)
+                                                    "decision_id"))))
+                    (holds? decisions (record-text record "decision_id"))))))
+       (every? (:export-proposal-criteria document)
+         (fn (record)
+           (and (holds? items (record-text record "item"))
+                (holds? proposal-ids (record-text record "proposal_id")))))
+       (every? (:export-proposal-deps document)
+         (fn (record)
+           (and (holds? items (record-text record "item"))
+                (holds? proposal-ids (record-text record "proposal_id"))
+                (or (holds? proposal-ids (record-text record "on_id"))
+                    (holds? items (record-text record "on_id"))))))
+       (every? (:export-option-skips document)
+         (fn (record)
+           (and (holds? decisions (record-text record "decision_id"))
+                (holds? proposal-ids (record-text record "proposal_id")))))))
 
 (defn null-text? (value)
   (null? (ref value)))
-
-(defn json-text-value (record key)
-  (unwrap (json->text (ref (unwrap (field (copy-of record) key))))))
-
-(defn json-int-value (record key)
-  (unwrap (json->int (ref (unwrap (field (copy-of record) key))))))
 
 (type holds?
   (where ((a partial-eq))
@@ -256,7 +200,7 @@
                                   (fn (record) (:number (:option record)))))
         proposal-ids (collect (map (iter (:export-item-proposals document))
                                 (fn (record)
-                                  (json-text-value record "proposal_id")))))
+                                  (record-text record "proposal_id")))))
     (assert (every? (:export-items document)
               (fn (record)
                 (holds? roadmaps
@@ -300,11 +244,11 @@
                         (clone (:value (:decision record)))))))
     (assert (every? (:export-decision-blocks document)
               (fn (block)
-                (and (holds? decisions (json-text-value block "decision_id"))
-                     (holds? items (json-text-value block "item_id"))))))
+                (and (holds? decisions (record-text block "decision_id"))
+                     (holds? items (record-text block "item_id"))))))
     (assert (every? (:export-rulings document)
               (fn (ruling)
-                (holds? items (json-text-value ruling "item_id")))))
+                (holds? items (record-text ruling "item_id")))))
     (assert (holds? option-numbers 1))
     (assert (proposal-references-resolve?
               document items decisions proposal-ids))))
@@ -322,19 +266,13 @@
         item-ids (collect (map (iter (:export-items document))
                             (fn (record)
                               (clone (:value (:id (:exported-item record))))))))
-    (assert
-      (every? (:export-criteria document)
-        (fn (criterion)
-          (and
-            (holds? (ref item-ids)
-                    (unwrap (json->text (ref (unwrap (field (copy-of criterion)
-                                                            "item"))))))
-            (> (unwrap (json->int (ref (unwrap (field (copy-of criterion)
-                                                      "id")))))
-               0)
-            (= (json->text (ref (unwrap (field (copy-of criterion) "text"))))
-               (some (str "a criterion")))
-            (null? (ref (unwrap (field (copy-of criterion) "retired_at"))))))))
+    (assert (every? (:export-criteria document)
+              (fn (criterion)
+                (and (holds? (ref item-ids) (record-text criterion "item"))
+                     (> (record-int criterion "id") 0)
+                     (= (record-text criterion "text") (str "a criterion"))
+                     (null? (ref (unwrap (field (copy-of criterion)
+                                                "retired_at"))))))))
     (assert (ordered-numbers? (:export-criteria document) "id"))))
 
 (deftest the-snapshot-carries-readiness-and-approval
