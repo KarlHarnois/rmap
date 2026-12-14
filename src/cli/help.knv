@@ -1,16 +1,18 @@
 (module
-  "Describes the CLI as JSON from its declared command line: the commands under a path with their operands and flags, the global flags, the environment variables, the exit codes and the refusal codes.")
+  "Describes the CLI as JSON from its declared command line: the commands under a path, found by walking the declared tree, with their operands and flags, the global flags, the environment variables, the exit codes and the refusal codes.")
 
-(use json/value array int->json json object text->json)
-(use ledger/api refusal-catalog refusal-description)
+(use json/value json)
+(use ledger/api refusal-catalog)
 (use cli/command-line/rmap-cli rmap-spec)
-(use cli/command-json commands-at option->json)
+(use cli/exit-codes exit-codes)
+(use cli/environment-variables environment-variables)
+(use cli/output-fields records->json)
+(use knave-commandant command-spec)
 
-(use cli/exit-codes exit-code->meaning exit-code->number
-                    exit-codes)
-
-(use cli/environment-variables environment-variable
-                               environment-variables)
+(use cli/help-fields ->named-command command-fields
+                     environment-variable-fields
+                     exit-code-fields flag-fields
+                     named-command refusal-fields)
 
 (use cli/schema-envelope envelope)
 
@@ -21,40 +23,64 @@
 
 (defn help-document (path)
   (let (root (rmap-spec))
-    (envelope
-      (vec (pair (str "commands")
-                 (array (commands-at (ref root) path)))
-           (pair (str "global_flags")
-                 (array (collect (map (iter (:options root)) option->json))))
-           (pair (str "environment")
-                 (array (collect (map (iter (environment-variables))
-                                      environment-variable->json))))
-           (pair (str "exit_codes")
-                 (array (collect (map (iter (exit-codes)) exit-code->json))))
-           (pair (str "refusal_codes")
-                 (array (collect (map (iter (refusal-catalog))
-                                      refusal->json))))))))
+    (envelope (vec (pair (str "commands")
+                         (records->json (ref command-fields)
+                                        (ref (commands-at (ref root) path))))
+                   (pair (str "global_flags")
+                         (records->json (ref flag-fields)
+                                        (ref (:options root))))
+                   (pair (str "environment")
+                         (records->json (ref environment-variable-fields)
+                                        (ref (environment-variables))))
+                   (pair (str "exit_codes")
+                         (records->json (ref exit-code-fields)
+                                        (ref (exit-codes))))
+                   (pair (str "refusal_codes")
+                         (records->json (ref refusal-fields)
+                                        (ref (refusal-catalog))))))))
 
-(type environment-variable->json
-  (fn ((ref environment-variable)) json))
+(type commands-at
+  (fn ((ref command-spec) (ref (vec string)))
+    (vec named-command)))
 
-(defn environment-variable->json (variable)
-  (object (vec (pair (str "name")
-                     (text->json (as-str (:name variable))))
-               (pair (str "meaning")
-                     (text->json (as-str (:meaning variable)))))))
+(defn commands-at (root path)
+  (let (found (vec))
+    (add-commands! found
+                   (ref (spec-at root path))
+                   (join path " "))
+    found))
 
-(defn exit-code->json (code)
-  (object (vec (pair (str "code")
-                     (int->json (exit-code->number (deref code))))
-               (pair (str "meaning")
-                     (text->json (exit-code->meaning (deref code)))))))
+(type spec-at
+  (fn ((ref command-spec) (ref (vec string)))
+    command-spec))
 
-(type refusal->json
-  (fn ((ref refusal-description)) json))
+(defn spec-at (root path)
+  (reduce (iter path) (clone root) child-named))
 
-(defn refusal->json (description)
-  (object (vec (pair (str "code")
-                     (text->json (as-str (:code description))))
-               (pair (str "meaning")
-                     (text->json (as-str (:meaning description)))))))
+(defn child-named (spec word)
+  (unwrap-or (map-some (find (iter (:subcommands spec))
+                         (fn (child)
+                           (= (as-str (:name child)) (as-str word))))
+                       (fn (child) (clone child)))
+             spec))
+
+(type add-commands!
+  (fn ((mut (vec named-command))
+       (ref command-spec)
+       string)
+    unit))
+
+(defn add-commands! (found spec name)
+  (if (empty? (:subcommands spec))
+    (push! found
+           (->named-command :name name :spec (clone spec)))
+    (for-each (iter (:subcommands spec))
+      (fn (child)
+        (add-commands! found child
+                       (joined-name (ref name)
+                                    (ref (:name child))))))))
+
+(defn joined-name (parent child)
+  (if (empty? parent)
+    (clone child)
+    (str parent " " child)))

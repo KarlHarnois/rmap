@@ -1,0 +1,134 @@
+(module
+  "Lists what the JSON help shows of each command under a path, each flag, each environment variable, each exit code and each refusal code.")
+
+(use json/value array bool->json json text->json)
+(use cli/output-fields records->json)
+(use cli/field-kinds json-cell json-field)
+(use cli/cells cell text-cell-of)
+(use cli/command-documents command-document)
+(use cli/exit-codes exit-code->meaning exit-code->number)
+
+(use knave-commandant command-spec option-spec presence
+                      value-kind)
+
+(export ->named-command command-fields
+        environment-variable-fields exit-code-fields
+        flag-fields named-command refusal-fields)
+
+(defstruct named-command
+  :name string
+  :spec command-spec)
+
+(def command-fields
+  (vec (json-cell "command" command-name-cell)
+       (json-cell "summary" command-summary-cell)
+       (json-field "document" document->json)
+       (json-cell "details" details-cell)
+       (json-field "examples" examples->json)
+       (json-field "operands" operands->json)
+       (json-field "flags" flags->json)))
+
+(def flag-fields
+  (vec (json-cell "name" flag-name-cell)
+       (json-cell "summary" flag-summary-cell)
+       (json-field "required" required->json)
+       (json-cell "value" placeholder-cell)
+       (json-field "boolean" boolean->json)))
+
+(def environment-variable-fields
+  (vec (json-cell "name" variable-name-cell)
+       (json-cell "meaning" variable-meaning-cell)))
+
+(def exit-code-fields
+  (vec (json-cell "code" exit-code-cell)
+       (json-cell "meaning" exit-meaning-cell)))
+
+(def refusal-fields
+  (vec (json-cell "code" refusal-code-cell)
+       (json-cell "meaning" refusal-meaning-cell)))
+
+(defn command-name-cell (command)
+  (text-cell-of (:name command)))
+
+(defn command-summary-cell (command)
+  (text-cell-of (:about (:spec command))))
+
+(defn document->json (command)
+  (unwrap-or (command-document (as-str (:name command)))
+             json/null))
+
+(type details-cell
+  (fn ((ref named-command)) cell))
+
+(defn details-cell (command)
+  (match (ref (:details (:spec command)))
+    ((some text) (text-cell-of text))
+    (none cell/blank)))
+
+(defn examples->json (command)
+  (array (collect (map (iter (:examples (:spec command)))
+                    (fn (line) (text->json (as-str line)))))))
+
+(defn operands->json (command)
+  (array (collect (map (iter (:args (:spec command)))
+                    (fn (arg)
+                      (text->json (as-str (:name arg))))))))
+
+(type flags->json
+  (fn ((ref named-command)) json))
+
+(defn flags->json (command)
+  (records->json (ref flag-fields)
+                 (ref (:options (:spec command)))))
+
+(defn flag-name-cell (option)
+  (text-cell-of (:long option)))
+
+(defn flag-summary-cell (option)
+  (text-cell-of (:about option)))
+
+(type required->json
+  (fn ((ref option-spec)) json))
+
+(defn required->json (option)
+  (bool->json (match (ref (:value option))
+                ((value-kind/one slot)
+                 (= (:presence slot) presence/required))
+                (_ false))))
+
+(type placeholder-cell
+  (fn ((ref option-spec)) cell))
+
+(defn placeholder-cell (option)
+  (cell/text (match (ref (:value option))
+               ((value-kind/one slot)
+                (unwrap-or (clone (:value-name slot))
+                           (upper-case (as-str (:long option)))))
+               ((value-kind/many slot) (clone (:placeholder slot)))
+               (_ (str "")))))
+
+(type boolean->json
+  (fn ((ref option-spec)) json))
+
+(defn boolean->json (option)
+  (bool->json (match (ref (:value option))
+                ((value-kind/switch _) true)
+                (_ false))))
+
+(defn variable-name-cell (variable)
+  (text-cell-of (:name variable)))
+
+(defn variable-meaning-cell (variable)
+  (text-cell-of (:meaning variable)))
+
+(defn exit-code-cell (code)
+  (cell/number (exit-code->number (deref code))))
+
+(defn exit-meaning-cell (code)
+  (text-cell-of (exit-code->meaning (deref code))))
+
+(defn refusal-code-cell (description)
+  (text-cell-of (:code description)))
+
+(defn refusal-meaning-cell (description)
+  (text-cell-of (:meaning description)))
