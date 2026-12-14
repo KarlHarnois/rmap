@@ -1,0 +1,75 @@
+(use support/item-commands added-id edit-args edited)
+(use support/item-json criterion-texts shown-item)
+
+(use support/rmap database-with-roadmap error-code
+                  reported-done run-rmap
+                  run-rmap-with-stdin)
+
+(deftest an-edit-reads-its-criteria-from-stdin
+  (let (database (database-with-roadmap "criteria-edit-stdin")
+        id (added-id (clone database)
+                     (vec (str "--criterion") (str "first")))
+        reply (run-rmap-with-stdin (clone database)
+                                   (edit-args id
+                                              (vec (str "--criteria-file")
+                                                   (str "-")))
+                                   (str "second\nthird\n")))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (criterion-texts (shown-item (ref database) id))
+               (vec (str "second") (str "third"))))))
+
+(deftest an-edit-replaces-the-whole-criteria-list
+  (let (database (database-with-roadmap "criteria-edit")
+        id (added-id (clone database)
+                     (vec (str "--criterion")
+                          (str "first")
+                          (str "--criterion")
+                          (str "second")))
+        reply (edited (ref database)
+                      id
+                      (vec (str "--criterion") (str "third"))))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (criterion-texts (shown-item (ref database) id))
+               (vec (str "third"))))))
+
+(deftest an-edit-cannot-clear-the-criteria
+  (let (database (database-with-roadmap "criteria-edit-empty")
+        id (added-id (clone database)
+                     (vec (str "--criterion") (str "first")))
+        reply (edited (ref database)
+                      id
+                      (vec (str "--criteria-file") (str "/dev/null"))))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "criteria-required")))
+    (assert (= (criterion-texts (shown-item (ref database) id))
+               (vec (str "first"))))))
+
+(deftest an-edit-refuses-a-blank-criterion
+  (let (database (database-with-roadmap "criteria-edit-blank")
+        id (added-id (clone database)
+                     (vec (str "--criterion") (str "first")))
+        reply (edited (ref database)
+                      id
+                      (vec (str "--criterion") (str "   "))))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "blank-criterion")))
+    (assert (= (criterion-texts (shown-item (ref database) id))
+               (vec (str "first"))))))
+
+(deftest a-finished-item-takes-a-criteria-edit
+  (let (database (database-with-roadmap "criteria-edit-finished")
+        id (added-id (clone database)
+                     (vec (str "--criterion") (str "first")))
+        _ (run-rmap (clone database)
+                    (vec "item" "claim" (as-str id) "--session" "s1"))
+        _ (reported-done (ref database) id)
+        _ (run-rmap (clone database)
+                    (vec "item" "close" (as-str id)))
+        reply (edited (ref database)
+                      id
+                      (vec (str "--criterion") (str "second"))))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (criterion-texts (shown-item (ref database) id))
+               (vec (str "second"))))))
