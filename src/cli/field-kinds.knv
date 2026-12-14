@@ -1,16 +1,12 @@
 (module
-  "Names the kinds of output field and reads one field of a record. A field shows in JSON, in text or in both. A field built on a cell shows one value in both: text as a JSON string, a number as a JSON number, and a blank as null in JSON and as - in text.")
+  "Names the kinds of output field and reads one field of a record. A field shows in JSON, in text or in both. A field built on a cell shows one value in both. A conditional JSON field shows its key only when it has a value.")
 
-(use json/value int->json json text->json)
+(use json/value json)
+(use cli/cells cell cell->json cell->text)
 
-(export ->json-part ->text-part cell cell->text header
-        json-cell json-entry json-field json-part
-        output-field shown text-cell text-entry text-part)
-
-(defenum cell
-  (text string)
-  (number int)
-  blank)
+(export ->json-part ->text-part cell-part json-cell
+        json-entry json-field json-if-field json-if-part
+        json-part output-field shown text-cell text-part)
 
 (defenum (output-field record)
   (both (json-part record) (text-part record))
@@ -18,7 +14,11 @@
   (text-only (text-part record))
   (shown string (cell-part record))
   (json-cell (cell-part record))
-  (text-cell (cell-part record)))
+  (text-cell (cell-part record))
+  (json-if string (json-if-part record)))
+
+(defstruct (json-if-part record)
+  :value (fn ((ref record)) (option json)))
 
 (defstruct (cell-part record)
   :label string
@@ -39,6 +39,16 @@
 
 (defn json-field (key value)
   (output-field/json-only (->json-part :key (str key) :value value)))
+
+(type json-if-field
+  (where (record)
+    (fn ((ref str)
+         (fn ((ref record)) (option json)))
+      (output-field record))))
+
+(defn json-if-field (key value)
+  (output-field/json-if (str key)
+                        (->json-if-part :value value)))
 
 (type shown
   (where (record)
@@ -86,40 +96,10 @@
      (some (pair (clone key)
                  (cell->json ((:value part) record)))))
     ((json-cell part) (some (labeled-json part record)))
-    ((text-cell _) none)))
-
-(type header
-  (where (record)
-    (fn ((ref (output-field record)))
-      (option string))))
-
-(defn header (field)
-  (match field
-    ((both _ part) (some (clone (:header part))))
-    ((json-only _) none)
-    ((text-only part) (some (clone (:header part))))
-    ((shown _ part) (some (clone (:label part))))
-    ((json-cell _) none)
-    ((text-cell part) (some (clone (:label part))))))
-
-(type text-entry
-  (where (record)
-    (fn ((ref (output-field record))
-         (ref record))
-      (option (pair string string)))))
-
-(defn text-entry (field record)
-  (match field
-    ((both _ part)
-     (some (pair (clone (:header part))
-                 ((:cell part) record))))
-    ((json-only _) none)
-    ((text-only part)
-     (some (pair (clone (:header part))
-                 ((:cell part) record))))
-    ((shown _ part) (some (labeled-text part record)))
-    ((json-cell _) none)
-    ((text-cell part) (some (labeled-text part record)))))
+    ((text-cell _) none)
+    ((json-if key part)
+     (map-some ((:value part) record)
+       (fn (value) (pair (clone key) value))))))
 
 (type labeled-json
   (where (record)
@@ -129,24 +109,3 @@
 (defn labeled-json (part record)
   (pair (clone (:label part))
         (cell->json ((:value part) record))))
-
-(type labeled-text
-  (where (record)
-    (fn ((ref (cell-part record)) (ref record))
-      (pair string string))))
-
-(defn labeled-text (part record)
-  (pair (clone (:label part))
-        (cell->text ((:value part) record))))
-
-(defn cell->json (cell)
-  (match cell
-    ((text value) (text->json (as-str value)))
-    ((number value) (int->json value))
-    (blank json/null)))
-
-(defn cell->text (cell)
-  (match cell
-    ((text value) value)
-    ((number value) (str value))
-    (blank (str "-"))))
