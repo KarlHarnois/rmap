@@ -1,0 +1,119 @@
+(module
+  "Declares each refusal about a build's reviews, their findings and their approval, with its code, its catalog sentence, its payload, the commands that can return it, and the sentence and the values it names for the user.")
+
+(use ledger/model item-id session status)
+(use ledger/model/items review-kind)
+(use ledger/model/pull-requests approval head)
+(use ledger/refusal-family defrefusals)
+(use ledger/not-approved-explanation not-approved-explanation)
+(use ledger/names case-name review-kind-names status-names)
+
+(use ledger/refusal-explanations number-field session-field
+                                 text-field)
+
+(export review-code-text review-declarations review-refusal
+        review-refusal->explanation)
+
+(defrefusals review
+  (reviewer-is-worker
+    ((reviewer session))
+    "The reviewer is a work or fix session of the item, live or ended."
+    (commands "review start" "pr review")
+    (says (str "the reviewer "
+               (:name reviewer)
+               " is a work or fix session of the item, live or ended")
+          (session-field "reviewer" reviewer)))
+  (reviewer-not-fresh ((reviewer session)
+                       (reviewed head)
+                       (tried head))
+                      "The reviewer already reviewed another head of the same pull request. A new head needs a new reviewer. The error names the reviewer, the head it reviewed and the head it tried."
+                      (commands "review start" "pr review")
+                      (says (str "the reviewer "
+                                 (:name reviewer)
+                                 " already reviewed the head "
+                                 (:sha reviewed)
+                                 " of this pull request, so it cannot review the head "
+                                 (:sha tried))
+                            (session-field "reviewer" reviewer)
+                            (text-field "reviewed_head"
+                                        (as-str (:sha reviewed)))
+                            (text-field "tried_head" (as-str (:sha tried)))))
+  (review-not-in-review ((id item-id) (current status))
+                        "A review can start only while the item is in_review."
+                        (commands "review start")
+                        (says (str "a review can start only while "
+                                   (:value id)
+                                   " is in_review, and it is "
+                                   (case-name status-names current))))
+  (review-already-live ((reviewer session))
+                       "The item already has a live review session."
+                       (commands "review start")
+                       (says (str "the item already has a live review session, "
+                                  (:name reviewer))))
+  (review-session-required ((reviewer session))
+                           "The reviewer has no live review session for this item. Start one with review start."
+                           (commands "pr review")
+                           (says (str "the reviewer "
+                                      (:name reviewer)
+                                      " has no live review session for this item")))
+  (review-kind-mismatch ((reviewer session)
+                         (started review-kind)
+                         (recorded review-kind))
+                        "The reviewer started its review session with one --kind and records its verdict with the other. The error names the reviewer, the started_kind and the recorded_kind."
+                        (commands "pr review")
+                        (says (str "the reviewer "
+                                   (:name reviewer)
+                                   " started a "
+                                   (case-name review-kind-names started)
+                                   " review, so it cannot record a "
+                                   (case-name review-kind-names recorded)
+                                   " review")
+                              (session-field "reviewer" reviewer)
+                              (text-field "started_kind"
+                                          (case-name review-kind-names started))
+                              (text-field "recorded_kind"
+                                          (case-name review-kind-names
+                                                     recorded))))
+  (blank-finding ((number int))
+                 "A finding in the findings document of pr review has blank text. The error names the finding by its place in the document."
+                 (commands "pr review")
+                 (says (str "the finding " number
+                            " of the findings document has blank text")
+                       (number-field "finding" number)))
+  (finding-line-without-file ((number int))
+                             "A finding in the findings document of pr review gives a line and no file. The error names the finding by its place in the document."
+                             (commands "pr review")
+                             (says (str "the finding "
+                                        number
+                                        " of the findings document gives a line and no file")
+                                   (number-field "finding" number)))
+  (invalid-finding-line ((number int) (line int))
+                        "A finding in the findings document of pr review gives a line below 1. The error names the finding by its place in the document."
+                        (commands "pr review")
+                        (says (str "the finding " number
+                                   " of the findings document gives the line "
+                                   line
+                                   ", and a line starts at 1")
+                              (number-field "finding" number)
+                              (number-field "line" line)))
+  (approve-with-blocking-finding ()
+                                 "An approve holds a blocking finding."
+                                 (commands "pr review")
+                                 (says (str "an approve cannot hold a blocking finding")))
+  (changes-without-blocking-finding ((kind review-kind))
+                                    "A changes verdict holds no blocking finding. A behavior review may leave it out only when its review session's latest verdict on some criterion is failed on the head. A design review always needs one."
+                                    (commands "pr review")
+                                    (says (changes-without-blocking-message
+                                            kind)))
+  (not-approved ((approval approval))
+                "Among each reviewer's latest verdict on the pull request's head, none approves or one asks for changes. The error lists the head, approved_by, changes_requested and stale_heads."
+                (commands "item advance" "item close")
+                (explained-by (not-approved-explanation approval))))
+
+(defn changes-without-blocking-message (kind)
+  (str "a changes verdict on a "
+       (case-name review-kind-names kind)
+       " review needs a blocking finding"
+       (match kind
+         (behavior (str ", or a criterion whose latest verdict from this review session failed on the head"))
+         (design (str "")))))
