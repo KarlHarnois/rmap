@@ -1,18 +1,23 @@
 (module
-  "Turns a record into a JSON object and into rows of a text table from one list of output fields, and joins shorter lists into one.")
+  "Turns a record into a JSON object and into the labeled texts of a table row from one list of output fields, and joins shorter lists into one. A blank cell shows as - in a table, or is left out where it has no place.")
 
 (use json/value array copy-of json object)
-(use cli/field-kinds cell-part json-entry output-field)
-(use cli/cells cell->text)
 
-(export headers joined-fields record->json record-entries
-        record-texts records->json)
+(use cli/field-kinds cell-part json-entry output-field
+                     text-part)
 
-(type records->json
-  (where (record)
-    (fn ((ref (vec (output-field record)))
-         (ref (vec record)))
-      json)))
+(use cli/cells cell cell->text)
+
+(export blank-cells headers joined-fields record->json
+        record-entries record-texts records->json)
+
+(defenum blank-cells
+  shown
+  left-out)
+
+(defenum (text-side record)
+  (part (ref (text-part record)))
+  (cell (ref (cell-part record))))
 
 (defn records->json (fields records)
   (array (collect (map (iter records)
@@ -44,21 +49,6 @@
                          (copy-of (second entry))))))))
     entries))
 
-(type record-texts
-  (where (record)
-    (fn ((ref (vec (output-field record)))
-         (ref record))
-      (vec (pair string string)))))
-
-(defn record-texts (fields record)
-  (let (texts (vec))
-    (for-each (iter fields)
-      (fn (field)
-        (match (text-entry field record)
-          ((some entry) (push! texts entry))
-          (none (do)))))
-    texts))
-
 (type joined-fields
   (where ((record clone))
     (fn ((vec (ref (vec (output-field record)))))
@@ -73,62 +63,80 @@
             (push! fields (clone field))))))
     fields))
 
-(type headers
-  (where (record)
-    (fn ((ref (vec (output-field record))))
-      (vec string))))
-
 (defn headers (fields)
   (let (all (vec))
     (for-each (iter fields)
       (fn (field)
-        (match (header field)
-          ((some text) (push! all text))
+        (match (text-side field)
+          ((some side) (push! all (side-label (ref side))))
           (none (do)))))
     all))
 
-(type text-entry
+(type record-texts
+  (where (record)
+    (fn ((ref (vec (output-field record)))
+         (ref record)
+         blank-cells)
+      (vec (pair string string)))))
+
+(defn record-texts (fields record blanks)
+  (let (texts (vec))
+    (for-each (iter fields)
+      (fn (field)
+        (match (field-text field record blanks)
+          ((some entry) (push! texts entry))
+          (none (do)))))
+    texts))
+
+(type field-text
   (where (record)
     (fn ((ref (output-field record))
-         (ref record))
+         (ref record)
+         blank-cells)
       (option (pair string string)))))
 
-(defn text-entry (field record)
-  (match field
-    ((both _ part)
-     (some (pair (clone (:header part))
-                 ((:cell part) record))))
-    ((json-only _) none)
-    ((text-only part)
-     (some (pair (clone (:header part))
-                 ((:cell part) record))))
-    ((shown _ part) (some (labeled-text part record)))
-    ((json-cell _) none)
-    ((text-cell part) (some (labeled-text part record)))
-    ((json-if _ _) none)
-    ((json-entries _) none)))
+(defn field-text (field record blanks)
+  (match (text-side field)
+    ((some side)
+     (map-some (side-text (ref side) record blanks)
+       (fn (text)
+         (pair (side-label (ref side)) text))))
+    (none none)))
 
-(type labeled-text
-  (where (record)
-    (fn ((ref (cell-part record)) (ref record))
-      (pair string string))))
-
-(defn labeled-text (part record)
-  (pair (clone (:label part))
-        (cell->text ((:value part) record))))
-
-(type header
+(type text-side
   (where (record)
     (fn ((ref (output-field record)))
-      (option string))))
+      (option (text-side record)))))
 
-(defn header (field)
+(defn text-side (field)
   (match field
-    ((both _ part) (some (clone (:header part))))
+    ((both _ part) (some (text-side/part part)))
     ((json-only _) none)
-    ((text-only part) (some (clone (:header part))))
-    ((shown _ part) (some (clone (:label part))))
+    ((text-only part) (some (text-side/part part)))
+    ((shown _ part) (some (text-side/cell part)))
     ((json-cell _) none)
-    ((text-cell part) (some (clone (:label part))))
+    ((text-cell part) (some (text-side/cell part)))
     ((json-if _ _) none)
     ((json-entries _) none)))
+
+(defn side-label (side)
+  (match side
+    ((part part) (clone (:header part)))
+    ((cell part) (clone (:label part)))))
+
+(type side-text
+  (where (record)
+    (fn ((ref (text-side record))
+         (ref record)
+         blank-cells)
+      (option string))))
+
+(defn side-text (side record blanks)
+  (match side
+    ((part part) (some ((:cell part) record)))
+    ((cell part) (cell-text ((:value part) record) blanks))))
+
+(defn cell-text (value blanks)
+  (match (pair value blanks)
+    ((pair cell/blank blank-cells/left-out) none)
+    ((pair present _) (some (cell->text present)))))
