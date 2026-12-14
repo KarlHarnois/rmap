@@ -1,0 +1,134 @@
+(use json/value copy-of field json json->int json->items
+                json->text)
+
+(use support/rmap database-with-roadmap error-code
+                  research-id run-rmap run-rmap-text)
+
+(use support/export-builds merged-build)
+
+(defn notified (database session)
+  (let (reply (notify database session "m1"))
+    (assert (= (:exit-code reply) 0))
+    reply))
+
+(defn notify (database session manager)
+  (run-rmap (clone database)
+            (vec "session" "notify" session "--session"
+                 manager "--notice" "unpushed-commits")))
+
+(defn claimed-research (database session)
+  (let (id (research-id database))
+    (assert (= (:exit-code
+                 (run-rmap
+                   (clone database)
+                   (vec "item" "claim" (as-str id) "--session" session)))
+               0))
+    id))
+
+(defn shown (database id)
+  (run-rmap (clone database)
+            (vec "item" "show" (as-str id))))
+
+(type session-notices-in
+  (fn ((ref json)) (vec json)))
+
+(defn session-notices-in (value)
+  (collect (map (iter (unwrap (json->items (ref (unwrap (field value
+                                                               "session_notices"))))))
+                copy-of)))
+
+(type count-of (fn ((ref json)) int))
+
+(defn count-of (notice)
+  (unwrap (json->int (ref (unwrap (field notice "count"))))))
+
+(type item-status
+  (fn ((ref json)) string))
+
+(defn item-status (reply)
+  (text-of (ref (unwrap (field reply "item")))
+           "status"))
+
+(defn notice-event-count (database id)
+  (-> (unwrap (json->items (unwrap (field (:json (run-rmap (clone database)
+                                                           (vec "log"
+                                                                "--item"
+                                                                (as-str id))))
+                                          "events"))))
+      iter
+      (filter (fn (event)
+                (= (json->text (ref (unwrap (field event "type"))))
+                   (some (str "session-notified")))))
+      count))
+
+(type text-of
+  (fn ((ref json) (ref str)) string))
+
+(defn text-of (value key)
+  (unwrap (json->text (ref (unwrap (field value key))))))
+
+(deftest a-notice-on-an-ended-session-of-a-merged-item-shows-on-the-item
+  (let (database (database-with-roadmap "e2e-session-notice-merged")
+        id (merged-build (clone database))
+        reply (notified (ref database) "s1")
+        notices (session-notices-in (ref (:json (shown (ref database)
+                                                       (ref id))))))
+    (assert (= (item-status (ref (:json reply)))
+               (str "merged")))
+    (assert (= (len notices) 1))
+    (assert (= (text-of (at notices 0) "session")
+               (str "s1")))
+    (assert (= (text-of (at notices 0) "kind")
+               (str "unpushed-commits")))
+    (assert (= (text-of (at notices 0) "manager")
+               (str "m1")))
+    (assert (= (count-of (at notices 0)) 1))
+    (assert (some? (field (at notices 0) "notified_at")))))
+
+(deftest a-second-notice-of-one-kind-counts-two
+  (let (database (database-with-roadmap "e2e-session-notice-twice")
+        id (merged-build (clone database)))
+    (notified (ref database) "s1")
+    (notified (ref database) "s1")
+    (let (notices (session-notices-in (ref (:json (shown (ref database)
+                                                         (ref id))))))
+      (assert (= (len notices) 1))
+      (assert (= (count-of (at notices 0)) 2)))
+    (assert (= (notice-event-count (ref database) (ref id))
+               2))))
+
+(deftest item-show-text-lists-the-session-notices
+  (let (database (database-with-roadmap "e2e-session-notice-text")
+        id (merged-build (clone database)))
+    (notified (ref database) "s1")
+    (assert (contains? (clone (:stdout (run-rmap-text (vec "--db"
+                                                           (as-str database)
+                                                           "item"
+                                                           "show"
+                                                           (as-str id)))))
+                       "Session notices:\n  SESSION  KIND              COUNT  MANAGER  NOTIFIED\n  s1       unpushed-commits  1      m1"))))
+
+(deftest a-notice-on-a-live-session-is-refused
+  (let (database (database-with-roadmap "e2e-session-notice-live")
+        id (claimed-research (ref database) "s1")
+        reply (notify (ref database) "s1" "m1"))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "session-not-ended")))
+    (assert (empty? (session-notices-in (ref (:json (shown (ref database)
+                                                           (ref id)))))))))
+
+(deftest a-notice-on-an-unknown-session-is-refused
+  (let (database (database-with-roadmap "e2e-session-notice-unknown")
+        reply (notify (ref database) "nobody" "m1"))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "session-not-found")))))
+
+(deftest a-notice-to-a-session-other-than-the-manager-is-refused
+  (let (database (database-with-roadmap "e2e-session-notice-other")
+        reply (do
+                (merged-build (clone database))
+                (notify (ref database) "s1" "worker")))
+    (assert (= (error-code (ref reply))
+               (str "notice-not-manager")))))
