@@ -1,7 +1,7 @@
 (module
-  "Names the notice kinds a worker may be sent, each with the sessions that take it: the session of an action in rmap next, or the session that claims the item. Finds the sessions a notice of a worker kind may go to about an item.")
+  "Names the notice kinds a worker may be sent, each with the sessions that take it: the session of an action in rmap next, or the session that claims the item. Tells whether a kind goes to the session of an action, and finds the sessions a notice of a worker kind may go to among an item's actions.")
 
-(use ledger/model item item-id session)
+(use ledger/model item session)
 
 (use ledger/model/notice-kinds fix-round-start-notice-kind
                                notice-kind
@@ -9,9 +9,8 @@
 
 (use ledger/core/actions action next-action)
 (use ledger/core/claims claimant)
-(use ledger/core/next-entry next-entry next-item)
 
-(export worker-recipients)
+(export action-notice-kind? worker-recipients)
 
 (defstruct worker-notice
   :kind notice-kind
@@ -21,18 +20,34 @@
   (session-of action)
   claimant)
 
+(type action-notice-kind?
+  (fn ((ref notice-kind)) bool))
+
+(defn action-notice-kind? (kind)
+  (match (worker-notice-of kind)
+    ((some notice) (action-takers? (ref (:takers notice))))
+    (none false)))
+
 (type worker-recipients
   (fn ((ref notice-kind)
-       (ref (vec next-entry))
+       (ref (vec next-action))
        (ref item))
     (option (vec session))))
 
-(defn worker-recipients (kind entries item)
+(defn worker-recipients (kind actions item)
+  (map-some (worker-notice-of kind)
+    (fn (notice)
+      (takers-of (ref (:takers notice)) actions item))))
+
+(type worker-notice-of
+  (fn ((ref notice-kind))
+    (option worker-notice)))
+
+(defn worker-notice-of (kind)
   (-> (iter (worker-notices))
       (find (fn (notice)
               (= (ref (:kind notice)) kind)))
-      (map-some (fn (notice)
-                  (takers-of (ref (:takers notice)) entries item)))))
+      (map-some clone)))
 
 (defn worker-notices ()
   (vec (->worker-notice :kind (resume-notice-kind)
@@ -40,63 +55,37 @@
        (->worker-notice :kind (fix-round-start-notice-kind)
                         :takers notice-takers/claimant)))
 
+(type action-takers?
+  (fn ((ref notice-takers)) bool))
+
+(defn action-takers? (takers)
+  (match takers
+    ((session-of _) true)
+    (claimant false)))
+
 (type takers-of
   (fn ((ref notice-takers)
-       (ref (vec next-entry))
+       (ref (vec next-action))
        (ref item))
     (vec session)))
 
-(defn takers-of (takers entries item)
+(defn takers-of (takers actions item)
   (match takers
-    ((session-of taken)
-     (action-sessions taken entries (ref (:id item))))
+    ((session-of taken) (action-sessions taken actions))
     (claimant (session-list (ref (claimant (ref (:claim item))))))))
 
 (type action-sessions
-  (fn ((ref action)
-       (ref (vec next-entry))
-       (ref item-id))
+  (fn ((ref action) (ref (vec next-action)))
     (vec session)))
 
-(defn action-sessions (taken entries id)
+(defn action-sessions (taken actions)
   (let (sessions (vec))
-    (for-each (item-actions entries id)
+    (for-each actions
       (fn (planned)
         (for-each (taking-sessions taken planned)
           (fn (session)
             (push! sessions (clone session))))))
     sessions))
-
-(type item-actions
-  (fn ((ref (vec next-entry)) (ref item-id))
-    (vec next-action)))
-
-(defn item-actions (entries id)
-  (let (actions (vec))
-    (for-each entries
-      (fn (entry)
-        (for-each (entry-actions-for entry id)
-          (fn (planned)
-            (push! actions (clone planned))))))
-    actions))
-
-(type entry-actions-for
-  (fn ((ref next-entry) (ref item-id))
-    (vec next-action)))
-
-(defn entry-actions-for (entry id)
-  (match entry
-    ((next-entry/listed-item listed) (listed-actions listed id))
-    (_ (vec))))
-
-(type listed-actions
-  (fn ((ref next-item) (ref item-id))
-    (vec next-action)))
-
-(defn listed-actions (listed id)
-  (if (= (ref (:id (:item listed))) id)
-    (clone (:actions listed))
-    (vec)))
 
 (type taking-sessions
   (fn ((ref action) (ref next-action))
