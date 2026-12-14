@@ -1,9 +1,14 @@
 (module
-  "Builds the SQL filter that keeps the work and fix sessions of the `sessions` table, and reads the one of an item that ended last, with its branch and base.")
+  "Builds the SQL filter that keeps the work and fix sessions of the `sessions` table, reads the one of an item that ended last, with its branch and base, and reads when the last one on each item started.")
 
-(use ledger/model ->session item-id session-kind)
+(use ledger/model ->item-id ->session ->timestamp item-id
+                  session-kind)
+
 (use ledger/names case-name session-kind-names)
-(use ledger/model/sessions ->ended-worker ended-worker)
+
+(use ledger/model/sessions ->ended-worker ->worker-start
+                           ended-worker)
+
 (use ledger/sqlite/values text->sql)
 
 (use ledger/sqlite/connection connection database-error
@@ -12,7 +17,8 @@
 (use ledger/sqlite/rows optional-text-cell rows->values
                         text-cell)
 
-(export last-ended-worker-session worker-kind-filter)
+(export last-ended-worker-session last-worker-starts
+        worker-kind-filter)
 
 (defn worker-kind-filter (kind-column)
   (str kind-column " IN ('"
@@ -32,6 +38,12 @@
             workers (rows->values (ref rows) row->ended-worker))
     (ok (map-some (first workers) clone))))
 
+(defn last-worker-starts (connection)
+  (let-try (rows (query connection
+                        (as-str (last-worker-starts-query))
+                        (ref (vec))))
+    (rows->values (ref rows) row->worker-start)))
+
 (defn last-ended-worker-query ()
   (str "SELECT name, branch, base FROM sessions WHERE item_id = ?1 AND "
        (worker-kind-filter "kind")
@@ -44,3 +56,14 @@
     (ok (->ended-worker :session (->session :name name)
                         :branch branch
                         :base base))))
+
+(defn last-worker-starts-query ()
+  (str "SELECT item_id, MAX(started_at) FROM sessions WHERE item_id IS NOT NULL AND "
+       (worker-kind-filter "kind")
+       " GROUP BY item_id ORDER BY item_id"))
+
+(defn row->worker-start (row)
+  (let-try (item (text-cell row 0)
+            started-at (text-cell row 1))
+    (ok (->worker-start :item (->item-id :value item)
+                        :started-at (->timestamp :value started-at)))))
