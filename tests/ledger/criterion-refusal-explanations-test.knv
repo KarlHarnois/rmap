@@ -1,31 +1,71 @@
-(use json/value json->int json->text)
+(use json/value copy-of json->int json->items json->text)
 (use ledger/model ->item-id ->session)
 (use ledger/model/criteria ->criterion-id)
+(use ledger/model/pull-requests ->head)
+(use support/factories/criteria criteria-from)
 (use ledger/criterion-refusals criterion-refusal)
 (use ledger/criterion-refusal-explanations criterion-refusal->explanation)
 
-(deftest a-missing-criterion-names-its-id
-  (let (explanation (criterion-refusal->explanation (ref (criterion-refusal/criterion-not-found
-                                                           (->criterion-id
-                                                             :value 3)))))
+(defn item-criteria ()
+  (vec (->criterion-id :value 512)
+       (->criterion-id :value 513)))
+
+(defn listed-criteria-count (explanation)
+  (let-try (value (field-value explanation "criteria")
+            items (json->items (ref value)))
+    (some (len items))))
+
+(defn item-criteria-of (explanation)
+  (let-try (value (field-value explanation "item_criteria")
+            items (json->items (ref value)))
+    (some (collect (map (iter items)
+                     (fn (id) (json->int id)))))))
+
+(defn field-value (explanation key)
+  (map-some (find (iter (:fields explanation))
+              (fn (field) (= (:key field) (str key))))
+            (fn (field)
+              (copy-of (ref (:value field))))))
+
+(deftest a-missing-criterion-lists-the-items-criterion-ids
+  (let (explanation (criterion-refusal->explanation
+                      (ref (criterion-refusal/criterion-not-found
+                             (->criterion-id :value 3)
+                             (->item-id :value (str "rm-0001"))
+                             (item-criteria)))))
     (assert (= (:message explanation)
-               (str "no acceptance criterion has the id 3")))
-    (assert (= (:key (unwrap (first (:fields explanation))))
-               (str "criterion_id")))
-    (assert (= (json->int (ref (:value (unwrap (first (:fields explanation))))))
-               (some 3)))))
+               (str "no acceptance criterion has the id 3; criterion ids are ledger-wide; the criteria of rm-0001 are 512, 513")))
+    (assert (= (map-some (field-value (ref explanation) "criterion_id")
+                 (fn (value) (json->int (ref value))))
+               (some (some 3))))
+    (assert (= (item-criteria-of (ref explanation))
+               (some (vec (some 512) (some 513)))))))
 
 (deftest a-criterion-of-another-item-names-both-items
   (let (explanation (criterion-refusal->explanation
                       (ref (criterion-refusal/criterion-of-another-item
                              (->criterion-id :value 3)
                              (->item-id :value (str "rm-0001"))
-                             (->item-id :value (str "rm-0002"))))))
+                             (->item-id :value (str "rm-0002"))
+                             (item-criteria)))))
     (assert (= (:message explanation)
-               (str "the acceptance criterion 3 belongs to the item rm-0002, not to rm-0001")))
-    (assert (= (json->text (ref (:value (unwrap (get (:fields explanation)
-                                                     2)))))
-               (some (str "rm-0002"))))))
+               (str "the acceptance criterion 3 belongs to the item rm-0002, not to rm-0001; criterion ids are ledger-wide; the criteria of rm-0001 are 512, 513")))
+    (assert (= (map-some (field-value (ref explanation) "criterion_item")
+                 (fn (value) (json->text (ref value))))
+               (some (some (str "rm-0002")))))
+    (assert (= (item-criteria-of (ref explanation))
+               (some (vec (some 512) (some 513)))))))
+
+(deftest an-approve-with-unverified-criteria-lists-them
+  (let (explanation (criterion-refusal->explanation
+                      (ref (criterion-refusal/approve-with-unverified-criteria
+                             (->session :name (str "r1"))
+                             (->head :sha (str "abc"))
+                             (criteria-from (vec (str "one") (str "two")))))))
+    (assert (= (:message explanation)
+               (str "the reviewer r1 cannot approve before it records a verdict on the head abc for every acceptance criterion; without one: 1, 2")))
+    (assert (= (listed-criteria-count (ref explanation))
+               (some 2)))))
 
 (deftest a-retired-criterion-names-its-item
   (let (explanation (criterion-refusal->explanation
@@ -47,3 +87,11 @@
     (assert (= (json->text (ref (:value (unwrap (first (:fields
                                                          explanation))))))
                (some (str "m1"))))))
+
+(deftest a-missing-criterion-of-an-item-without-criteria-says-so
+  (assert (= (:message (criterion-refusal->explanation
+                         (ref (criterion-refusal/criterion-not-found
+                                (->criterion-id :value 3)
+                                (->item-id :value (str "rm-0001"))
+                                (vec)))))
+             (str "no acceptance criterion has the id 3; criterion ids are ledger-wide; the item rm-0001 has no acceptance criteria"))))

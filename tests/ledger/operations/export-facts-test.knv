@@ -1,0 +1,57 @@
+(use ledger/operations/export-facts export-pull-requests)
+(use ledger/model kind status)
+(use ledger/model/criteria ->criterion-id criterion-verdict)
+(use ledger/model/pull-requests ->head)
+(use support/items snapshot-of work-item)
+(use support/shas second-sha)
+
+(use support/factories/criteria a-criterion-verdict
+                                criteria-from)
+
+(use support/factories/pull-requests a-pull-request)
+
+(defn met-verdict-on (criterion)
+  (assoc (a-criterion-verdict)
+         :criterion (->criterion-id :value criterion)))
+
+(type on-second-head
+  (fn (criterion-verdict) criterion-verdict))
+
+(defn on-second-head (verdict)
+  (assoc verdict
+         :head (some (->head :sha (str second-sha)))))
+
+(defn standing-of (verdicts pull-request)
+  (let (snapshot (snapshot-of (vec (build-with-two-criteria))
+                              (vec))
+        records (export-pull-requests (ref snapshot)
+                                      (ref verdicts)
+                                      (ref (vec pull-request))))
+    (clone (:request-criteria (at records 0)))))
+
+(defn build-with-two-criteria ()
+  (assoc (work-item "rm-0001" kind/build status/in-review)
+         :criteria (criteria-from (vec (str "first") (str "second")))))
+
+(deftest a-build-met-on-its-head-has-its-criteria-met
+  (let (standing (standing-of (vec (met-verdict-on 1) (met-verdict-on 2))
+                              (a-pull-request)))
+    (assert (:met standing))
+    (assert (empty? (:unmet standing)))))
+
+(deftest a-criterion-met-only-on-an-older-head-is-unmet
+  (let (moved (assoc (a-pull-request)
+                     :head (->head :sha (str second-sha)))
+        standing (standing-of (vec (met-verdict-on 1)
+                                   (on-second-head (met-verdict-on 2)))
+                              moved))
+    (assert (not (:met standing)))
+    (assert (= (:unmet standing)
+               (vec (->criterion-id :value 1))))))
+
+(deftest a-criterion-without-a-verdict-is-unmet
+  (let (standing (standing-of (vec (met-verdict-on 2))
+                              (a-pull-request)))
+    (assert (not (:met standing)))
+    (assert (= (:unmet standing)
+               (vec (->criterion-id :value 1))))))

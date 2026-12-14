@@ -1,12 +1,20 @@
 (module
-  "Reads and normalizes the acceptance criteria an item add or edit asks for.")
+  "Reads and normalizes the acceptance criteria an item add or edit asks for, and writes an edit's criteria, retiring each that leaves and adding each new one under the next free id.")
 
-(use ledger/core/criteria criteria-input
-                          normalized-criteria)
+(use ledger/core/criteria criteria-input normalized-criteria
+                          revised-criteria)
 
 (use ledger/failure failure)
+(use ledger/model item)
+(use ledger/core/item-changes criteria-edit)
 
-(export resolve-criteria)
+(use ledger/sqlite/criteria insert-criteria
+                            next-criterion-id
+                            retire-criteria)
+
+(use ledger/operations/transaction now transaction)
+
+(export resolve-criteria with-written-criteria)
 
 (defn resolve-criteria (input)
   (match input
@@ -15,6 +23,16 @@
      (ok (some (normalized-criteria (ref values)))))
     ((criteria-input/from-file path) (read-criteria-file path))
     (criteria-input/from-stdin (read-criteria-stdin))))
+
+(type with-written-criteria
+  (fn ((ref transaction) item (ref criteria-edit))
+    (result item failure)))
+
+(defn with-written-criteria (transaction item criteria)
+  (match criteria
+    (criteria-edit/keep (ok item))
+    ((criteria-edit/set texts)
+     (revise-criteria transaction item texts))))
 
 (type read-criteria-file
   (fn (string)
@@ -43,3 +61,24 @@
           (when (not (empty? text))
             (push! criteria text)))))
     criteria))
+
+(type revise-criteria
+  (fn ((ref transaction)
+       item
+       (ref (vec string)))
+    (result item failure)))
+
+(defn revise-criteria (transaction item texts)
+  (let (connection (ref (:connection transaction)))
+    (map-err (let-try (next-id (next-criterion-id connection))
+               (let (revision (revised-criteria (ref (:criteria item))
+                                                texts
+                                                (ref next-id)))
+                 (let-try (_ (retire-criteria connection
+                                              (ref (:retired revision))
+                                              (ref (now transaction)))
+                           _ (insert-criteria connection
+                                              (ref (:id item))
+                                              (ref (:added revision))))
+                   (ok (assoc item :criteria (clone (:criteria revision)))))))
+             (fn (cause) (failure/database cause)))))

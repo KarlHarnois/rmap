@@ -1,33 +1,42 @@
 (use json/value field int->json json json->entries json->int
-                json->items json->text text->json)
+                json->items json->text)
 
-(use cli/output-fields ->json-part ->text-part joined-fields
-                       output-field record->json
-                       records->json records-table)
+(use cli/record-sections records-table)
+
+(use cli/output-fields joined-fields record->json
+                       record-entries records->json)
+
+(use cli/field-kinds json-cell json-entries-field json-field
+                     json-if-field shown text-cell)
+
+(use cli/cells cell)
+(use json/value null?)
 
 (def parcel-fields
-  (vec (output-field/both (->json-part :key (str "label") :value label->json)
-                          (->text-part :header (str "LABEL") :cell label-text))
-       (output-field/json-only (->json-part :key (str "grams")
-                                            :value grams->json))
-       (output-field/text-only (->text-part :header (str "WEIGHT")
-                                            :cell weight-text))))
+  (vec (shown "label" "LABEL" label-cell)
+       (json-field "grams" grams->json)
+       (text-cell "WEIGHT" weight-cell)))
+
+(def wrapped-fields
+  (vec (json-entries-field parcel-entries)))
+
+(def tracked-fields
+  (vec (shown "tracking" "TRACKING" tracking-cell)
+       (json-if-field "insured" insured->json)))
+
+(def postmarked-fields
+  (vec (json-cell "postmark" tracking-cell)
+       (text-cell "WEIGHT" weight-cell)))
 
 (defstruct parcel
   :label string
   :grams int)
 
-(type label->json
-  (fn ((ref parcel)) json))
+(type label-cell
+  (fn ((ref parcel)) cell))
 
-(defn label->json (parcel)
-  (text->json (as-str (:label parcel))))
-
-(type label-text
-  (fn ((ref parcel)) string))
-
-(defn label-text (parcel)
-  (clone (:label parcel)))
+(defn label-cell (parcel)
+  (cell/text (clone (:label parcel))))
 
 (type grams->json
   (fn ((ref parcel)) json))
@@ -35,16 +44,29 @@
 (defn grams->json (parcel)
   (int->json (:grams parcel)))
 
-(type weight-text
-  (fn ((ref parcel)) string))
+(type weight-cell
+  (fn ((ref parcel)) cell))
 
-(defn weight-text (parcel)
-  (str (:grams parcel) " g"))
+(defn weight-cell (parcel)
+  (cell/text (str (:grams parcel) " g")))
+
+(defn parcel-entries (parcel)
+  (record-entries (ref parcel-fields) parcel))
+
+(defn tracking-cell (parcel)
+  (if (> (:grams parcel) 100)
+    (cell/text (clone (:label parcel)))
+    cell/blank))
+
+(defn insured->json (parcel)
+  (if (> (:grams parcel) 100)
+    (some (int->json (:grams parcel)))
+    none))
 
 (defn parcel (label grams)
   (->parcel :label (str label) :grams grams))
 
-(deftest a-record-shows-its-json-parts-under-their-keys
+(deftest a-record-shows-its-json-fields-under-their-keys
   (let (value (record->json (ref parcel-fields)
                             (ref (parcel "box" 250))))
     (assert (= (json->text (ref (unwrap (field (ref value) "label"))))
@@ -52,12 +74,12 @@
     (assert (= (json->int (ref (unwrap (field (ref value) "grams"))))
                (some 250)))))
 
-(deftest a-record-shows-only-its-json-parts-in-json
+(deftest a-record-shows-only-its-json-fields-in-json
   (let (value (record->json (ref parcel-fields)
                             (ref (parcel "box" 250))))
     (assert (= (len (json->entries (ref value))) 2))))
 
-(deftest records-show-their-text-parts-as-table-columns
+(deftest records-show-their-text-fields-as-table-columns
   (assert (= (records-table (ref parcel-fields)
                             (ref (vec (parcel "box" 250)
                                       (parcel "envelope" 20))))
@@ -75,3 +97,47 @@
     (assert (= (records-table (ref fields)
                               (ref (vec (parcel "box" 250))))
                (str "LABEL  WEIGHT  LABEL  WEIGHT\nbox    250 g   box    250 g")))))
+
+(deftest a-shown-cell-gives-the-same-value-in-json-and-in-text
+  (let (heavy (parcel "box" 250))
+    (assert (= (json->text (ref (unwrap (field (ref (record->json (ref tracked-fields)
+                                                                  (ref heavy)))
+                                               "tracking"))))
+               (some (str "box"))))
+    (assert (= (records-table (ref tracked-fields)
+                              (ref (vec heavy)))
+               (str "TRACKING\nbox")))))
+
+(deftest a-blank-cell-is-null-in-json-and-a-dash-in-text
+  (let (light (parcel "card" 20))
+    (assert (null? (ref (unwrap (field (ref (record->json (ref tracked-fields)
+                                                          (ref light)))
+                                       "tracking")))))
+    (assert (= (records-table (ref tracked-fields)
+                              (ref (vec light)))
+               (str "TRACKING\n-")))))
+
+(deftest a-conditional-field-shows-its-key-only-with-a-value
+  (assert (= (len (json->entries (ref (record->json (ref tracked-fields)
+                                                    (ref (parcel "card" 20))))))
+             1))
+  (assert (= (json->int (ref (unwrap (field (ref (record->json
+                                                   (ref tracked-fields)
+                                                   (ref (parcel "box" 250))))
+                                            "insured"))))
+             (some 250))))
+
+(deftest an-entries-field-adds-the-keys-of-a-composed-record
+  (assert (= (len (json->entries (ref (record->json (ref wrapped-fields)
+                                                    (ref (parcel "box" 250))))))
+             2)))
+
+(deftest json-and-text-cells-each-show-on-one-side
+  (let (heavy (parcel "box" 250)
+        value (record->json (ref postmarked-fields) (ref heavy)))
+    (assert (= (json->text (ref (unwrap (field (ref value) "postmark"))))
+               (some (str "box"))))
+    (assert (= (len (json->entries (ref value))) 1))
+    (assert (= (records-table (ref postmarked-fields)
+                              (ref (vec heavy)))
+               (str "WEIGHT\n250 g")))))

@@ -1,7 +1,14 @@
-(use files/migration-versions ->unnumbered-file
+(use files/migration-versions ->shared-version
+                              ->skipped-version
+                              ->unnumbered-file
                               ->versioned-migration
                               file-name->versioned-migration
-                              padded-version)
+                              numbering-problem
+                              padded-version problem-in
+                              shared-version-in)
+
+(defn migration (version file)
+  (->versioned-migration :version version :file (str file)))
 
 (deftest a-file-name-gives-the-version-before-its-first-dash
   (assert (= (file-name->versioned-migration (str "0012-item-criteria.sql"))
@@ -18,3 +25,53 @@
 
 (deftest a-version-wider-than-four-digits-keeps-every-digit
   (assert (= (padded-version 12345) (str "12345"))))
+
+(deftest versions-in-sequence-have-no-problem
+  (assert (= (problem-in (vec (migration 1 "0001-init.sql")
+                              (migration 2 "0002-notes.sql")))
+             none)))
+
+(deftest no-migrations-have-no-problem
+  (assert (= (problem-in (vec)) none)))
+
+(deftest a-shared-version-names-both-migrations-and-the-next-free-version
+  (assert (= (problem-in (vec (migration 1 "0001-init.sql")
+                              (migration 3 "0003-owners.sql")
+                              (migration 2 "0002-notes.sql")
+                              (migration 2 "0002-tags.sql")))
+             (some (numbering-problem/shared
+                     (->shared-version :version 2
+                                       :first-file (str "0002-notes.sql")
+                                       :second-file (str "0002-tags.sql")
+                                       :next-free 4))))))
+
+(deftest a-skipped-version-names-the-missing-version
+  (assert (= (problem-in (vec (migration 1 "0001-init.sql")
+                              (migration 3 "0003-tags.sql")))
+             (some (numbering-problem/skipped (->skipped-version
+                                                :missing 2))))))
+
+(deftest a-shared-version-comes-before-a-skipped-one
+  (assert (= (problem-in (vec (migration 1 "0001-init.sql")
+                              (migration 3 "0003-tags.sql")
+                              (migration 4 "0004-a.sql")
+                              (migration 4 "0004-b.sql")))
+             (some (numbering-problem/shared (->shared-version
+                                               :version 4
+                                               :first-file (str "0004-a.sql")
+                                               :second-file (str "0004-b.sql")
+                                               :next-free 5))))))
+
+(deftest a-shared-version-is-found-apart-from-a-skipped-one
+  (assert (= (shared-version-in (vec (migration 1 "0001-init.sql")
+                                     (migration 3 "0003-a.sql")
+                                     (migration 3 "0003-b.sql")))
+             (some (->shared-version :version 3
+                                     :first-file (str "0003-a.sql")
+                                     :second-file (str "0003-b.sql")
+                                     :next-free 4)))))
+
+(deftest a-skipped-version-alone-shares-no-version
+  (assert (= (shared-version-in (vec (migration 1 "0001-init.sql")
+                                     (migration 3 "0003-tags.sql")))
+             none)))

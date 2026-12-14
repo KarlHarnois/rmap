@@ -1,24 +1,27 @@
 (module
-  "Claims an item for a session, or takes it over from an ended one, in one transaction.")
+  "Claims an item for a session, or takes it over from an ended one, in one transaction: the session the claim starts, with its branch and base, and the session it takes over from.")
 
 (use ledger/model item item-id)
-(use ledger/model/sessions claim-request)
+
+(use ledger/model/sessions ->session-start ->takeover
+                           claim-request session-start
+                           takeover)
+
 (use ledger/core/move move)
 (use ledger/core/continued-starts continued-start)
-(use ledger/core/snapshot existing)
-(use ledger/sqlite/snapshot load-snapshot)
+(use ledger/operations/move-checks checked-move load-item)
 (use ledger/operations/move-extras takeover->extra)
-(use ledger/operations/move-writes applied)
-(use ledger/operations/move-checks checked-move)
-(use ledger/operations/move-stores store-move)
-(use ledger/operations/takeovers takeover-of)
-(use ledger/operations/claim-starts claim-start)
+(use ledger/operations/move-writes applied store-move)
 (use ledger/operations/session-names check-name-free)
 
 (use ledger/operations/transaction in-transaction now
                                    settings transaction)
 
 (use ledger/failure failure)
+(use git/branches default-branch)
+(use ledger/core/claims claim-of claim-type)
+(use ledger/sqlite/worker-sessions last-ended-worker-session)
+(use ledger/sqlite/connection connection database-error)
 
 (export claim-item)
 
@@ -38,21 +41,60 @@
     (result item failure)))
 
 (defn claim-in (transaction settings id request)
-  (let (start (claim-start settings request))
-    (let-try (snapshot (load-snapshot (ref (:connection transaction)))
-              item (existing (ref snapshot) id)
-              _ (checked-move transaction
-                              (ref snapshot)
-                              (ref item)
-                              (move/claim (clone start)))
-              _ (check-name-free (ref (:connection transaction))
-                                 (ref (:session request)))
-              takeover (takeover-of (ref (:connection transaction))
-                                    (ref item)))
-      (store-move transaction
-                  (applied (ref item)
-                           (move/claim (continued-start (ref start)
-                                                        request
-                                                        (ref takeover)))
-                           (now transaction))
-                  (takeover->extra takeover)))))
+  (let-try (loaded (load-item transaction id)
+            takeover (takeover-of (ref (:connection transaction))
+                                  (ref (:item loaded)))
+            move (checked-move transaction
+                               (ref (:snapshot loaded))
+                               (ref (:item loaded))
+                               (claim-move settings request (ref takeover)))
+            _ (check-name-free (ref (:connection transaction))
+                               (ref (:session request))))
+    (store-move transaction
+                (applied (ref (:item loaded))
+                         move
+                         (now transaction))
+                (takeover->extra takeover))))
+
+(defn takeover-of (connection item)
+  (match (claim-of item)
+    ((some plan)
+     (planned-takeover connection item (:type plan)))
+    (none (ok none))))
+
+(defn claim-move (settings request takeover)
+  (move/claim (continued-start (ref (claim-start settings request))
+                               request takeover)))
+
+(type claim-start
+  (fn ((ref settings) (ref claim-request))
+    session-start))
+
+(defn claim-start (settings request)
+  (let (session (clone (:session request)))
+    (->session-start :branch (unwrap-or (clone (:branch request))
+                                        (clone (:name session)))
+                     :base (base-of settings request)
+                     :session session)))
+
+(type base-of
+  (fn ((ref settings) (ref claim-request))
+    string))
+
+(defn base-of (settings request)
+  (match (:base request)
+    ((some base) (clone base))
+    (none (default-branch (ref (:repository settings))))))
+
+(defn planned-takeover (connection item plan-type)
+  (match plan-type
+    (first-worker (ok none))
+    (taking-over (ended-worker-takeover connection item))))
+
+(type ended-worker-takeover
+  (fn ((ref connection) (ref item))
+    (result (option takeover) database-error)))
+
+(defn ended-worker-takeover (connection item)
+  (let-try (ended (last-ended-worker-session connection (ref (:id item))))
+    (ok (some (->takeover :ended ended)))))
