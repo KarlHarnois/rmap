@@ -1,0 +1,134 @@
+(module
+  "Lists what a blockage shows in JSON: the pause, the blockers, the decisions and external blockers it waits on, the exclusive item that holds it, and the capacity when one is reached. An item with no blockage shows no pause, empty lists and no hold.")
+
+(use json/value array bool->json json text->json)
+(use ledger/api roadmap-pause)
+(use ledger/api/item blockage exclusive-hold)
+(use cli/output-fields record->json records->json)
+(use cli/field-kinds json-cell json-field json-if-field)
+(use cli/cells cell text-cell-of)
+(use cli/external-blocker-fields blocking-external-blocker-fields)
+(use cli/json-values ids->json)
+
+(export blockage-fields)
+
+(def blockage-fields
+  (vec (json-field "paused" paused->json)
+       (json-field "blockers" blockers->json)
+       (json-field "dropped_blockers" dropped-blockers->json)
+       (json-field "blocking_decisions" decisions->json)
+       (json-field "external_blockers" external-blockers->json)
+       (json-field "exclusive_hold" exclusive-hold->json)
+       (json-if-field "capacity" capacity->json)))
+
+(type when-blocked
+  (fn ((ref (option blockage))
+       (fn ((ref blockage)) json)
+       json)
+    json))
+
+(defn when-blocked (optional read clear)
+  (match optional
+    ((some blockage) (read blockage))
+    (none clear)))
+
+(def exclusive-hold-fields
+  (vec (json-cell "item" held-item-cell)
+       (json-cell "roadmap" held-roadmap-cell)
+       (json-field "waiting_for" waiting-for->json)))
+
+(def capacity-fields
+  (vec (json-cell "active" active-cell)
+       (json-cell "max_active" max-active-cell)))
+
+(defn paused->json (optional)
+  (when-blocked optional pause->json (bool->json false)))
+
+(defn blockers->json (optional)
+  (when-blocked optional blockers-of->json (array (vec))))
+
+(defn dropped-blockers->json (optional)
+  (when-blocked optional dropped-of->json (array (vec))))
+
+(defn decisions->json (optional)
+  (when-blocked optional decisions-of->json (array (vec))))
+
+(defn external-blockers->json (optional)
+  (when-blocked optional external-of->json (array (vec))))
+
+(defn exclusive-hold->json (optional)
+  (when-blocked optional hold-of->json json/null))
+
+(type capacity->json
+  (fn ((ref (option blockage)))
+    (option json)))
+
+(defn capacity->json (optional)
+  (match optional
+    ((some blockage) (capacity-of->json blockage))
+    (none none)))
+
+(defn pause->json (blockage)
+  (bool->json (= (:pause blockage) roadmap-pause/paused)))
+
+(defn blockers-of->json (blockage)
+  (ids->json (ref (:blockers blockage))))
+
+(defn dropped-of->json (blockage)
+  (ids->json (ref (:dropped-blockers blockage))))
+
+(defn decisions-of->json (blockage)
+  (array (collect (map (iter (:decisions blockage))
+                    (fn (id)
+                      (text->json (as-str (:value id))))))))
+
+(defn external-of->json (blockage)
+  (records->json (ref blocking-external-blocker-fields)
+                 (ref (:external-blockers blockage))))
+
+(type hold-of->json
+  (fn ((ref blockage)) json))
+
+(defn hold-of->json (blockage)
+  (match (ref (:exclusive blockage))
+    ((some hold)
+     (record->json (ref exclusive-hold-fields) hold))
+    (none json/null)))
+
+(type capacity-of->json
+  (fn ((ref blockage)) (option json)))
+
+(defn capacity-of->json (blockage)
+  (map-some (clone (:capacity blockage))
+    (fn (capacity)
+      (record->json (ref capacity-fields) (ref capacity)))))
+
+(type held-item-cell
+  (fn ((ref exclusive-hold)) cell))
+
+(defn held-item-cell (hold)
+  (match hold
+    ((held-by item) (text-cell-of (:value (:id item))))
+    ((waits-on item _) (text-cell-of (:value (:id item))))))
+
+(type held-roadmap-cell
+  (fn ((ref exclusive-hold)) cell))
+
+(defn held-roadmap-cell (hold)
+  (match hold
+    ((held-by item) (text-cell-of (:roadmap-name item)))
+    ((waits-on item _) (text-cell-of (:roadmap-name item)))))
+
+(type waiting-for->json
+  (fn ((ref exclusive-hold)) json))
+
+(defn waiting-for->json (hold)
+  (match hold
+    ((held-by _) (array (vec)))
+    ((waits-on _ ids) (ids->json ids))))
+
+(defn active-cell (capacity)
+  (cell/number (:active capacity)))
+
+(defn max-active-cell (capacity)
+  (cell/number (:max-active capacity)))
