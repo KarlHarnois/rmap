@@ -1,18 +1,44 @@
 (use ledger/model kind)
 (use ledger/model status)
-(use ledger/api ->item-id)
-(use ledger/state drop-item show-item)
+(use ledger/api/item ->item-id parent-edit)
+(use ledger/state drop-item edit-item list-items show-item)
+(use support/item-edits unchanged-edit)
+(use support/item-drafts added-id item-draft)
+(use support/ledger scratch-ledger)
 
-(use support/ledger added-id item-draft refusal-code-of
-                    scratch-ledger)
+(use support/ledger-reads child-ids refusal-code-of
+                          shown-children)
+
+(use support/ledger-sql forced-parent)
+(use support/build-moves merged-build)
+
+(defn epic-emptied-by-a-move (settings)
+  (let (epic (added-id settings (item-draft kind/epic))
+        other (added-id settings (item-draft kind/epic))
+        _dropped (dropped-child settings (ref epic))
+        moved (added-id settings (child-draft (ref epic))))
+    (assert (ok? (edit-item settings moved
+                            (assoc (unchanged-edit)
+                                   :parent (parent-edit/move-under other)))))
+    epic))
+
+(defn dropped-child (settings epic)
+  (let (child (added-id settings (child-draft epic)))
+    (assert (ok? (drop-item settings (clone child) (str "obsolete"))))
+    child))
+
+(defn closing-of (settings id)
+  (clone (:closed-at (:item (unwrap-ok (show-item settings id))))))
+
+(defn listed-closing (settings id)
+  (-> (unwrap-ok (list-items settings none))
+      iter
+      (find (fn (item) (= (:id item) id)))
+      (then-some (fn (item) (clone (:closed-at item))))))
 
 (defn child-draft (epic)
   (assoc (item-draft kind/research)
          :parent (some (clone epic))))
-
-(defn child-ids (settings id)
-  (collect (map (iter (:children (unwrap-ok (show-item settings id))))
-             (fn (child) (clone (:id child))))))
 
 (deftest showing-an-unknown-item-is-refused
   (let (settings (scratch-ledger "unknown-item"))
@@ -55,3 +81,66 @@
         research (added-id (ref settings) (item-draft kind/research)))
     (assert (empty? (:children (unwrap-ok (show-item (ref settings)
                                                      research)))))))
+
+(deftest a-finished-epic-shows-the-latest-close-time-of-its-children
+  (let (settings (scratch-ledger "finished-epic-closed-at")
+        epic (added-id (ref settings) (item-draft kind/epic))
+        _first (dropped-child (ref settings) (ref epic))
+        last (dropped-child (ref settings) (ref epic))
+        shown (:item (unwrap-ok (show-item (ref settings) (clone epic)))))
+    (assert (= (:status shown) status/merged))
+    (assert (= (:closed-at shown)
+               (closing-of (ref settings) last)))))
+
+(deftest a-finished-epic-is-listed-with-its-close-time
+  (let (settings (scratch-ledger "finished-epic-listed-closed-at")
+        epic (added-id (ref settings) (item-draft kind/epic))
+        child (dropped-child (ref settings) (ref epic)))
+    (assert (= (listed-closing (ref settings) (ref epic))
+               (closing-of (ref settings) child)))))
+
+(deftest an-unfinished-epic-shows-no-close-time
+  (let (settings (scratch-ledger "unfinished-epic-closed-at")
+        epic (added-id (ref settings) (item-draft kind/epic))
+        _dropped (dropped-child (ref settings) (ref epic))
+        _open (added-id (ref settings)
+                        (child-draft (ref epic))))
+    (assert (= (:closed-at (:item (unwrap-ok (show-item (ref settings) epic))))
+               none))))
+
+(deftest an-epic-whose-last-open-child-moves-to-another-epic-shows-merged
+  (let (settings (scratch-ledger "emptied-epic-shown")
+        epic (epic-emptied-by-a-move (ref settings))
+        shown (:item (unwrap-ok (show-item (ref settings) (clone epic)))))
+    (assert (= (:status shown) status/merged))
+    (assert (some? (:closed-at shown)))
+    (assert (= (listed-closing (ref settings) (ref epic))
+               (:closed-at shown)))))
+
+(deftest an-epic-emptied-by-a-move-is-dropped-at-the-drop-time
+  (let (settings (scratch-ledger "emptied-epic-dropped")
+        epic (epic-emptied-by-a-move (ref settings))
+        dropped (unwrap-ok (drop-item (ref settings)
+                                      (clone epic)
+                                      (str "emptied")))
+        shown (:item (unwrap-ok (show-item (ref settings) epic))))
+    (assert (= (:status shown) status/dropped))
+    (assert (= (:closed-at shown) (:closed-at dropped)))
+    (assert (some? (:closed-at shown)))))
+
+(deftest an-epic-shows-each-child-with-the-status-the-child-shows
+  (let (settings (scratch-ledger "epic-child-shown-status")
+        epic (added-id (ref settings) (item-draft kind/epic))
+        inner (added-id (ref settings) (item-draft kind/epic))
+        _dropped (dropped-child (ref settings) (ref inner)))
+    (forced-parent (clone (:database-path settings)) inner epic)
+    (assert (= (:status (at (shown-children (ref settings) epic) 0))
+               status/merged))))
+
+(deftest an-epic-shows-its-merged-children
+  (let (settings (scratch-ledger "epic-merged-child-shown")
+        epic (added-id (ref settings) (item-draft kind/epic))
+        merged (merged-build (ref settings)
+                             (assoc (child-draft (ref epic)) :kind kind/build)))
+    (assert (= (child-ids (ref settings) epic)
+               (vec merged)))))

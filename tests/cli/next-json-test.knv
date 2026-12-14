@@ -1,14 +1,19 @@
-(use json/value copy-of field json->items json->text null?)
+(use json/value copy-of field json->bool json->int
+                json->items json->text null?)
 
 (use ledger/model ->decision-id ->session ->timestamp
                   decision-status kind status)
 
 (use ledger/model/deliveries ->awaited-read notice)
-(use ledger/core/actions action planned planned-delivery)
+
+(use ledger/core/actions ->cited-report action planned
+                         planned-delivery)
+
 (use ledger/core/decision-next ->decision-next)
 (use ledger/core/next ->next-item next-entry)
 (use cli/next-json next-entry->json)
 (use support/items roadmap-of work-item)
+(use ledger/model/reports ->report-id)
 
 (defn delivery-action (notice)
   (let (entry (next-entry/listed-decision
@@ -51,6 +56,18 @@
                                 :options (vec)
                                 :actions (vec (planned action none none))
                                 :notices (vec))))
+
+(defn accept-action (read)
+  (let (accept (assoc (planned action/accept-report none none)
+                      :report (some (->cited-report :id (->report-id :value 2)
+                                                    :read read)))
+        entry (next-entry/listed-item
+                (->next-item
+                  :item (work-item "rm-0001" kind/research status/reported)
+                  :roadmap (roadmap-of "rm-road" "manager")
+                  :actions (vec accept)
+                  :notices (vec))))
+    (first-action (ref (next-entry->json entry)))))
 
 (deftest an-item-entry-names-its-item-and-its-kind
   (let (value (next-entry->json (item-entry)))
@@ -115,3 +132,23 @@
   (assert (none? (field (ref (first-action (ref (next-entry->json (decision-entry
                                                                     action/ask)))))
                         "notified_at"))))
+
+(deftest an-unread-report-shows-read-false
+  (let (action (accept-action (some false)))
+    (assert (= (json->int (ref (unwrap (field (ref action) "report"))))
+               (some 2)))
+    (assert (= (json->bool (ref (unwrap (field (ref action) "read"))))
+               (some false)))))
+
+(deftest a-read-report-shows-read-true
+  (let (action (accept-action (some true)))
+    (assert (= (json->int (ref (unwrap (field (ref action) "report"))))
+               (some 2)))
+    (assert (= (json->bool (ref (unwrap (field (ref action) "read"))))
+               (some true)))))
+
+(deftest a-report-without-a-read-state-has-no-read-field
+  (let (action (accept-action none))
+    (assert (= (json->int (ref (unwrap (field (ref action) "report"))))
+               (some 2)))
+    (assert (none? (field (ref action) "read")))))

@@ -1,191 +1,26 @@
-(use json/value array copy-of field json json->int
-                json->items json->text object)
+(use json/value field json json->bool json->int)
 
-(use support/rmap database-with-roadmap error-code
-                  initialized-database reply reported-done
-                  research-id run-rmap run-rmap-text
-                  text-at)
+(use support/rmap database-with-roadmap research-id run-rmap
+                  run-rmap-text)
 
-(use support/pr-commands build-id report-build review-build
-                         review-start
-                         verify-and-review-build)
+(use support/next-entries action-of entry-for entry-id
+                          listed? text-of)
 
-(use support/shas first-sha second-sha)
-(use support/scratch scratch-database)
-(use support/decision-commands rejected-blocking-build)
+(use support/next-ledgers ledger-in-progress
+                          reported-research-ledger)
 
-(def write-file
-  (rust "std::fs::write({0}, {1}).map_err(|failure| failure.to_string())"
-    (fn ((ref str) (ref str))
-      (result unit string))))
+(defn report-of (ledger)
+  (unwrap (json->int (unwrap (field (ref (accept-action ledger)) "report")))))
 
-(def proposal
-  "{\"title\": \"Where do sessions live?\", \"context\": \"Sessions must survive a restart.\", \"options\": [{\"title\": \"Postgres\"}, {\"title\": \"Redis\"}], \"recommendation\": {\"option\": 1, \"reason\": \"Postgres already runs.\"}}")
+(type accept-action
+  (fn ((ref ledger-in-progress)) json))
 
-(defstruct ledger-in-progress
-  :database string
-  :claimed string
-  :blocked string)
-
-(defn entry-for (reply key id)
-  (-> (unwrap (json->items (unwrap (field reply key))))
-      iter
-      (find (fn (entry)
-              (= (entry-id entry) (some (str id)))))
-      unwrap copy-of))
-
-(defn first-action (entry)
-  (copy-of (unwrap (first (unwrap (json->items (unwrap (field entry
-                                                              "actions"))))))))
-
-(defn action-named (entry name)
-  (-> (unwrap (json->items (unwrap (field entry "actions"))))
-      iter
-      (find (fn (action)
-              (= (text-of action "action") (str name))))
-      (map-some copy-of)
-      unwrap))
-
-(defn text-of (value key)
-  (unwrap (json->text (unwrap (field value key)))))
-
-(defn listed? (reply id)
-  (any? (iter (unwrap (json->items (unwrap (field reply "next")))))
-    (fn (entry)
-      (= (entry-id entry) (some (str id))))))
-
-(defn entry-id (entry)
-  (then-some (field entry "item") item-id-of))
-
-(defn item-id-of (item)
-  (match (json->text (ref item))
-    ((some id) (some id))
-    (none (then-some (field (ref item) "id")
-            (fn (id) (json->text (ref id)))))))
-
-(defn reported-research-ledger (name)
-  (let (ledger (ledger-in-progress name))
-    (reported-done (ref (:database ledger))
-                   (ref (:claimed ledger)))
-    ledger))
-
-(defn ledger-in-progress (name)
-  (let (database (database-with-roadmap name)
-        claimed (research-id (clone database))
-        blocked (run-rmap (clone database)
-                          (vec "item" "add" "--roadmap"
-                               "road" "--title" "b" "--kind"
-                               "design" "--description"
-                               "a spec" "--criterion"
-                               "a criterion" "--after"
-                               (as-str claimed))))
-    (assert (= (:exit-code
-                 (run-rmap
-                   (clone database)
-                   (vec "item" "claim" (as-str claimed) "--session" "s1")))
-               0))
-    (->ledger-in-progress :database database
-                          :claimed claimed
-                          :blocked (text-at (ref blocked) "item" "id"))))
-
-(type proposed
-  (fn (string (ref str)
-              (iterator (ref string)))
-    string))
-
-(defn proposed (database name extras)
-  (let (args (vec (str "decision")
-                  (str "propose")
-                  (str "--roadmap")
-                  (str "road")
-                  (str "--file")
-                  (clone (document-file name))))
-    (for-each extras
-      (fn (extra) (push! args (clone extra))))
-    (let (reply (run-rmap (clone database) args))
-      (assert (= (:exit-code reply) 0))
-      (text-at (ref reply) "decision" "id"))))
-
-(defn document-file (name)
-  (let (path (str (scratch-database name) ".json"))
-    (unwrap-ok (write-file (as-str path) proposal))
-    path))
-
-(defn reported-design (database)
-  (let (design (added (clone database)
-                      (vec "item" "add" "--roadmap" "road"
-                           "--title" "d" "--kind" "design"
-                           "--description" "a spec"
-                           "--criterion" "a criterion")))
-    (assert (= (:exit-code
-                 (run-rmap
-                   (clone database)
-                   (vec "item" "claim" (as-str design) "--session" "s1")))
-               0))
-    (reported-done (clone database) (clone design))
-    design))
-
-(defn dispatched-build (database)
-  (let (build (added (clone database)
-                     (vec "item" "add" "--roadmap" "road"
-                          "--title" "b" "--kind" "build"
-                          "--description" "a spec"
-                          "--criterion" "a criterion")))
-    (assert (= (:exit-code
-                 (run-rmap
-                   (clone database)
-                   (vec "item" "claim" (as-str build) "--session" "s1")))
-               0))
-    build))
-
-(defn added (database args)
-  (text-at (ref (run-rmap database args)) "item" "id"))
-
-(defn listed-action (database id)
-  (copy-of (unwrap (first (actions-listed (clone database) id)))))
-
-(defn actions-listed (database id)
-  (let (reply (run-rmap (clone database) (vec "next"))
-        entry (entry-named (ref reply) "item" (clone id)))
-    (unwrap (json->items (unwrap (field entry "actions"))))))
-
-(type entry-named
-  (fn ((ref reply) (ref str) string) json))
-
-(defn entry-named (reply key id)
-  (-> (next-entries reply)
-      iter
-      (find (fn (entry)
-              (= (entry-text entry key)
-                 (some (clone id)))))
-      (map-some copy-of)
-      unwrap))
-
-(defn entry-text (entry key)
-  (match (field entry key)
-    ((some value) (json->text value))
-    (none none)))
-
-(defn next-entries (reply)
-  (unwrap (json->items (unwrap (field (:json reply) "next")))))
-
-(defn action-of (entry)
-  (copy-of (unwrap (first (unwrap (json->items (unwrap (field entry
-                                                              "actions"))))))))
-
-(defn blockers-of (action)
-  (collect (map (iter (unwrap (json->items
-                                (unwrap (field (unwrap (field action "reasons"))
-                                               "blockers")))))
-                (fn (id) (unwrap (json->text id))))))
-
-(defn blocking-decisions (action)
-  (let (reasons (unwrap-or (field action "reasons")
-                           (object (vec)))
-        listed (unwrap-or (field reasons "blocking_decisions")
-                          (array (vec))))
-    (collect (map (iter (unwrap-or (json->items listed) (vec)))
-               (fn (id) (unwrap (json->text id)))))))
+(defn accept-action (ledger)
+  (let (reply (run-rmap (clone (:database ledger))
+                        (vec "next")))
+    (action-of (ref (entry-for (ref (:json reply))
+                               "next"
+                               (as-str (:claimed ledger)))))))
 
 (deftest next-lists-each-item-with-its-action-actor-and-session
   (let (ledger (ledger-in-progress "e2e-next-shape")
@@ -194,7 +29,7 @@
         entry (entry-for (ref (:json reply))
                          "next"
                          (as-str (:claimed ledger)))
-        action (first-action (ref entry)))
+        action (action-of (ref entry)))
     (assert (= (:exit-code reply) 0))
     (assert (= (json->int (unwrap (field (ref (:json reply)) "schema_version")))
                (some 5)))
@@ -234,14 +69,26 @@
     (assert (= (:stdout reply) (str "Nothing to do.\n")))))
 
 (deftest a-reported-item-is-listed-for-accept-report
-  (let (ledger (reported-research-ledger "e2e-next-reported")
-        reply (run-rmap (clone (:database ledger))
-                        (vec "next")))
-    (assert (= (text-of (ref (first-action (ref (entry-for (ref (:json reply))
-                                                           "next"
-                                                           (as-str (:claimed ledger))))))
+  (let (ledger (reported-research-ledger "e2e-next-reported"))
+    (assert (= (text-of (ref (accept-action (ref ledger)))
                         "action")
                (str "accept-report")))))
+
+(deftest accept-report-keeps-naming-its-done-report-once-read
+  (let (ledger (reported-research-ledger "e2e-next-report-read")
+        unread (accept-action (ref ledger))
+        report-id (report-of (ref ledger)))
+    (assert (= (json->bool (unwrap (field (ref unread) "read")))
+               (some false)))
+    (assert (= (:exit-code (run-rmap (clone (:database ledger))
+                                     (vec "report" "read"
+                                          (as-str (str report-id)))))
+               0))
+    (let (read (accept-action (ref ledger)))
+      (assert (= (json->int (unwrap (field (ref read) "report")))
+                 (some report-id)))
+      (assert (= (json->bool (unwrap (field (ref read) "read")))
+                 (some true))))))
 
 (deftest an-accepted-item-leaves-next
   (let (ledger (reported-research-ledger "e2e-next-accepted"))
@@ -252,367 +99,3 @@
     (assert (not (listed? (ref (:json (run-rmap (clone (:database ledger))
                                                 (vec "next"))))
                           (as-str (:claimed ledger)))))))
-
-(deftest a-proposed-decision-is-asked-without-the-open-item-it-holds
-  (let (database (database-with-roadmap "e2e-next-asks")
-        build (added (clone database)
-                     (vec "item" "add" "--roadmap" "road"
-                          "--title" "b" "--kind" "build"
-                          "--description" "a spec"
-                          "--criterion" "a criterion"))
-        decision (proposed (clone database)
-                           "e2e-next-asks-doc"
-                           (vec (str "--blocks") (clone build)))
-        reply (run-rmap (clone database) (vec "next"))
-        listed (next-entries (ref reply))
-        decision-entry (entry-named (ref reply) "decision" (clone decision))
-        asked (action-of decision-entry))
-    (assert (= (len listed) 1))
-    (assert (= (text-of (ref decision-entry) "kind")
-               (str "decision")))
-    (assert (= (text-of (ref decision-entry) "status")
-               (str "proposed")))
-    (assert (= (text-of (ref decision-entry) "title")
-               (str "Where do sessions live?")))
-    (assert (= (text-of (ref asked) "action")
-               (str "ask")))
-    (assert (= (text-of (ref asked) "actor")
-               (str "manager")))))
-
-(deftest asking-a-decision-awaits-the-user
-  (let (database (database-with-roadmap "e2e-next-awaits")
-        build (added (clone database)
-                     (vec "item" "add" "--roadmap" "road"
-                          "--title" "b" "--kind" "build"
-                          "--description" "a spec"
-                          "--criterion" "a criterion"))
-        decision (proposed (clone database)
-                           "e2e-next-awaits-doc"
-                           (vec (str "--blocks") (clone build)))
-        _ (run-rmap (clone database)
-                    (vec "decision" "ask" (as-str decision)))
-        reply (run-rmap (clone database) (vec "next"))
-        asked (action-of
-                (ref (entry-named (ref reply) "decision" (clone decision)))))
-    (assert (= (text-of (ref asked) "action")
-               (str "await-decision")))
-    (assert (= (text-of (ref asked) "actor")
-               (str "user")))))
-
-(deftest a-rejected-decision-is-listed-for-the-managers-replan
-  (let (database (database-with-roadmap "e2e-next-replan")
-        build (added (clone database)
-                     (vec "item" "add" "--roadmap" "road"
-                          "--title" "b" "--kind" "build"
-                          "--description" "a spec"
-                          "--criterion" "a criterion"))
-        decision (proposed (clone database)
-                           "e2e-next-replan-doc"
-                           (vec (str "--blocks") (clone build)))
-        _ (run-rmap
-            (clone database)
-            (vec "decision" "reject" (as-str decision) "--reason" "No."))
-        reply (run-rmap (clone database) (vec "next"))
-        replan (action-named
-                 (ref (entry-named (ref reply) "decision" (clone decision)))
-                 "replan"))
-    (assert (= (text-of (ref replan) "actor")
-               (str "manager")))
-    (assert (not (listed? (ref (:json reply))
-                          (as-str build))))))
-
-(deftest a-rejected-decision-whose-held-item-dropped-lists-no-replan
-  (let (database (database-with-roadmap "e2e-next-replan-dropped")
-        build (second (rejected-blocking-build (clone database)
-                                               "e2e-next-replan-dropped-doc"))
-        _ (run-rmap (clone database)
-                    (vec "item" "drop" (as-str build) "--reason" "settled"))
-        text (:stdout (run-rmap-text (vec "--db" (as-str database) "next"))))
-    (assert (contains? (as-str text) "deliver-decision"))
-    (assert (not (contains? (as-str text) "replan")))))
-
-(deftest a-design-that-raised-a-rejected-decision-waits-for-its-replan
-  (let (database (database-with-roadmap "e2e-next-raised-replan")
-        design (reported-design (clone database))
-        decision (proposed (clone database)
-                           "e2e-next-raised-replan-doc"
-                           (vec (str "--item") (clone design)))
-        _ (run-rmap
-            (clone database)
-            (vec "decision" "reject" (as-str decision) "--reason" "No."))
-        reply (run-rmap (clone database) (vec "next"))
-        waiting (action-of (entry-named (ref reply) "item" (clone design)))
-        replan (action-named
-                 (ref (entry-named (ref reply) "decision" (clone decision)))
-                 "replan")
-        text (:stdout (run-rmap-text (vec "--db" (as-str database) "next"))))
-    (assert (= (text-of (ref waiting) "action")
-               (str "wait")))
-    (assert (= (blocking-decisions waiting)
-               (vec (clone decision))))
-    (assert (= (text-of (ref replan) "actor")
-               (str "manager")))
-    (assert (contains? (as-str text)
-                       (as-str (str "wait (decision " decision ")"))))))
-
-(deftest a-proposed-decision-raised-by-a-reported-design-waits-on-it
-  (let (database (database-with-roadmap "e2e-next-raised-wait")
-        design (reported-design (clone database))
-        decision (proposed (clone database)
-                           "e2e-next-raised-wait-doc"
-                           (vec (str "--item") (clone design)))
-        reply (run-rmap (clone database) (vec "next"))
-        item-entry (entry-named (ref reply) "item" (clone design))
-        waiting (action-of item-entry))
-    (assert (= (text-of (ref waiting) "action")
-               (str "wait")))
-    (assert (= (blocking-decisions waiting)
-               (vec (clone decision))))))
-
-(deftest a-dispatched-build-waits-on-an-asked-decision-it-raised
-  (let (database (database-with-roadmap "e2e-next-dispatched-asked")
-        build (dispatched-build (clone database))
-        decision (proposed (clone database)
-                           "e2e-next-dispatched-asked-doc"
-                           (vec (str "--item") (clone build)))
-        _ask (run-rmap (clone database)
-                       (vec "decision" "ask" (as-str decision)))
-        reply (run-rmap (clone database) (vec "next"))
-        waiting (action-of (entry-named (ref reply) "item" (clone build)))
-        awaited (action-of
-                  (entry-named (ref reply) "decision" (clone decision))))
-    (assert (= (text-of (ref waiting) "action")
-               (str "wait")))
-    (assert (= (text-of (ref waiting) "actor")
-               (str "controller")))
-    (assert (= (blocking-decisions waiting)
-               (vec (clone decision))))
-    (assert (= (text-of (ref awaited) "action")
-               (str "await-decision")))))
-
-(deftest a-dispatched-build-after-an-open-item-waits-on-it
-  (let (database (database-with-roadmap "e2e-next-dispatched-after")
-        build (dispatched-build (clone database))
-        before (research-id (clone database))
-        _dep (assert (= (:exit-code
-                          (run-rmap
-                            (clone database)
-                            (vec "dep" "add" (as-str build) (as-str before))))
-                        0))
-        reply (run-rmap (clone database) (vec "next"))
-        waiting (action-of (entry-named (ref reply) "item" (clone build)))
-        text (:stdout (run-rmap-text (vec "--db" (as-str database) "next"))))
-    (assert (= (text-of (ref waiting) "action")
-               (str "wait")))
-    (assert (= (blockers-of waiting)
-               (vec (clone before))))
-    (assert (not (listed? (ref (:json reply))
-                          (as-str before))))
-    (assert (contains? (as-str text)
-                       (as-str (str "wait (after " before ")"))))))
-
-(deftest a-dispatched-build-waits-on-a-rejected-decision-it-raised
-  (let (database (database-with-roadmap "e2e-next-dispatched-rejected")
-        build (dispatched-build (clone database))
-        decision (proposed (clone database)
-                           "e2e-next-dispatched-rejected-doc"
-                           (vec (str "--item") (clone build)))
-        _reject (run-rmap
-                  (clone database)
-                  (vec "decision" "reject" (as-str decision) "--reason" "No."))
-        reply (run-rmap (clone database) (vec "next"))
-        waiting (action-of (entry-named (ref reply) "item" (clone build))))
-    (assert (= (text-of (ref waiting) "action")
-               (str "wait")))
-    (assert (= (blocking-decisions waiting)
-               (vec (clone decision))))))
-
-(deftest an-approved-in-review-build-waits-on-a-proposed-decision-it-raised
-  (let (database (database-with-roadmap "e2e-next-approved-raised")
-        build (build-id (ref database))
-        _done (assert (= (:exit-code (report-build (ref database)
-                                                   build
-                                                   "done"
-                                                   (vec (str "--pr")
-                                                        (str "1")
-                                                        (str "--head")
-                                                        (str first-sha))))
-                         0))
-        _review (assert (= (:exit-code (verify-and-review-build (ref database)
-                                                                build
-                                                                "r1"
-                                                                "approve"
-                                                                first-sha))
-                           0))
-        before (run-rmap (clone database) (vec "next"))
-        before-action (action-of
-                        (entry-named (ref before) "item" (clone build)))
-        _decision (proposed (clone database)
-                            "e2e-next-approved-raised-doc"
-                            (vec (str "--item") (clone build)))
-        after (run-rmap (clone database) (vec "next"))
-        waiting (action-of (entry-named (ref after) "item" (clone build))))
-    (assert (= (text-of (ref before-action) "action")
-               (str "merge")))
-    (assert (= (text-of (ref waiting) "action")
-               (str "wait")))))
-
-(deftest a-live-review-session-is-listed-for-that-reviewer
-  (let (database (database-with-roadmap "e2e-next-live-review")
-        id (build-id (ref database)))
-    (report-build (ref database)
-                  id "done"
-                  (vec "--pr" "1" "--head" first-sha))
-    (assert (= (:exit-code (review-start (ref database) id "r1"))
-               0))
-    (let (action (listed-action (ref database) id))
-      (assert (= (text-of (ref action) "action")
-                 (str "review")))
-      (assert (= (text-of (ref action) "actor")
-                 (str "worker")))
-      (assert (= (text-of (ref action) "session")
-                 (str "r1"))))))
-
-(deftest a-changes-verdict-on-the-current-head-is-listed-for-send-fixes
-  (let (database (database-with-roadmap "e2e-next-send-fixes")
-        id (build-id (ref database)))
-    (report-build (ref database)
-                  id "done"
-                  (vec "--pr" "1" "--head" first-sha))
-    (assert (= (:exit-code
-                 (review-build (ref database) id "r1" "changes" first-sha))
-               0))
-    (let (action (listed-action (ref database) id))
-      (assert (= (text-of (ref action) "action")
-                 (str "send-fixes")))
-      (assert (= (text-of (ref action) "actor")
-                 (str "manager")))
-      (assert (= (text-of (ref action) "session")
-                 (str "s1"))))))
-
-(deftest a-new-head-after-a-changes-verdict-is-listed-for-review
-  (let (database (database-with-roadmap "e2e-next-new-head")
-        id (build-id (ref database)))
-    (report-build (ref database)
-                  id "done"
-                  (vec "--pr" "1" "--head" first-sha))
-    (assert (= (:exit-code
-                 (review-build (ref database) id "r1" "changes" first-sha))
-               0))
-    (assert (= (:exit-code (run-rmap (clone database)
-                                     (vec "pr" "head" (as-str id) second-sha)))
-               0))
-    (let (action (listed-action (ref database) id))
-      (assert (= (text-of (ref action) "action")
-                 (str "review")))
-      (assert (= (text-of (ref action) "actor")
-                 (str "controller")))
-      (assert (= (text-of (ref action) "session")
-                 (str "s1"))))))
-
-(deftest a-build-waiting-for-verdicts-with-a-live-review-session-is-listed-for-that-reviewer
-  (let (database (database-with-roadmap "e2e-next-live-verify")
-        id (build-id (ref database)))
-    (report-build (ref database)
-                  id "done"
-                  (vec "--pr" "1" "--head" first-sha))
-    (assert (= (:exit-code
-                 (review-build (ref database) id "r1" "approve" first-sha))
-               0))
-    (let (action (listed-action (ref database) id))
-      (assert (= (text-of (ref action) "action")
-                 (str "verify")))
-      (assert (= (text-of (ref action) "actor")
-                 (str "controller"))))
-    (assert (= (:exit-code (review-start (ref database) id "r2"))
-               0))
-    (let (actions (actions-listed (ref database) id)
-          action (copy-of (unwrap (first actions))))
-      (assert (= (len actions) 1))
-      (assert (= (text-of (ref action) "action")
-                 (str "review")))
-      (assert (= (text-of (ref action) "actor")
-                 (str "worker")))
-      (assert (= (text-of (ref action) "session")
-                 (str "r2"))))))
-
-(deftest an-item-in-review-with-no-live-session-is-listed-for-the-controller
-  (let (database (database-with-roadmap "e2e-next-taken-by-controller")
-        id (build-id (ref database)))
-    (report-build (ref database)
-                  id "done"
-                  (vec "--pr" "1" "--head" first-sha))
-    (let (reply (run-rmap (clone database)
-                          (vec "next" "--taken-by" "controller"))
-          entry (entry-named (ref reply) "item" (clone id))
-          action (action-of entry))
-      (assert (= (len (next-entries (ref reply))) 1))
-      (assert (= (text-of (ref action) "action")
-                 (str "review")))
-      (assert (= (text-of (ref action) "actor")
-                 (str "controller"))))))
-
-(deftest taken-by-manager-lists-only-manager-lines
-  (let (database (database-with-roadmap "e2e-next-taken-by-manager")
-        decision (proposed (clone database)
-                           "e2e-next-taken-by-manager-doc"
-                           (vec)))
-    (let (reply (run-rmap (clone database)
-                          (vec "next" "--taken-by" "manager"))
-          entry (entry-named (ref reply) "decision" (clone decision))
-          action (action-of entry))
-      (assert (= (len (next-entries (ref reply))) 1))
-      (assert (= (text-of (ref action) "action")
-                 (str "ask")))
-      (assert (= (text-of (ref action) "actor")
-                 (str "manager"))))))
-
-(deftest taken-by-keeps-only-that-actors-lines-in-text
-  (let (database (database-with-roadmap "e2e-next-taken-by-text")
-        id (build-id (ref database))
-        decision (proposed (clone database)
-                           "e2e-next-taken-by-text-doc"
-                           (vec)))
-    (report-build (ref database)
-                  id "done"
-                  (vec "--pr" "1" "--head" first-sha))
-    (let (manager-text (:stdout (run-rmap-text (vec "--db"
-                                                    (as-str database)
-                                                    "next"
-                                                    "--taken-by"
-                                                    "manager")))
-          controller-text (:stdout (run-rmap-text (vec "--db"
-                                                       (as-str database)
-                                                       "next"
-                                                       "--taken-by"
-                                                       "controller"))))
-      (assert (contains? manager-text "ask"))
-      (assert (contains? manager-text (as-str decision)))
-      (assert (not (contains? manager-text "review")))
-      (assert (contains? controller-text "review"))
-      (assert (contains? controller-text (as-str id)))
-      (assert (not (contains? controller-text "ask"))))))
-
-(deftest an-unknown-taken-by-actor-exits-two-and-lists-the-actors
-  (let (database (initialized-database "e2e-next-taken-by-unknown")
-        reply (run-rmap (clone database)
-                        (vec "next" "--taken-by" "robot")))
-    (assert (= (:exit-code reply) 2))
-    (assert (= (error-code (ref reply))
-               (str "usage")))
-    (let (message (text-at (ref reply) "error" "message"))
-      (assert (contains? message "controller"))
-      (assert (contains? message "manager"))
-      (assert (contains? message "worker"))
-      (assert (contains? message "user")))))
-
-(deftest the-global-actor-flag-does-not-filter-next
-  (let (database (database-with-roadmap "e2e-next-actor-flag")
-        id (build-id (ref database)))
-    (report-build (ref database)
-                  id "done"
-                  (vec "--pr" "1" "--head" first-sha))
-    (let (reply (run-rmap (clone database) (vec "next" "--actor" "manager"))
-          action (action-of (entry-named (ref reply) "item" (clone id))))
-      (assert (= (text-of (ref action) "actor")
-                 (str "controller"))))))

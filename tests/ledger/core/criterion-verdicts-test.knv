@@ -1,8 +1,14 @@
-(use ledger/model ->item-id ->session kind status)
+(use ledger/model ->item-id ->session ->timestamp kind
+                  status)
+
+(use ledger/model/criteria ->criterion-id
+                           ->criterion-record)
+
+(use support/factories/criteria criteria-from)
 (use ledger/model/sessions ->session-id)
 (use ledger/refusal criterion-refusal item-refusal refusal)
 
-(use ledger/core/criterion-verdicts check-position
+(use ledger/core/criterion-verdicts check-criterion
                                     check-verifiable
                                     check-verifier)
 
@@ -21,18 +27,47 @@
 (defn manager ()
   (->session :name (str "manager")))
 
-(deftest a-verdict-position-must-name-a-criterion
-  (let (item (build-with (vec (str "one") (str "two"))))
-    (assert (ok? (check-position (ref item) 1)))
-    (assert (ok? (check-position (ref item) 2)))
-    (assert (= (unwrap-err (check-position (ref item) 0))
-               (refusal/criterion (criterion-refusal/criterion-not-found
-                                    (->item-id :value (str "rm-0001"))
-                                    0))))
-    (assert (= (unwrap-err (check-position (ref item) 3))
-               (refusal/criterion (criterion-refusal/criterion-not-found
-                                    (->item-id :value (str "rm-0001"))
-                                    3))))))
+(defn stored (id item retired-at)
+  (some (->criterion-record :id (->criterion-id :value id)
+                            :item (->item-id :value (str item))
+                            :text (str "one")
+                            :retired-at retired-at)))
+
+(defn criterion-refused (refused)
+  (refusal/criterion refused))
+
+(deftest a-current-criterion-of-the-item-takes-a-verdict
+  (assert (ok? (check-criterion (ref (build-with (criteria-from (vec (str "one")))))
+                                (ref (->criterion-id :value 1))
+                                (ref (stored 1 "rm-0001" none))))))
+
+(deftest a-verdict-on-an-unknown-criterion-is-refused
+  (assert (= (unwrap-err (check-criterion (ref (build-with
+                                                 (criteria-from (vec (str "one")))))
+                                          (ref (->criterion-id :value 5))
+                                          (ref none)))
+             (criterion-refused (criterion-refusal/criterion-not-found
+                                  (->criterion-id :value 5))))))
+
+(deftest a-verdict-on-another-items-criterion-is-refused
+  (assert (= (unwrap-err (check-criterion (ref (build-with
+                                                 (criteria-from (vec (str "one")))))
+                                          (ref (->criterion-id :value 2))
+                                          (ref (stored 2 "rm-0002" none))))
+             (criterion-refused (criterion-refusal/criterion-of-another-item
+                                  (->criterion-id :value 2)
+                                  (->item-id :value (str "rm-0001"))
+                                  (->item-id :value (str "rm-0002")))))))
+
+(deftest a-verdict-on-a-retired-criterion-is-refused
+  (assert (= (unwrap-err (check-criterion
+                           (ref (build-with (criteria-from (vec (str "one")))))
+                           (ref (->criterion-id :value 1))
+                           (ref (stored 1 "rm-0001"
+                                        (some (->timestamp :value (str "2026-01-04T00:00:00Z")))))))
+             (criterion-refused (criterion-refusal/criterion-retired
+                                  (->criterion-id :value 1)
+                                  (->item-id :value (str "rm-0001")))))))
 
 (deftest a-finished-item-takes-no-verdict
   (assert (= (unwrap-err (check-verifiable (ref (work-item "rm-0001"

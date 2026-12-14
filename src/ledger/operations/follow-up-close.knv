@@ -1,25 +1,25 @@
 (module
-  "Plans the items a closing research or design item's proposals become, and refuses a close while a decision it raised is open.")
+  "Plans the items a closing research or design item's proposals become.")
 
 (use ledger/model ->item-id item kind)
 (use ledger/model/follow-ups follow-up)
-
-(use ledger/core/follow-up-applications applicable
-                                        pending-decisions)
-
+(use ledger/core/follow-up-applications applicable)
 (use ledger/core/follow-up-skips check-skips)
 
 (use ledger/core/follow-up-creation ->close-application
                                     ->created-follow-up
+                                    ->follow-up-ids
                                     application-deps
                                     close-application
                                     created-follow-up
                                     item-for-follow-up)
 
 (use ledger/sqlite/follow-ups follow-ups-of)
-(use ledger/sqlite/raised-decisions decisions-raised-by)
+(use ledger/sqlite/item-decisions decisions-raised-by)
 (use ledger/sqlite/generated fresh-id)
-(use ledger/refusal proposal-refusal refusal)
+(use ledger/sqlite/criteria next-criterion-id)
+(use ledger/model/criteria criterion-id)
+(use ledger/core/criteria-revisions id-after)
 (use ledger/operations/transaction now transaction)
 (use ledger/failure failure)
 
@@ -45,17 +45,10 @@
   (let (connection (ref (:connection transaction)))
     (let-try (follow-ups (follow-ups-of connection (ref (:id item)))
               decisions (decisions-raised-by connection (ref (:id item)))
-              _ (refuse-pending (ref decisions))
               _ (check-skips (ref follow-ups) (ref decisions)))
       (plan-application transaction item
                         (ref follow-ups)
                         (ref decisions)))))
-
-(defn refuse-pending (decisions)
-  (let (pending (pending-decisions decisions))
-    (if (empty? pending)
-      (ok (do))
-      (err (refusal/proposal (proposal-refusal/decisions-pending pending))))))
 
 (defn plan-application (transaction source follow-ups decisions)
   (let (chosen (applicable follow-ups (ref decisions)))
@@ -73,29 +66,47 @@
   (collect (map (iter follow-ups)
              (fn (follow-up) (clone (:id follow-up))))))
 
+(type allocate
+  (fn ((ref transaction)
+       (ref item)
+       (ref (vec follow-up))
+       (ref (vec string)))
+    (result (option close-application) failure)))
+
 (defn allocate (transaction source chosen proposal-ids)
-  (loop (index 0
-         created (vec))
-    (if (< index (len chosen))
-      (let-try (entry (created-entry transaction source (at chosen index)))
-        (recur (inc index) (appended created entry)))
-      (ok (some
-            (->close-application
-              :source (clone (:id source))
-              :proposal-ids (clone proposal-ids)
-              :created (clone created)
-              :deps (application-deps source proposal-ids (ref created))))))))
+  (let-try (first-criterion (next-criterion-id (ref (:connection transaction))))
+    (loop (index 0
+           next-criterion first-criterion
+           created (vec))
+      (if (< index (len chosen))
+        (let-try (entry (created-entry transaction source
+                                       (at chosen index)
+                                       (ref next-criterion)))
+          (recur (inc index)
+                 (id-after (ref next-criterion)
+                           (ref (:criteria (at chosen index))))
+                 (appended created entry)))
+        (ok (some (->close-application :source (clone (:id source))
+                                       :proposal-ids (clone proposal-ids)
+                                       :created (clone created)
+                                       :deps (application-deps source
+                                                               proposal-ids
+                                                               (ref created)))))))))
 
 (type created-entry
   (fn ((ref transaction)
        (ref item)
-       (ref follow-up))
+       (ref follow-up)
+       (ref criterion-id))
     (result created-follow-up failure)))
 
-(defn created-entry (transaction source follow-up)
+(defn created-entry (transaction source follow-up first-criterion)
   (let-try (id (fresh-id (ref (:connection transaction))))
     (let (item (item-for-follow-up source follow-up
-                                   (->item-id :value id)
+                                   (ref (->follow-up-ids :item (->item-id
+                                                                 :value id)
+                                                         :first-criterion (clone
+                                                                            first-criterion)))
                                    (now transaction)))
       (ok (->created-follow-up :follow-up (assoc (clone follow-up)
                                                  :created-item (some (clone (:id

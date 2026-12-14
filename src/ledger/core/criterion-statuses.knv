@@ -1,14 +1,13 @@
 (module
-  "Shows each acceptance criterion with the latest verdict a reviewer session gave it.")
+  "Shows each current acceptance criterion with the latest verdict a reviewer session gave it. A verdict on a retired criterion matches no current criterion, so it never counts.")
 
 (use ledger/model item)
 
-(use ledger/model/criteria ->criterion-status
-                           ->criterion-verdict
-                           criterion-status
+(use ledger/model/criteria ->criterion-status criterion
+                           criterion-id criterion-status
                            criterion-verdict)
 
-(export criterion-statuses latest-per-position)
+(export criterion-statuses latest-per-criterion)
 
 (type criterion-statuses
   (fn ((ref item)
@@ -16,46 +15,44 @@
     (vec criterion-status)))
 
 (defn criterion-statuses (item verdicts)
-  (let (own (collect (map (filter (iter verdicts)
-                            (fn (verdict)
-                              (= (ref (:item verdict)) (:id item))))
-                          clone))
-        latest (latest-per-position (ref own)))
-    (collect (map (range 0 (len (:criteria item)))
-               (fn (index)
-                 (->criterion-status :position (inc index)
-                                     :text (clone (at (:criteria item) index))
-                                     :verdict (verdict-at (ref latest)
-                                                          (inc index))))))))
+  (let (latest (latest-per-criterion verdicts))
+    (collect (map (iter (:criteria item))
+               (fn (criterion)
+                 (criterion->status criterion (ref latest)))))))
 
-(type latest-per-position
+(type latest-per-criterion
   (fn ((ref (vec criterion-verdict)))
     (vec criterion-verdict)))
 
-(defn latest-per-position (verdicts)
+(defn latest-per-criterion (verdicts)
   (let (latest (vec))
     (for-each (reverse verdicts)
       (fn (verdict)
-        (when (not (position-present? (ref latest) (:position verdict)))
+        (when (none? (verdict-on (ref latest)
+                                 (ref (:criterion verdict))))
           (push! latest (clone verdict)))))
-    (sort-by! latest :position)
+    (sort-by! latest
+      (fn (verdict)
+        (:value (:criterion verdict))))
     latest))
 
-(type position-present?
-  (fn ((ref (vec criterion-verdict)) int)
-    bool))
+(type criterion->status
+  (fn ((ref criterion)
+       (ref (vec criterion-verdict)))
+    criterion-status))
 
-(defn position-present? (verdicts position)
-  (any? (iter verdicts)
-    (fn (verdict)
-      (= (:position verdict) position))))
+(defn criterion->status (criterion latest)
+  (->criterion-status :id (clone (:id criterion))
+                      :text (clone (:text criterion))
+                      :verdict (verdict-on latest (ref (:id criterion)))))
 
-(type verdict-at
-  (fn ((ref (vec criterion-verdict)) int)
+(type verdict-on
+  (fn ((ref (vec criterion-verdict))
+       (ref criterion-id))
     (option criterion-verdict)))
 
-(defn verdict-at (verdicts position)
+(defn verdict-on (verdicts id)
   (map-some (find (iter verdicts)
               (fn (verdict)
-                (= (:position verdict) position)))
+                (= (ref (:criterion verdict)) id)))
             clone))
