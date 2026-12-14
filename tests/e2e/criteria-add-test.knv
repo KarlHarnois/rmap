@@ -1,0 +1,99 @@
+(use json/value field json->items)
+(use support/item-commands add-args add-with added-id)
+(use support/item-json criterion-texts shown-item)
+
+(use support/rmap database-with-roadmap error-code run-rmap
+                  run-rmap-text run-rmap-with-stdin text-at)
+
+(use support/scratch scratch-database)
+
+(def write-file
+  (rust "std::fs::write({0}, {1}).map_err(|failure| failure.to_string())"
+    (fn ((ref str) (ref str))
+      (result unit string))))
+
+(deftest adding-an-item-without-a-criterion-is-refused
+  (let (database (database-with-roadmap "criteria-absent")
+        reply (add-with (ref database)
+                        (the (vec string) (vec))))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "criteria-required")))))
+
+(deftest adding-an-item-with-a-blank-criterion-is-refused
+  (let (database (database-with-roadmap "criteria-blank")
+        reply (add-with (ref database)
+                        (vec (str "--criterion") (str "   "))))
+    (assert (= (:exit-code reply) 1))
+    (assert (= (error-code (ref reply))
+               (str "blank-criterion")))))
+
+(deftest repeated-criteria-are-kept-in-order-and-shown-numbered
+  (let (database (database-with-roadmap "criteria-order")
+        id (added-id (clone database)
+                     (vec (str "--criterion")
+                          (str "first")
+                          (str "--criterion")
+                          (str "second")))
+        item (shown-item (ref database) id)
+        output (run-rmap-text
+                 (vec "--db" (as-str database) "item" "show" (as-str id))))
+    (assert (= (criterion-texts item)
+               (vec (str "first") (str "second"))))
+    (assert (contains? (:stdout output)
+                       (as-str (str "Acceptance criteria:\n"
+                                    "  1. first\n"
+                                    "  2. second"))))))
+
+(deftest item-list-json-carries-the-criteria-while-the-table-does-not
+  (let (database (database-with-roadmap "criteria-list")
+        _ (added-id (clone database)
+                    (vec (str "--criterion") (str "a unique criterion")))
+        reply (run-rmap (clone database) (vec "item" "list"))
+        items (unwrap (json->items (unwrap (field (:json reply) "items"))))
+        output (run-rmap-text (vec "--db" (as-str database) "item" "list")))
+    (assert (= (criterion-texts (unwrap (first items)))
+               (vec (str "a unique criterion"))))
+    (assert (not (contains? (:stdout output)
+                            (as-str (str "a unique criterion")))))))
+
+(deftest a-criteria-file-gives-one-criterion-per-non-blank-line
+  (let (database (database-with-roadmap "criteria-file")
+        path (str (scratch-database "criteria-file-source") ".txt")
+        text (str "first\n\nsecond\n"))
+    (unwrap-ok (write-file (as-str path) (as-str text)))
+    (let (id (added-id (ref database)
+                       (vec (str "--criteria-file") (str path))))
+      (assert (= (criterion-texts (shown-item (ref database) id))
+                 (vec (str "first") (str "second")))))))
+
+(deftest an-item-add-reads-its-criteria-from-stdin
+  (let (database (database-with-roadmap "criteria-add-stdin")
+        reply (run-rmap-with-stdin (clone database)
+                                   (add-args (vec (str "--criteria-file")
+                                                  (str "-")))
+                                   (str "first\n\nsecond\n")))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (criterion-texts (shown-item (ref database)
+                                            (text-at (ref reply) "item" "id")))
+               (vec (str "first") (str "second"))))))
+
+(deftest an-item-add-refuses-a-criterion-and-a-criteria-file-together
+  (let (database (database-with-roadmap "criteria-both")
+        reply (add-with (ref database)
+                        (vec (str "--criterion")
+                             (str "first")
+                             (str "--criteria-file")
+                             (str "criteria.txt"))))
+    (assert (= (:exit-code reply) 2))
+    (assert (= (error-code (ref reply))
+               (str "usage")))))
+
+(deftest an-unreadable-criteria-file-is-reported
+  (let (database (database-with-roadmap "criteria-unreadable")
+        reply (add-with (ref database)
+                        (vec (str "--criteria-file")
+                             (str "/nonexistent/criteria.txt"))))
+    (assert (= (:exit-code reply) 2))
+    (assert (= (error-code (ref reply))
+               (str "criteria-unreadable")))))

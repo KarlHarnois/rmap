@@ -1,0 +1,66 @@
+(use json/value copy-of field json json->items json->text)
+
+(use support/rmap database-with-roadmap research-id run-rmap
+                  run-rmap-text)
+
+(defstruct started-after-dropped
+  :database string
+  :item string
+  :dropped string)
+
+(defn started-after-dropped (name)
+  (let (database (database-with-roadmap name)
+        dropped (research-id (clone database))
+        item (research-id (clone database)))
+    (succeeds (ref database)
+              (vec "item" "claim" (as-str item) "--session" "s1"))
+    (succeeds (ref database)
+              (vec "dep" "add" (as-str item) (as-str dropped)))
+    (succeeds (ref database)
+              (vec "item" "drop"
+                   (as-str dropped)
+                   "--reason" "out of scope"))
+    (->started-after-dropped :database database
+                             :item item
+                             :dropped dropped)))
+
+(type succeeds
+  (fn ((ref string) (vec (ref str))) unit))
+
+(defn succeeds (database args)
+  (assert (= (:exit-code (run-rmap (clone database) args))
+             0)))
+
+(defn first-next-action (database)
+  (let (reply (run-rmap (clone database) (vec "next"))
+        entry (copy-of (unwrap (first (items-at (ref (:json reply)) "next")))))
+    (copy-of (unwrap (first (items-at (ref entry) "actions"))))))
+
+(type items-at
+  (fn ((ref json) (ref str)) (vec json)))
+
+(defn items-at (document key)
+  (unwrap (json->items (unwrap (field document key)))))
+
+(defn text-of (action key)
+  (unwrap (json->text (unwrap (field (ref action) key)))))
+
+(defn dropped-blocker-ids (action)
+  (collect (map (iter (items-at (unwrap (field (ref action) "reasons"))
+                                "dropped_blockers"))
+                (fn (id) (unwrap (json->text id))))))
+
+(deftest next-lists-replan-for-the-manager-with-the-dropped-blocker-in-json
+  (let (ledger (started-after-dropped "e2e-dropped-replan-json")
+        action (first-next-action (clone (:database ledger))))
+    (assert (= (text-of action "action") (str "replan")))
+    (assert (= (text-of action "actor") (str "manager")))
+    (assert (= (dropped-blocker-ids action)
+               (vec (clone (:dropped ledger)))))))
+
+(deftest next-names-the-dropped-blocker-on-the-replan-line-in-text
+  (let (ledger (started-after-dropped "e2e-dropped-replan-text")
+        output (run-rmap-text (vec "--db" (as-str (:database ledger)) "next")))
+    (assert (contains? (:stdout output)
+                       (as-str
+                         (str "replan (dropped " (:dropped ledger) ")"))))))

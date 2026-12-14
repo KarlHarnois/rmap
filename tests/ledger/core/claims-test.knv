@@ -1,25 +1,23 @@
+(use support/factories/criteria criteria-from)
 (use ledger/model ->session kind session-kind status)
 (use ledger/refusal item-refusal refusal session-refusal)
 
-(use ledger/core/claims ->claim-plan check-claim claim-of
-                        claim-steps claim-type claimed-by?
+(use ledger/core/claims check-claim claim-of claim-steps
+                        claim-type claimant claimed-by?
                         claimed-status)
 
 (use support/items claimed snapshot-of work-item)
 
+(defn plan-in (status)
+  (unwrap (claim-of (ref (build-in status)))))
+
 (defn build-in (status)
   (assoc (work-item "rm-0001" kind/build status)
-         :criteria (vec (str "a criterion"))))
+         :criteria (criteria-from (vec (str "a criterion")))))
 
-(defn claim-by (item name)
-  (claim-beside item (vec) name))
-
-(defn claim-beside (item others name)
-  (let (items others)
-    (push! items (clone item))
-    (refusal-of (check-claim (ref (snapshot-of items (vec)))
-                             (ref item)
-                             (ref (->session :name (str name)))))))
+(defn claim-refusal (item)
+  (refusal-of (check-claim (ref (snapshot-of (vec (clone item)) (vec)))
+                           (ref item))))
 
 (defn refusal-of (outcome)
   (match outcome
@@ -27,25 +25,22 @@
     ((err refused) (some refused))))
 
 (deftest an-open-item-gets-its-first-worker-and-a-work-session
-  (assert (= (claim-of (ref (build-in status/open)))
-             (some (->claim-plan :from status/open
-                                 :type claim-type/first-worker
-                                 :target status/dispatched
-                                 :session-kind session-kind/work)))))
+  (let (plan (plan-in status/open))
+    (assert (= (:type plan) claim-type/first-worker))
+    (assert (= (:target plan) status/dispatched))
+    (assert (= (:session-kind plan) session-kind/work))))
 
 (deftest a-dispatched-item-is-taken-over-with-a-work-session
-  (assert (= (claim-of (ref (build-in status/dispatched)))
-             (some (->claim-plan :from status/dispatched
-                                 :type claim-type/taking-over
-                                 :target status/dispatched
-                                 :session-kind session-kind/work)))))
+  (let (plan (plan-in status/dispatched))
+    (assert (= (:type plan) claim-type/taking-over))
+    (assert (= (:target plan) status/dispatched))
+    (assert (= (:session-kind plan) session-kind/work))))
 
 (deftest a-fixing-item-is-taken-over-with-a-fix-session
-  (assert (= (claim-of (ref (build-in status/fixing)))
-             (some (->claim-plan :from status/fixing
-                                 :type claim-type/taking-over
-                                 :target status/fixing
-                                 :session-kind session-kind/fix)))))
+  (let (plan (plan-in status/fixing))
+    (assert (= (:type plan) claim-type/taking-over))
+    (assert (= (:target plan) status/fixing))
+    (assert (= (:session-kind plan) session-kind/fix))))
 
 (deftest no-claim-accepts-any-other-status
   (for-each (vec status/reported status/in-review
@@ -71,27 +66,19 @@
                   (pair status/fixing status/fixing)))))
 
 (deftest a-takeover-of-an-item-without-a-live-worker-is-approved
-  (assert (none? (claim-by (build-in status/fixing) "s2"))))
+  (assert (none? (claim-refusal (build-in status/fixing)))))
 
 (deftest a-takeover-of-an-item-with-a-live-worker-names-that-worker
   (for-each (vec status/dispatched status/fixing)
     (fn (status)
-      (assert (= (claim-by (claimed (build-in (deref status)))
-                           "s2")
+      (assert (= (claim-refusal (claimed (build-in (deref status))))
                  (some (refusal/session (session-refusal/worker-session-live
                                           (->session :name (str
                                                              "worker"))))))))))
 
 (deftest a-first-claim-without-criteria-is-refused
-  (assert (= (claim-by (work-item "rm-0001" kind/build status/open) "s1")
+  (assert (= (claim-refusal (work-item "rm-0001" kind/build status/open))
              (some (refusal/item item-refusal/criteria-required)))))
-
-(deftest a-takeover-under-the-name-of-a-live-session-is-refused
-  (let (item (build-in status/dispatched)
-        busy (claimed (work-item "rm-0002" kind/build status/dispatched)))
-    (assert (= (claim-beside item (vec busy) "worker")
-               (some (refusal/session (session-refusal/session-busy
-                                        (->session :name (str "worker")))))))))
 
 (deftest the-claiming-session-holds-the-claim
   (assert (claimed-by? (ref (:claim (claimed (build-in status/dispatched))))
@@ -101,3 +88,10 @@
   (assert (not (claimed-by? (ref (:claim (claimed (build-in
                                                     status/dispatched))))
                             (ref (->session :name (str "other")))))))
+
+(deftest the-claimant-is-the-session-of-the-claim
+  (assert (= (claimant (ref (:claim (claimed (build-in status/dispatched)))))
+             (some (->session :name (str "worker"))))))
+
+(deftest an-unclaimed-item-has-no-claimant
+  (assert (none? (claimant (ref (:claim (build-in status/open)))))))

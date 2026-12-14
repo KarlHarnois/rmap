@@ -1,11 +1,17 @@
 (use json/value field json->items json->text)
 
 (use support/rmap database-with-roadmap error-code
-                  research-id run-rmap)
+                  research-id run-rmap run-rmap-text)
+
+(use support/decision-commands added-build
+                               blocking-decision)
 
 (defn error-list (reply key)
   (unwrap (json->items (unwrap (field (unwrap (field (:json reply) "error"))
                                       key)))))
+
+(defn occurrences (text part)
+  (dec (count (split (as-str text) (as-str part)))))
 
 (deftest a-not-ready-claim-lists-what-blocks-the-item
   (let (database (database-with-roadmap "not-ready-details")
@@ -30,3 +36,22 @@
     (assert (empty? (error-list (ref reply) "dropped_blockers")))
     (assert (none? (field (unwrap (field (:json reply) "error"))
                           "path_conflicts")))))
+
+(deftest a-not-ready-claim-names-each-blocking-decision-once-in-text
+  (let (database (database-with-roadmap "not-ready-decision-text")
+        build (added-build (clone database))
+        decision (blocking-decision (clone database)
+                                    "not-ready-decision-text-doc"
+                                    (ref build))
+        output (run-rmap-text (vec "--db"
+                                   (as-str database)
+                                   "item" "claim"
+                                   (as-str build)
+                                   "--session" "s1")))
+    (assert (= (:code output) 1))
+    (assert (= (:stderr output)
+               (str "error: the item is not ready (not-ready)\n"
+                    "  waits on decisions " decision "\n")))
+    (assert (= (occurrences (ref (:stderr output))
+                            (ref decision))
+               1))))

@@ -1,0 +1,55 @@
+(use json/value field json->int json->items)
+
+(use support/pr-commands build-claimed-by report-build-as
+                         review-build
+                         review-existing-session-with
+                         review-start)
+
+(use support/rmap run-rmap)
+(use support/shas first-sha)
+
+(export dismissed-build)
+
+(defn dismissed-build (database)
+  (let (id (build-claimed-by (clone database) "s3"))
+    (assert (= (:exit-code (report-build-as
+                             database
+                             (clone id)
+                             "s3" "done"
+                             (vec "--pr" "3" "--head" first-sha)))
+               0))
+    (let (dismissed (changes-review-id database (clone id) "r4"))
+      (dismiss database (clone id) (clone dismissed))
+      (accept-dismissal database (clone id) dismissed))
+    id))
+
+(defn changes-review-id (database id reviewer)
+  (let (reply (review-build database
+                            (clone id)
+                            reviewer "changes" first-sha)
+        pull-request (unwrap (field (:json reply) "pull_request"))
+        reviews (unwrap (json->items (ref (unwrap (field pull-request
+                                                         "reviews"))))))
+    (assert (= (:exit-code reply) 0))
+    (unwrap (json->int (ref (unwrap (field (unwrap (last reviews)) "id")))))))
+
+(defn dismiss (database id review)
+  (assert (= (:exit-code (run-rmap (clone database)
+                                   (vec "pr" "dismiss"
+                                        (as-str id)
+                                        "--review"
+                                        (as-str (str review))
+                                        "--reason"
+                                        "the finding is wrong"
+                                        "--by" "m1")))
+             0)))
+
+(defn accept-dismissal (database id review)
+  (assert (= (:exit-code (review-start database (clone id) "r5"))
+             0))
+  (assert (= (:exit-code (review-existing-session-with
+                           database
+                           (clone id)
+                           "r5" "changes" first-sha
+                           (vec "--accepts-dismissal" (as-str (str review)))))
+             0)))

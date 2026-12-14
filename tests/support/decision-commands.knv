@@ -2,8 +2,10 @@
 (use support/rmap run-rmap text-at)
 (use support/scratch scratch-database)
 
-(export added-build blocking-decision decision-notices
-        held-item proposed-decision rejected-blocking-build)
+(export added-build added-build-on blocking-decision
+        decision-notices held-item proposal-reply
+        proposed-decision raised-decision
+        rejected-blocking-build)
 
 (def write-file
   (rust "std::fs::write({0}, {1}).map_err(|failure| failure.to_string())"
@@ -14,12 +16,16 @@
   "{\"title\": \"Where do sessions live?\", \"context\": \"Sessions must survive a restart.\", \"options\": [{\"title\": \"Postgres\"}, {\"title\": \"Redis\"}], \"recommendation\": {\"option\": 1, \"reason\": \"Postgres already runs.\"}}")
 
 (defn proposed-decision (database name)
+  (text-at (ref (proposal-reply database "road" name))
+           "decision" "id"))
+
+(defn proposal-reply (database roadmap name)
   (let (reply (run-rmap (clone database)
                         (vec "decision" "propose"
-                             "--roadmap" "road" "--file"
+                             "--roadmap" roadmap "--file"
                              (as-str (document-file name)))))
     (assert (= (:exit-code reply) 0))
-    (text-at (ref reply) "decision" "id")))
+    reply))
 
 (defn rejected-blocking-build (database name)
   (let (build (added-build (clone database))
@@ -33,23 +39,22 @@
     (pair decision build)))
 
 (defn added-build (database)
+  (added-build-on database "road"))
+
+(defn added-build-on (database roadmap)
   (text-at (ref (run-rmap database
-                          (vec "item" "add" "--roadmap"
-                               "road" "--title" "b" "--kind"
-                               "build" "--description"
-                               "a spec" "--criterion"
-                               "a criterion")))
+                          (vec
+                            "item" "add" "--roadmap" roadmap
+                            "--title" "b" "--kind" "build"
+                            "--description" "a spec"
+                            "--criterion" "a criterion")))
            "item" "id"))
 
 (defn blocking-decision (database name item)
-  (let (reply (run-rmap (clone database)
-                        (vec "decision" "propose"
-                             "--roadmap" "road" "--file"
-                             (as-str (document-file name))
-                             "--blocks"
-                             (as-str item))))
-    (assert (= (:exit-code reply) 0))
-    (text-at (ref reply) "decision" "id")))
+  (linked-decision database name "--blocks" item))
+
+(defn raised-decision (database name item)
+  (linked-decision database name "--item" item))
 
 (defn decision-notices (database id)
   (unwrap (json->items
@@ -64,6 +69,16 @@
                                        (vec "decision" "show" (as-str id)))))
                  "blocks"))
     (unwrap (json->text (unwrap (first (unwrap (json->items (ref blocks)))))))))
+
+(defn linked-decision (database name flag item)
+  (let (reply (run-rmap (clone database)
+                        (vec "decision" "propose"
+                             "--roadmap" "road" "--file"
+                             (as-str (document-file name))
+                             flag
+                             (as-str item))))
+    (assert (= (:exit-code reply) 0))
+    (text-at (ref reply) "decision" "id")))
 
 (type decision-field
   (fn ((ref json) (ref str)) json))

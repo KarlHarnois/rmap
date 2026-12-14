@@ -1,0 +1,95 @@
+(use json/value copy-of field json->text)
+
+(use support/export-json flat-record? listed
+                         ordered-numbers? text-values)
+
+(use support/export-ledger export-database export-reply)
+
+(deftest the-export-lists-criteria-away-from-the-item
+  (let (document (:json (export-reply (export-database "e2e-export-criteria")))
+        items (listed (copy-of document) "items")
+        criteria (listed (copy-of document) "item_criteria"))
+    (assert (> (len criteria) 0))
+    (assert (every? criteria
+              (fn (criterion)
+                (and (some? (field (copy-of criterion) "id"))
+                     (some? (field (copy-of criterion) "item"))
+                     (some? (field (copy-of criterion) "text"))
+                     (some? (field (copy-of criterion) "retired_at"))))))
+    (assert (ordered-numbers? criteria "id"))
+    (assert (every? items
+              (fn (item)
+                (none? (field item "criteria")))))))
+
+(deftest the-export-items-do-not-nest-their-sessions
+  (let (document (:json (export-reply (export-database
+                                        "e2e-export-item-shape")))
+        items (listed (copy-of document) "items"))
+    (assert (every? items
+              (fn (item)
+                (and (none? (field item "session"))
+                     (some? (field item "claimed_by"))))))))
+
+(deftest the-export-lists-a-review-session
+  (let (document (:json (export-reply (export-database
+                                        "e2e-export-review-session")))
+        kinds (text-values (listed (copy-of document) "sessions") "kind"))
+    (assert (any? kinds
+              (fn (kind) (= kind (str "review")))))))
+
+(deftest the-export-keeps-every-criterion-verdict
+  (let (database (export-database "e2e-export-verdicts")
+        document (:json (export-reply (clone database)))
+        verdicts (listed (copy-of document) "criterion_verdicts"))
+    (assert (>= (len verdicts) 3))
+    (assert (every? verdicts
+              (fn (verdict)
+                (and (some? (field (copy-of verdict) "id"))
+                     (some? (field (copy-of verdict) "item"))
+                     (some? (field (copy-of verdict) "criterion_id"))
+                     (some? (field (copy-of verdict) "verdict"))
+                     (some? (field (copy-of verdict) "reviewer"))
+                     (some? (field (copy-of verdict) "head"))
+                     (some? (field (copy-of verdict) "note"))
+                     (some? (field (copy-of verdict) "created_at"))))))
+    (assert (ordered-numbers? verdicts "id"))
+    (assert (any? verdicts
+              (fn (verdict)
+                (= (json->text (ref (unwrap (field (copy-of verdict)
+                                                   "verdict"))))
+                   (some (str "met"))))))
+    (assert (any? verdicts
+              (fn (verdict)
+                (= (json->text (ref (unwrap (field (copy-of verdict)
+                                                   "verdict"))))
+                   (some (str "failed"))))))))
+
+(deftest the-export-splits-option-points-out-of-options
+  (let (document (:json (export-reply (export-database
+                                        "e2e-export-option-points")))
+        options (listed (copy-of document) "decision_options")
+        points (listed (copy-of document) "decision_option_points"))
+    (assert (> (len points) 0))
+    (assert (every? options
+              (fn (option)
+                (and (none? (field (copy-of option) "pros"))
+                     (none? (field (copy-of option) "cons"))))))
+    (assert (every? points
+              (fn (point)
+                (and (some? (field (copy-of point) "decision_id"))
+                     (some? (field (copy-of point) "number"))
+                     (some? (field (copy-of point) "side"))
+                     (some? (field (copy-of point) "position"))
+                     (some? (field (copy-of point) "text"))))))))
+
+(deftest the-export-proposal-lists-hold-flat-records
+  (let (document (:json (export-reply (export-database
+                                        "e2e-export-flat-proposals"))))
+    (assert (every? (vec "item_proposals"
+                         "item_proposal_criteria"
+                         "item_proposal_deps"
+                         "decision_option_skips")
+                    (fn (key)
+                      (let (records (listed (copy-of document) key))
+                        (and (not (empty? records))
+                             (every? records flat-record?))))))))

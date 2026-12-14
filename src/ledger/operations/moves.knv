@@ -1,48 +1,20 @@
 (module
-  "Claims, advances, closes and drops items, each in one transaction.")
+  "Advances, closes and drops items, each in one transaction.")
 
-(use ledger/model item item-id snapshot)
-(use ledger/model/sessions claim-request)
-
-(use ledger/move-events applied-move
-                        item-moved-with-context)
-
+(use ledger/model item item-id)
 (use ledger/core/move advancement->move move)
-(use ledger/core/transitions approved-move)
-(use ledger/core/requirements check-requirements)
+(use ledger/operations/loaded-items load-item)
+(use ledger/operations/move-extras move-extra-of)
+(use ledger/operations/move-writes applied)
+(use ledger/operations/move-checks checked-move)
+(use ledger/operations/move-stores store-move)
 
-(use ledger/operations/move-extras extra-context move-extra
-                                   move-extra-of
-                                   takeover->extra
-                                   write-extra)
-
-(use ledger/core/continued-starts continued-start)
-(use ledger/operations/pull-requests pull-request-for)
-(use ledger/operations/move-writes applied write-move)
-
-(use ledger/operations/review-sessions end-live-review-session
-                                       superseded-review-end)
-
-(use ledger/sqlite/criterion-verdicts criterion-verdicts-for)
-(use ledger/sqlite/snapshot load-snapshot)
-
-(use ledger/operations/transaction in-transaction now record
-                                   settings transaction)
+(use ledger/operations/transaction in-transaction now
+                                   transaction)
 
 (use ledger/failure failure)
-(use ledger/core/snapshot existing)
-(use ledger/operations/takeovers takeover-of)
-(use ledger/operations/claim-starts claim-start)
 
-(export advance-item claim-item close-item drop-item)
-
-(defn claim-item (settings id request)
-  (in-transaction settings
-    (fn (transaction)
-      (claim-in transaction
-                (ref settings)
-                (ref id)
-                (ref request)))))
+(export advance-item close-item drop-item)
 
 (defn advance-item (settings id advancement)
   (match (advancement->move advancement)
@@ -55,31 +27,6 @@
 (defn drop-item (settings id reason)
   (perform-move settings id (move/drop reason)))
 
-(type claim-in
-  (fn ((ref transaction)
-       (ref settings)
-       (ref item-id)
-       (ref claim-request))
-    (result item failure)))
-
-(defn claim-in (transaction settings id request)
-  (let (start (claim-start settings request))
-    (let-try (snapshot (load-snapshot (ref (:connection transaction)))
-              item (existing (ref snapshot) id)
-              _ (checked-move transaction
-                              (ref snapshot)
-                              (ref item)
-                              (move/claim (clone start)))
-              takeover (takeover-of (ref (:connection transaction))
-                                    (ref item)))
-      (store-move transaction
-                  (applied (ref item)
-                           (move/claim (continued-start (ref start)
-                                                        request
-                                                        (ref takeover)))
-                           (now transaction))
-                  (takeover->extra takeover)))))
-
 (defn perform-move (settings id move)
   (in-transaction settings
     (fn (transaction)
@@ -90,59 +37,16 @@
     (result item failure)))
 
 (defn apply-move (transaction id requested)
-  (let-try (snapshot (load-snapshot (ref (:connection transaction)))
-            item (existing (ref snapshot) id)
+  (let-try (loaded (load-item transaction id)
             move (checked-move transaction
-                               (ref snapshot)
-                               (ref item)
+                               (ref (:snapshot loaded))
+                               (ref (:item loaded))
                                requested)
-            extra (move-extra-of transaction (ref item) (ref move)))
+            extra (move-extra-of transaction
+                                 (ref (:item loaded))
+                                 (ref move)))
     (store-move transaction
-                (applied (ref item) move (now transaction))
+                (applied (ref (:item loaded))
+                         move
+                         (now transaction))
                 extra)))
-
-(type checked-move
-  (fn ((ref transaction)
-       (ref snapshot)
-       (ref item)
-       move)
-    (result move failure)))
-
-(defn checked-move (transaction snapshot item requested)
-  (let-try (move (approved-move snapshot item requested)
-            pull-request (pull-request-for (ref (:connection transaction))
-                                           (ref (:id item)))
-            verdicts (criterion-verdicts-for (ref (:connection transaction))
-                                             (ref (:id item)))
-            _ (check-requirements item
-                                  (ref move)
-                                  (ref pull-request)
-                                  (ref verdicts)))
-    (ok move)))
-
-(type store-move
-  (fn ((ref transaction) applied-move move-extra)
-    (result item failure)))
-
-(defn store-move (transaction applied extra)
-  (let (connection (ref (:connection transaction)))
-    (let-try (review-end (end-review-for-move connection
-                                              (ref (:id (:after applied)))
-                                              (:move applied)
-                                              (now transaction))
-              _ (write-move transaction (ref applied))
-              _ (write-extra transaction (ref extra))
-              _ (record transaction
-                        (item-moved-with-context (ref applied)
-                                                 (ref review-end)
-                                                 (ref (extra-context (ref extra))))))
-      (ok (clone (:after applied))))))
-
-(defn end-review-for-move (connection item move now)
-  (match move
-    (close (end-live-review-session connection item
-                                    (superseded-review-end now)))
-    ((drop _)
-     (end-live-review-session connection item
-                              (superseded-review-end now)))
-    (_ (ok none))))

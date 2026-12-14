@@ -1,20 +1,25 @@
 (use ledger/model ->roadmap-id kind status)
 (use ledger/refusal item-refusal refusal)
 
-(use ledger/core/parent-moves check-kind-takes-parent
-                              check-parent check-parent-move
-                              parent-edit)
+(use ledger/core/parent-moves check-epic-of-roadmap
+                              check-kind-takes-parent
+                              check-parent-move parent-edit)
 
 (use support/follow-ups follow-up-for)
 
 (use support/items epic-item id-of in-roadmap snapshot-of
                    work-item)
 
-(defn refusal-of-parent (kind parent-id)
-  (match (check-parent (ref (snapshot-of (ledger-items) (vec)))
-                       kind
-                       (ref (->roadmap-id :value (str "rm-road")))
-                       (ref (id-of parent-id)))
+(defn refusal-of-parent (parent-id)
+  (match (check-epic-of-roadmap (ref (snapshot-of (ledger-items) (vec)))
+                                (ref (->roadmap-id :value (str "rm-road")))
+                                (ref (id-of parent-id)))
+    ((err refused) (some refused))
+    ((ok _) none)))
+
+(defn refusal-of-kind (kind parent-id)
+  (match (check-kind-takes-parent kind
+                                  (ref (some (id-of parent-id))))
     ((err refused) (some refused))
     ((ok _) none)))
 
@@ -35,7 +40,11 @@
 (defn ledger-items ()
   (vec (epic-item "rm-0001")
        (build-item)
-       (in-roadmap (epic-item "rm-0003") "rm-other")))
+       (in-roadmap (epic-item "rm-0003") "rm-other")
+       (dropped-epic)))
+
+(defn dropped-epic ()
+  (work-item "rm-0004" kind/epic status/dropped))
 
 (defn build-item ()
   (work-item "rm-0002" kind/build status/open))
@@ -59,6 +68,11 @@
   (assert (= (refusal-of-move (build-item) (move-under "rm-0003"))
              (some (refusal/item (item-refusal/parent-in-other-roadmap (id-of "rm-0003")))))))
 
+(deftest a-move-under-a-dropped-epic-is-refused
+  (assert (= (refusal-of-move (build-item) (move-under "rm-0004"))
+             (some (refusal/item (item-refusal/parent-dropped (id-of
+                                                                "rm-0004")))))))
+
 (deftest an-epic-cannot-move-under-itself
   (assert (= (refusal-of-move (epic-item "rm-0001")
                               (move-under "rm-0001"))
@@ -69,11 +83,20 @@
              (some (refusal/item (item-refusal/item-not-found (id-of
                                                                 "rm-ffff")))))))
 
-(deftest a-build-can-take-an-epic-of-its-roadmap-as-parent
-  (assert (= (refusal-of-parent kind/build "rm-0001") none)))
+(deftest an-epic-of-the-roadmap-is-accepted-as-parent
+  (assert (= (refusal-of-parent "rm-0001") none)))
+
+(deftest a-parent-of-another-roadmap-is-refused
+  (assert (= (refusal-of-parent "rm-0003")
+             (some (refusal/item (item-refusal/parent-in-other-roadmap (id-of "rm-0003")))))))
+
+(deftest a-dropped-epic-is-refused-as-parent
+  (assert (= (refusal-of-parent "rm-0004")
+             (some (refusal/item (item-refusal/parent-dropped (id-of
+                                                                "rm-0004")))))))
 
 (deftest an-epic-cannot-take-a-parent
-  (assert (= (refusal-of-parent kind/epic "rm-0001")
+  (assert (= (refusal-of-kind kind/epic "rm-0001")
              (some (refusal/item item-refusal/epic-has-parent)))))
 
 (deftest an-epic-without-a-parent-is-accepted

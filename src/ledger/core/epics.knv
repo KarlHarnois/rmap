@@ -1,30 +1,74 @@
 (module
-  "Computes the status an item shows: its own, or for an epic, the status its children give it.")
+  "Computes the status and close time an item shows: its own, or for an epic that is not dropped, the ones its children give it.")
 
-(use ledger/model item kind status)
+(use ledger/model item kind status timestamp)
 (use ledger/core/phases finished?)
 
-(export epic-status shown-status-of)
+(export ->shown-state epic-state own-state shown-state
+        shown-state-of)
 
-(type shown-status-of
-  (fn ((ref item) (option (ref (vec status))))
-    status))
+(defstruct shown-state
+  :status status
+  :closed-at (option timestamp))
 
-(defn shown-status-of (item children)
+(type shown-state-of
+  (fn ((ref item)
+       (option (ref (vec shown-state))))
+    shown-state))
+
+(defn shown-state-of (item children)
   (match (:kind item)
-    (epic (epic-status children))
-    (_ (:status item))))
+    (epic (computed-or-dropped-state item children))
+    (_ (own-state item))))
 
-(type epic-status
-  (fn ((option (ref (vec status))))
-    status))
+(type own-state
+  (fn ((ref item)) shown-state))
 
-(defn epic-status (children)
+(defn own-state (item)
+  (->shown-state :status (:status item)
+                 :closed-at (clone (:closed-at item))))
+
+(type epic-state
+  (fn ((option (ref (vec shown-state))))
+    shown-state))
+
+(defn epic-state (children)
   (match children
-    ((some statuses) (status-of-children statuses))
-    (none status/open)))
+    ((some states) (state-of-children states))
+    (none (unfinished))))
 
-(defn status-of-children (statuses)
-  (if (every? (iter statuses)
-        (fn (status) (finished? (deref status))))
-    status/merged status/open))
+(type computed-or-dropped-state
+  (fn ((ref item)
+       (option (ref (vec shown-state))))
+    shown-state))
+
+(defn computed-or-dropped-state (item children)
+  (if (= (:status item) status/dropped)
+    (own-state item)
+    (epic-state children)))
+
+(defn state-of-children (states)
+  (if (all-finished? states)
+    (->shown-state :status status/merged
+                   :closed-at (latest-closing states))
+    (unfinished)))
+
+(defn unfinished ()
+  (->shown-state :status status/open :closed-at none))
+
+(defn all-finished? (states)
+  (every? (iter states)
+    (fn (state) (finished? (:status state)))))
+
+(type latest-closing
+  (fn ((ref (vec shown-state)))
+    (option timestamp)))
+
+(defn latest-closing (states)
+  (then-some (max-by-key (iter states) closing-text)
+    (fn (state) (clone (:closed-at state)))))
+
+(defn closing-text (state)
+  (match (ref (:closed-at state))
+    ((some closed) (clone (:value closed)))
+    (none (str))))

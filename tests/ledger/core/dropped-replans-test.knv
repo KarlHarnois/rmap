@@ -1,0 +1,54 @@
+(use ledger/model item kind snapshot status)
+(use ledger/core/actions action actor next-action planned)
+(use ledger/core/dropped-replans with-replans)
+(use ledger/core/index index-of)
+(use support/items blocks-dep claimed snapshot-of work-item)
+
+(defn started ()
+  (claimed (work-item "rm-0001" kind/build status/dispatched)))
+
+(defn after-items (item first-status second-status)
+  (snapshot-of (vec (clone item)
+                    (work-item "rm-0002" kind/build first-status)
+                    (work-item "rm-0003" kind/build second-status))
+               (vec (blocks-dep "rm-0001" "rm-0002")
+                    (blocks-dep "rm-0001" "rm-0003"))))
+
+(type replanned
+  (fn ((ref snapshot) (ref item) action)
+    (vec next-action)))
+
+(defn replanned (snapshot item status-action)
+  (with-replans snapshot
+                (ref (index-of snapshot))
+                item
+                (vec (planned status-action none none))))
+
+(defn sole-action (values)
+  (clone (unwrap (first values))))
+
+(defn dropped-reason-ids (planned)
+  (collect (map (iter (:dropped-blockers (unwrap (clone (:reasons planned)))))
+             (fn (id) (clone (:value id))))))
+
+(deftest an-item-after-a-dropped-item-is-replanned-by-the-manager
+  (let (item (started)
+        snapshot (after-items (ref item) status/dropped status/merged)
+        planned (sole-action (replanned (ref snapshot) (ref item) action/work)))
+    (assert (= (:action planned) action/replan))
+    (assert (= (:actor planned) actor/manager))
+    (assert (= (dropped-reason-ids planned)
+               (vec (str "rm-0002"))))))
+
+(deftest an-item-also-after-a-live-item-is-still-replanned
+  (let (item (started)
+        snapshot (after-items (ref item) status/dropped status/open)
+        planned (sole-action (replanned (ref snapshot) (ref item) action/wait)))
+    (assert (= (:action planned) action/replan))
+    (assert (empty? (:blockers (unwrap (clone (:reasons planned))))))))
+
+(deftest an-item-with-no-dropped-item-keeps-its-actions
+  (let (item (started)
+        snapshot (after-items (ref item) status/open status/merged))
+    (assert (= (replanned (ref snapshot) (ref item) action/wait)
+               (vec (planned action/wait none none))))))

@@ -1,0 +1,100 @@
+(use json/value array copy-of field json json->int
+                json->items json->text object)
+
+(use support/rmap reply run-rmap)
+
+(export action-named action-of actions-listed blockers-of
+        blocking-decisions entry-for entry-id entry-named
+        int-of listed-action listed? next-entries
+        only-action-of only-listed-action text-of)
+
+(defn entry-for (reply key id)
+  (-> (unwrap (json->items (unwrap (field reply key))))
+      iter
+      (find (fn (entry)
+              (= (entry-id entry) (some (str id)))))
+      unwrap copy-of))
+
+(defn action-of (entry)
+  (copy-of (unwrap (first (unwrap (json->items (unwrap (field entry
+                                                              "actions"))))))))
+
+(defn action-named (entry name)
+  (-> (unwrap (json->items (unwrap (field entry "actions"))))
+      iter
+      (find (fn (action)
+              (= (text-of action "action") (str name))))
+      (map-some copy-of)
+      unwrap))
+
+(defn text-of (value key)
+  (unwrap (json->text (unwrap (field value key)))))
+
+(defn int-of (value key)
+  (unwrap (json->int (unwrap (field value key)))))
+
+(defn listed? (reply id)
+  (any? (iter (unwrap (json->items (unwrap (field reply "next")))))
+    (fn (entry)
+      (= (entry-id entry) (some (str id))))))
+
+(defn entry-id (entry)
+  (then-some (field entry "item") item-id-of))
+
+(defn listed-action (database id)
+  (copy-of (unwrap (first (actions-listed (clone database) id)))))
+
+(defn only-listed-action (database id)
+  (only-of (actions-listed database id)))
+
+(defn only-action-of (entry)
+  (only-of (unwrap (json->items (unwrap (field entry "actions"))))))
+
+(defn actions-listed (database id)
+  (let (reply (run-rmap (clone database) (vec "next"))
+        entry (entry-named (ref reply) "item" (clone id)))
+    (unwrap (json->items (unwrap (field entry "actions"))))))
+
+(type entry-named
+  (fn ((ref reply) (ref str) string) json))
+
+(defn entry-named (reply key id)
+  (-> (next-entries reply)
+      iter
+      (find (fn (entry)
+              (= (entry-text entry key)
+                 (some (clone id)))))
+      (map-some copy-of)
+      unwrap))
+
+(defn next-entries (reply)
+  (unwrap (json->items (unwrap (field (:json reply) "next")))))
+
+(defn blockers-of (action)
+  (collect (map (iter (unwrap (json->items
+                                (unwrap (field (unwrap (field action "reasons"))
+                                               "blockers")))))
+                (fn (id) (unwrap (json->text id))))))
+
+(defn blocking-decisions (action)
+  (let (reasons (unwrap-or (field action "reasons")
+                           (object (vec)))
+        listed (unwrap-or (field reasons "blocking_decisions")
+                          (array (vec))))
+    (collect (map (iter (unwrap-or (json->items listed) (vec)))
+               (fn (id) (unwrap (json->text id)))))))
+
+(defn item-id-of (item)
+  (match (json->text (ref item))
+    ((some id) (some id))
+    (none (then-some (field (ref item) "id")
+            (fn (id) (json->text (ref id)))))))
+
+(defn entry-text (entry key)
+  (match (field entry key)
+    ((some value) (json->text value))
+    (none none)))
+
+(defn only-of (actions)
+  (assert (= (len actions) 1))
+  (copy-of (unwrap (first actions))))

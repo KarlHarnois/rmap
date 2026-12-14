@@ -1,6 +1,7 @@
 (use ledger/sqlite/values text->sql)
 
-(use ledger/sqlite/connection database-problem execute open
+(use ledger/sqlite/connection database-failure
+                              database-problem execute open
                               query run-batch)
 
 (use ledger/sqlite/rows int-cell optional-text-cell
@@ -90,6 +91,24 @@ INSERT INTO reports (item_id, session_id, kind, body, created_at) VALUES ('rm-00
 (def version-ten-rows
   "INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
 INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-0002', 'rm-0001', 'old', 'research', 'open', 't');")
+
+(def version-twenty-seven-rows
+  "BEGIN;
+INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
+INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES
+  ('rm-0002', 'rm-0001', 'b', 'build', 'open', 't'),
+  ('rm-0003', 'rm-0001', 'c', 'build', 'open', 't');
+INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('r1', 'rm-0002', 'review', 't');
+INSERT INTO item_criteria (item_id, position, text) VALUES
+  ('rm-0003', 1, 'c-one'),
+  ('rm-0002', 2, 'b-two'),
+  ('rm-0002', 1, 'b-one');
+INSERT INTO criterion_verdicts (id, item_id, position, verdict, note, reviewer_session_id, head, created_at) VALUES
+  (4, 'rm-0002', 2, 'met', 'fine', 1, 'abc', 't4'),
+  (7, 'rm-0003', 1, 'failed', NULL, 1, NULL, 't7'),
+  (9, 'rm-0002', 1, 'met', NULL, 1, NULL, 't9');
+DELETE FROM criterion_verdicts WHERE id = 9;
+COMMIT;")
 
 (def version-sixteen-rows
   "BEGIN;
@@ -272,6 +291,18 @@ INSERT INTO reports (id, item_id, session_id, kind, body, created_at, read_at) V
     (unwrap-ok (migrate (ref connection) (migration-sources)))
     connection))
 
+(defn upgraded-from-version-twenty-seven (name)
+  (let (connection (opened name))
+    (unwrap-ok (migrate (ref connection) (migrations-through 27)))
+    (unwrap-ok (run-batch (ref connection) version-twenty-seven-rows))
+    (unwrap-ok (migrate (ref connection) (migration-sources)))
+    connection))
+
+(defn joined-texts (connection sql)
+  (let-try (rows (query connection sql (ref (vec))))
+    (rows->values (ref rows)
+      (fn (row) (text-cell row 0)))))
+
 (defn upgraded-from-version-sixteen (name)
   (let (connection (opened name))
     (unwrap-ok (migrate (ref connection) (migrations-through 16)))
@@ -389,7 +420,9 @@ INSERT INTO reports (id, item_id, session_id, kind, body, created_at, read_at) V
            (->migration :version 1
                         :file (str "0001-other.sql")
                         :sql (str "SELECT 1;")))
-    (assert (err? (migrate (ref connection) clashing)))))
+    (assert (= (migrate (ref connection) clashing)
+               (err (database-failure (str
+                                        "two migrations share version 1")))))))
 
 (deftest migrating-reports-the-version-it-started-from
   (let (connection (opened "starting-version"))
@@ -685,12 +718,12 @@ INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('s2', 'rm-0002', 
 (deftest an-item-criterion-needs-an-item
   (let (connection (upgraded-from-version-ten "criteria-foreign-key"))
     (assert (err? (run-batch (ref connection)
-                             "INSERT INTO item_criteria (item_id, position, text) VALUES ('rm-ffff', 1, 'x');")))))
+                             "INSERT INTO item_criteria (item_id, text) VALUES ('rm-ffff', 'x');")))))
 
-(deftest a-position-belongs-to-one-criterion-per-item
-  (let (connection (upgraded-from-version-ten "criteria-primary-key"))
+(deftest an-item-criterion-has-no-position
+  (let (connection (upgraded-from-version-ten "criteria-no-position"))
     (assert (ok? (run-batch (ref connection)
-                            "INSERT INTO item_criteria (item_id, position, text) VALUES ('rm-0002', 1, 'x');")))
+                            "INSERT INTO item_criteria (item_id, text) VALUES ('rm-0002', 'x');")))
     (assert (err? (run-batch (ref connection)
                              "INSERT INTO item_criteria (item_id, position, text) VALUES ('rm-0002', 1, 'y');")))))
 
@@ -700,21 +733,19 @@ INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('s2', 'rm-0002', 
     (assert (= (unwrap-ok (schema-version (ref connection)))
                (newest-version)))))
 
-(deftest a-verdict-needs-an-item-a-criterion-and-a-reviewer-session
+(deftest a-verdict-needs-a-criterion-and-a-reviewer-session
   (let (connection (upgraded-from-version-ten "verdicts-foreign-keys"))
     (unwrap-ok
       (run-batch
         (ref connection)
         "INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('r1', 'rm-0002', 'review', 't');
-INSERT INTO item_criteria (item_id, position, text) VALUES ('rm-0002', 1, 'x');"))
+INSERT INTO item_criteria (item_id, text) VALUES ('rm-0002', 'x');"))
     (assert (ok? (run-batch (ref connection)
-                            "INSERT INTO criterion_verdicts (item_id, position, verdict, reviewer_session_id, created_at) VALUES ('rm-0002', 1, 'met', 1, 't');")))
+                            "INSERT INTO criterion_verdicts (criterion_id, verdict, reviewer_session_id, created_at) VALUES (1, 'met', 1, 't');")))
     (assert (err? (run-batch (ref connection)
-                             "INSERT INTO criterion_verdicts (item_id, position, verdict, reviewer_session_id, created_at) VALUES ('rm-ffff', 1, 'met', 1, 't');")))
+                             "INSERT INTO criterion_verdicts (criterion_id, verdict, reviewer_session_id, created_at) VALUES (2, 'met', 1, 't');")))
     (assert (err? (run-batch (ref connection)
-                             "INSERT INTO criterion_verdicts (item_id, position, verdict, reviewer_session_id, created_at) VALUES ('rm-0002', 2, 'met', 1, 't');")))
-    (assert (err? (run-batch (ref connection)
-                             "INSERT INTO criterion_verdicts (item_id, position, verdict, reviewer_session_id, created_at) VALUES ('rm-0002', 1, 'met', 9, 't');")))))
+                             "INSERT INTO criterion_verdicts (criterion_id, verdict, reviewer_session_id, created_at) VALUES (1, 'met', 9, 't');")))))
 
 (deftest a-verdict-is-met-or-failed
   (let (connection (upgraded-from-version-ten "verdicts-check"))
@@ -722,11 +753,11 @@ INSERT INTO item_criteria (item_id, position, text) VALUES ('rm-0002', 1, 'x');"
       (run-batch
         (ref connection)
         "INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('r1', 'rm-0002', 'review', 't');
-INSERT INTO item_criteria (item_id, position, text) VALUES ('rm-0002', 1, 'x');"))
+INSERT INTO item_criteria (item_id, text) VALUES ('rm-0002', 'x');"))
     (assert (ok? (run-batch (ref connection)
-                            "INSERT INTO criterion_verdicts (item_id, position, verdict, reviewer_session_id, created_at) VALUES ('rm-0002', 1, 'failed', 1, 't');")))
+                            "INSERT INTO criterion_verdicts (criterion_id, verdict, reviewer_session_id, created_at) VALUES (1, 'failed', 1, 't');")))
     (assert (err? (run-batch (ref connection)
-                             "INSERT INTO criterion_verdicts (item_id, position, verdict, reviewer_session_id, created_at) VALUES ('rm-0002', 1, 'maybe', 1, 't');")))))
+                             "INSERT INTO criterion_verdicts (criterion_id, verdict, reviewer_session_id, created_at) VALUES (1, 'maybe', 1, 't');")))))
 
 (deftest the-proposals-migration-adds-empty-proposal-tables
   (let (connection (upgraded-from-version-ten "proposals-table"))
@@ -904,3 +935,40 @@ INSERT INTO item_criteria (item_id, position, text) VALUES ('rm-0002', 1, 'x');"
                             "INSERT INTO decision_notices (decision_id, kind, count, notified_at) VALUES ('rm-0010', 'ask', 1, 't');")))
     (assert (err? (run-batch (ref connection)
                              "INSERT INTO decision_notices (decision_id, kind, count, notified_at) VALUES ('rm-0010', 'ask', 2, 't');")))))
+
+(deftest the-criterion-ids-migration-numbers-criteria-in-item-and-position-order
+  (let (connection (upgraded-from-version-twenty-seven "criterion-ids-order"))
+    (assert (= (unwrap-ok (joined-texts (ref connection)
+                                        "SELECT id || ':' || item_id || ':' || text || ':' || COALESCE(retired_at, '-') FROM item_criteria ORDER BY id"))
+               (vec (str "1:rm-0002:b-one:-")
+                    (str "2:rm-0002:b-two:-")
+                    (str "3:rm-0003:c-one:-"))))))
+
+(deftest the-criterion-ids-migration-links-each-verdict-to-the-criterion-it-judged
+  (let (connection (upgraded-from-version-twenty-seven
+                     "criterion-ids-verdicts"))
+    (assert (= (unwrap-ok (joined-texts (ref connection)
+                                        "SELECT v.id || ':' || c.text || ':' || v.verdict || ':' || COALESCE(v.note, '-') || ':' || COALESCE(v.head, '-') || ':' || v.created_at FROM criterion_verdicts v JOIN item_criteria c ON c.id = v.criterion_id ORDER BY v.id"))
+               (vec (str "4:b-two:met:fine:abc:t4")
+                    (str "7:c-one:failed:-:-:t7"))))))
+
+(deftest the-criterion-ids-migration-never-reuses-a-verdict-id
+  (let (connection (upgraded-from-version-twenty-seven
+                     "criterion-ids-sequence"))
+    (unwrap-ok (run-batch (ref connection)
+                          "INSERT INTO criterion_verdicts (criterion_id, verdict, reviewer_session_id, created_at) VALUES (1, 'met', 1, 't');"))
+    (assert (= (unwrap-ok (joined-texts (ref connection)
+                                        "SELECT CAST(MAX(id) AS TEXT) FROM criterion_verdicts"))
+               (vec (str "10"))))))
+
+(deftest the-criterion-ids-migration-refuses-a-verdict-without-a-criterion
+  (let (connection (opened "criterion-ids-orphan"))
+    (unwrap-ok (migrate (ref connection) (migrations-through 27)))
+    (unwrap-ok (run-batch (ref connection) version-twenty-seven-rows))
+    (unwrap-ok (run-batch (ref connection)
+                          "PRAGMA foreign_keys = OFF;
+INSERT INTO criterion_verdicts (item_id, position, verdict, reviewer_session_id, created_at) VALUES ('rm-0002', 5, 'met', 1, 't');
+PRAGMA foreign_keys = ON;"))
+    (assert (err? (migrate (ref connection) (migration-sources))))
+    (assert (= (unwrap-ok (schema-version (ref connection)))
+               27))))

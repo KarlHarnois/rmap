@@ -1,0 +1,122 @@
+(use json/value copy-of field json json->items json->text)
+
+(use support/rmap database-with-roadmap error-code reply
+                  run-rmap)
+
+(use support/pr-commands build-id report-build review-build)
+(use support/shas first-sha)
+
+(defn fixing-build (database)
+  (let (id (build-id database))
+    (succeeds (report-build database
+                            (ref id)
+                            "done"
+                            (vec "--pr" "7" "--head" first-sha)))
+    (succeeds (review-build database (ref id) "r1" "changes" first-sha))
+    (succeeds (run-rmap (clone database)
+                        (vec "item" "advance" (as-str id) "fixing")))
+    id))
+
+(type succeeds (fn (reply) unit))
+
+(defn succeeds (outcome)
+  (assert (= (:exit-code outcome) 0)))
+
+(defn notify (database id session kind)
+  (run-rmap (clone database)
+            (vec "item" "notify"
+                 (as-str id)
+                 "--session" session "--notice" kind)))
+
+(defn shown-kinds (database id)
+  (-> (shown-notices database id)
+      iter
+      (map (fn (notice) (text-of notice "kind")))
+      collect))
+
+(defn shown-times (database id)
+  (-> (shown-notices database id)
+      iter
+      (map (fn (notice) (text-of notice "notified_at")))
+      collect))
+
+(defn shown-notices (database id)
+  (let (shown (run-rmap (clone database)
+                        (vec "item" "show" (as-str id))))
+    (entries-of (ref (:json shown)) "notices")))
+
+(defn logged-kinds (database id)
+  (-> (notice-events database id)
+      iter
+      (map (fn (event)
+             (text-of (ref (unwrap (field event "payload")))
+                      "kind")))
+      collect))
+
+(defn logged-times (database id)
+  (-> (notice-events database id)
+      iter
+      (map (fn (event) (text-of event "at")))
+      collect))
+
+(defn notice-events (database id)
+  (let (logged (run-rmap (clone database)
+                         (vec "log" "--item" (as-str id))))
+    (-> (entries-of (ref (:json logged)) "events")
+        iter
+        (filter (fn (event)
+                  (= (text-of event "type") (str "item-notified"))))
+        (map copy-of)
+        collect)))
+
+(type text-of
+  (fn ((ref json) (ref str)) string))
+
+(defn text-of (value key)
+  (unwrap (json->text (ref (unwrap (field value key))))))
+
+(type entries-of
+  (fn ((ref json) (ref str)) (vec json)))
+
+(defn entries-of (value key)
+  (collect (map (iter (unwrap (json->items (ref (unwrap (field value key))))))
+                copy-of)))
+
+(deftest a-fix-round-start-to-the-claiming-session-is-recorded
+  (let (database (database-with-roadmap "e2e-fix-round-start")
+        id (fixing-build (ref database)))
+    (succeeds (notify (ref database) (ref id) "s1" "fix-round-start"))
+    (assert (= (shown-kinds (ref database) (ref id))
+               (vec (str "fix-round-start"))))
+    (assert (= (logged-kinds (ref database) (ref id))
+               (vec (str "fix-round-start"))))))
+
+(deftest a-fix-round-start-shows-its-time-on-the-item-and-in-the-log
+  (let (database (database-with-roadmap "e2e-fix-round-start-time")
+        id (fixing-build (ref database)))
+    (succeeds (notify (ref database) (ref id) "s1" "fix-round-start"))
+    (assert (= (shown-times (ref database) (ref id))
+               (logged-times (ref database) (ref id))))
+    (assert (= (len (shown-times (ref database) (ref id)))
+               1))))
+
+(deftest a-fix-round-start-to-another-session-is-refused
+  (let (database (database-with-roadmap "e2e-fix-round-start-other")
+        id (fixing-build (ref database)))
+    (assert (= (error-code
+                 (ref (notify (ref database) (ref id) "s9" "fix-round-start")))
+               (str "notice-not-worker")))
+    (assert (empty? (logged-kinds (ref database) (ref id))))))
+
+(deftest a-fix-round-start-to-the-manager-is-refused
+  (let (database (database-with-roadmap "e2e-fix-round-start-manager")
+        id (fixing-build (ref database)))
+    (assert (= (error-code
+                 (ref (notify (ref database) (ref id) "m1" "fix-round-start")))
+               (str "notice-not-worker")))))
+
+(deftest a-manager-kind-to-the-claiming-session-keeps-notice-not-manager
+  (let (database (database-with-roadmap "e2e-fix-round-manager-kind")
+        id (fixing-build (ref database)))
+    (assert (= (error-code (ref (notify (ref database) (ref id) "s1" "stall")))
+               (str "notice-not-manager")))))

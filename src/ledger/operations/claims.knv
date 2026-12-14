@@ -1,0 +1,57 @@
+(module
+  "Claims an item for a session, or takes it over from an ended one, in one transaction.")
+
+(use ledger/model item item-id)
+(use ledger/model/sessions claim-request)
+(use ledger/core/move move)
+(use ledger/core/continued-starts continued-start)
+(use ledger/operations/loaded-items load-item)
+(use ledger/operations/move-extras takeover->extra)
+(use ledger/operations/move-writes applied)
+(use ledger/operations/move-checks checked-move)
+(use ledger/operations/move-stores store-move)
+(use ledger/operations/takeovers takeover-of)
+(use ledger/operations/claim-starts claim-start)
+(use ledger/operations/session-names check-name-free)
+
+(use ledger/operations/transaction in-transaction now
+                                   settings transaction)
+
+(use ledger/failure failure)
+
+(export claim-item)
+
+(defn claim-item (settings id request)
+  (in-transaction settings
+    (fn (transaction)
+      (claim-in transaction
+                (ref settings)
+                (ref id)
+                (ref request)))))
+
+(type claim-in
+  (fn ((ref transaction)
+       (ref settings)
+       (ref item-id)
+       (ref claim-request))
+    (result item failure)))
+
+(defn claim-in (transaction settings id request)
+  (let-try (loaded (load-item transaction id)
+            takeover (takeover-of (ref (:connection transaction))
+                                  (ref (:item loaded)))
+            move (checked-move transaction
+                               (ref (:snapshot loaded))
+                               (ref (:item loaded))
+                               (claim-move settings request (ref takeover)))
+            _ (check-name-free (ref (:connection transaction))
+                               (ref (:session request))))
+    (store-move transaction
+                (applied (ref (:item loaded))
+                         move
+                         (now transaction))
+                (takeover->extra takeover))))
+
+(defn claim-move (settings request takeover)
+  (move/claim (continued-start (ref (claim-start settings request))
+                               request takeover)))

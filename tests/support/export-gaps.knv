@@ -1,0 +1,121 @@
+(use json/value copy-of field json json->items)
+(use support/ledger-schema ledger-table)
+
+(export columns-without-field tables-without-list)
+
+(def column-spellings
+  (vec (spelling "criterion_verdicts" "reviewer_session_id"
+                 "reviewer")
+       (spelling "decision_option_points" "option_number" "number")
+       (spelling "decisions" "recommended_option"
+                 "recommendation.option")
+       (spelling "decisions" "recommendation_reason"
+                 "recommendation.reason")
+       (spelling "decisions" "chosen_option" "outcome.option")
+       (spelling "decisions" "chosen_option_id"
+                 "outcome.option_id")
+       (spelling "decisions" "justification"
+                 "outcome.justification")
+       (spelling "decisions" "consequences" "outcome.consequences")
+       (spelling "decisions" "decided_by" "outcome.decided_by")
+       (spelling "decisions" "decided_at" "outcome.decided_at")
+       (spelling "decisions" "supersedes_id" "supersedes")
+       (spelling "decisions" "head_sha" "head")
+       (spelling "deps" "item_id" "item")
+       (spelling "deps" "on_id" "on")
+       (spelling "events" "payload_json" "payload")
+       (spelling "item_criteria" "item_id" "item")
+       (spelling "item_proposal_criteria" "source_item_id" "item")
+       (spelling "item_proposal_deps" "source_item_id" "item")
+       (spelling "item_proposals" "source_item_id" "item")
+       (spelling "pull_requests" "item_id" "item")
+       (spelling "pull_requests" "head_sha" "head")
+       (spelling "reports" "item_id" "item")
+       (spelling "reviews" "item_id" "item")
+       (spelling "reviews" "head_sha" "head")
+       (spelling "roadmaps" "manager_session" "manager")
+       (spelling "verdict_carries" "item_id" "item")))
+
+(defstruct column-spelling
+  :spelled-table string
+  :spelled-column string
+  :exported-path string)
+
+(type tables-without-list
+  (fn ((ref json) (ref (vec ledger-table)))
+    (vec string)))
+
+(defn tables-without-list (document tables)
+  (collect (map (filter (iter tables)
+                  (fn (table)
+                    (none? (field document (as-str (:name table))))))
+                (fn (table) (clone (:name table))))))
+
+(type columns-without-field
+  (fn ((ref json) (ref (vec ledger-table)))
+    (vec string)))
+
+(defn columns-without-field (document tables)
+  (let (gaps (vec))
+    (for-each tables
+      (fn (table)
+        (let (name (clone (:name table)))
+          (for-each (unfilled-columns document
+                                      (as-str name)
+                                      (ref (:columns table)))
+                    (fn (column)
+                      (push! gaps (str name "." column)))))))
+    gaps))
+
+(defn spelling (table column path)
+  (->column-spelling :spelled-table (str table)
+                     :spelled-column (str column)
+                     :exported-path (str path)))
+
+(type unfilled-columns
+  (fn ((ref json)
+       (ref str)
+       (ref (vec string)))
+    (vec string)))
+
+(defn unfilled-columns (document table columns)
+  (let (records (exported-records document table))
+    (collect (map (filter (iter columns)
+                    (fn (column)
+                      (not (exported? (ref records) table (as-str column)))))
+                  clone))))
+
+(defn exported? (records table column)
+  (let (path (exported-path table column))
+    (any? (iter records)
+      (fn (record)
+        (some? (reached record (as-str path)))))))
+
+(type reached
+  (fn ((ref json) (ref str))
+    (option json)))
+
+(defn reached (record path)
+  (reduce (split path ".") (some (copy-of record))
+    (fn (value key)
+      (then-some value
+        (fn (object) (field (ref object) key))))))
+
+(type exported-records
+  (fn ((ref json) (ref str)) (vec json)))
+
+(defn exported-records (document table)
+  (match (field (copy-of document) table)
+    ((some list) (unwrap (json->items (ref list))))
+    (none (vec))))
+
+(type exported-path
+  (fn ((ref str) (ref str)) string))
+
+(defn exported-path (table column)
+  (match (find (iter column-spellings)
+           (fn (spelling)
+             (and (= (:spelled-table spelling) (str table))
+                  (= (:spelled-column spelling) (str column)))))
+    ((some spelling) (clone (:exported-path spelling)))
+    (none (str column))))

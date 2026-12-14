@@ -1,72 +1,82 @@
 (module
-  "Names each refusal about an item, its fields and its moves, and gives it a sentence and the values it names for the user.")
+  "Declares each refusal about an item, its fields and its moves, with its code, its catalog sentence, its payload and the commands that can return it.")
 
+(use ledger/core/priority-range priority-range-text)
 (use ledger/model blockage item-id status)
-(use ledger/names case-name status-names)
-(use ledger/refusal-details not-ready-message)
-(use ledger/refusal-explanations explained text-field)
+(use ledger/refusal-family defrefusals)
 
-(export item-refusal item-refusal->explanation)
+(export item-code-text item-declarations item-refusal)
 
-(defenum item-refusal
-  (item-not-found item-id)
-  (item-closed item-id)
-  (exclusive-not-open status)
-  description-required
-  criteria-required
-  blank-criterion
-  (parent-not-epic item-id)
-  (parent-in-other-roadmap item-id)
-  epic-has-parent
-  epic-proposal-under-epic
-  (priority-out-of-range int)
-  epic-status-computed
-  invalid-kind-change
-  (invalid-transition status status)
-  (not-ready blockage))
-
-(defn item-refusal->explanation (refused)
-  (match refused
-    ((item-not-found id)
-     (explained (str "no item has the id " (:value id))
-                (vec)))
-    ((item-closed id)
-     (explained (str "the item " (:value id) " is closed")
-                (vec)))
-    ((exclusive-not-open status)
-     (explained (str "the item is "
-                     (case-name status-names status)
-                     ", and only an open item can become exclusive")
-                (vec (text-field "status" (case-name status-names status)))))
-    (description-required (explained (str "an item needs a description") (vec)))
-    (criteria-required (explained (str "an item needs at least one acceptance criterion")
-                                  (vec)))
-    (blank-criterion (explained (str "an acceptance criterion cannot be blank")
-                                (vec)))
-    ((parent-not-epic id)
-     (explained (str "the parent " (:value id) " is not an epic")
-                (vec)))
-    ((parent-in-other-roadmap id)
-     (explained (str "the parent "
-                     (:value id)
-                     " belongs to another roadmap")
-                (vec)))
-    (epic-has-parent (explained (str "an epic cannot have a parent") (vec)))
-    (epic-proposal-under-epic (explained (str "an item that proposes an epic cannot move under an epic")
-                                         (vec)))
-    ((priority-out-of-range priority)
-     (explained (str "a priority must be from 0 (highest) to 4 (lowest), got "
-                     priority)
-                (vec)))
-    (epic-status-computed (explained (str "an epic's status is computed from its children")
-                                     (vec)))
-    (invalid-kind-change (explained (str "only an advance to dispatched can turn an item into a build")
-                                    (vec)))
-    ((invalid-transition from to)
-     (explained (str "an item cannot move from "
-                     (case-name status-names from)
-                     " to "
-                     (case-name status-names to))
-                (vec)))
-    ((not-ready blockage)
-     (explained (not-ready-message blockage) (vec)))))
+(defrefusals item
+  (item-not-found
+    (item-id)
+    "No item has that id."
+    (commands
+      "item add" "item show" "item edit" "item verify"
+      "item claim" "item advance" "item close" "item drop"
+      "item block" "item unblock" "item notify" "dep add"
+      "dep rm" "proposal add" "proposal list"
+      "decision propose" "decision revise" "decision list"
+      "decision accept" "decision block" "decision unblock"
+      "ruling add" "ruling list" "report add" "report list"
+      "report read" "review start" "pr review" "pr dismiss"
+      "pr head" "pr carry" "pr show" "session end"))
+  (item-closed (item-id)
+               "A merged, accepted or dropped item is closed."
+               (commands "item edit" "item verify"
+                         "item notify" "proposal add"
+                         "pr review" "pr carry"))
+  (exclusive-not-open
+    (status)
+    "Only an open item can become exclusive. The error names the item's status."
+    (commands "item edit"))
+  (description-required ()
+                        "An item needs a description."
+                        (commands "item add" "item edit"))
+  (criteria-required ()
+                     "An item needs at least one acceptance criterion."
+                     (commands "item add" "item edit"
+                               "item claim" "proposal add"))
+  (blank-criterion ()
+                   "An acceptance criterion cannot be blank."
+                   (commands "item add" "item edit" "proposal add"))
+  (parent-not-epic (item-id)
+                   "The parent is not an epic."
+                   (commands "item add" "item edit"))
+  (parent-in-other-roadmap (item-id)
+                           "The parent belongs to another roadmap."
+                           (commands "item add" "item edit"))
+  (parent-dropped
+    (item-id)
+    "The parent is a dropped epic, and a dropped epic takes no new child."
+    (commands "item add" "item edit"))
+  (epic-has-parent ()
+                   "An epic cannot have a parent."
+                   (commands "item add" "item edit"))
+  (epic-proposal-under-epic
+    ()
+    "An item that proposes an epic cannot move under an epic."
+    (commands "item edit"))
+  (priority-out-of-range
+    (int)
+    (ref (str "A priority must be " (priority-range-text) "."))
+    (commands "item add" "item edit" "proposal add"))
+  (epic-status-computed
+    ()
+    "An epic's status comes from its children, so no command moves it except a drop once none of them is open."
+    (commands "item claim" "item advance" "item close"
+              "item drop" "decision accept" "report add"
+              "pr head"))
+  (invalid-kind-change
+    ()
+    "Only an advance to dispatched can turn an item into a build."
+    (commands "item advance"))
+  (invalid-transition (status status)
+                      "The transition table has no such move for this item."
+                      (commands "item claim" "item advance"
+                                "item close" "item drop"
+                                "decision accept"
+                                "report add" "pr head"))
+  (not-ready (blockage)
+             "The item is blocked. The error lists whether the roadmap is paused, its capacity, its blockers, its dropped_blockers, its blocking_decisions, its external_blockers and its exclusive_hold."
+             (commands "item claim")))

@@ -1,0 +1,102 @@
+(use support/rmap database-with-roadmap run-rmap)
+
+(use support/pr-commands approved-on-first-head build-id
+                         report-build review-build
+                         review-start)
+
+(use support/shas first-sha second-sha)
+
+(use support/next-entries int-of listed-action
+                          only-listed-action text-of)
+
+(use json/value field)
+
+(deftest a-live-review-session-is-listed-for-that-reviewer
+  (let (database (database-with-roadmap "e2e-next-live-review")
+        id (build-id (ref database)))
+    (report-build (ref database)
+                  id "done"
+                  (vec "--pr" "1" "--head" first-sha))
+    (assert (= (:exit-code (review-start (ref database) id "r1"))
+               0))
+    (let (action (listed-action (ref database) id))
+      (assert (= (text-of (ref action) "action")
+                 (str "review")))
+      (assert (= (text-of (ref action) "actor")
+                 (str "worker")))
+      (assert (= (text-of (ref action) "session")
+                 (str "r1"))))))
+
+(deftest a-changes-verdict-on-the-current-head-is-listed-for-send-fixes
+  (let (database (database-with-roadmap "e2e-next-send-fixes")
+        id (build-id (ref database)))
+    (report-build (ref database)
+                  id "done"
+                  (vec "--pr" "1" "--head" first-sha))
+    (assert (= (:exit-code
+                 (review-build (ref database) id "r1" "changes" first-sha))
+               0))
+    (let (action (only-listed-action (ref database) id))
+      (assert (= (text-of (ref action) "action")
+                 (str "send-fixes")))
+      (assert (= (text-of (ref action) "actor")
+                 (str "manager")))
+      (assert (= (text-of (ref action) "session")
+                 (str "s1"))))))
+
+(deftest a-new-head-after-a-changes-verdict-is-listed-for-review
+  (let (database (database-with-roadmap "e2e-next-new-head")
+        id (build-id (ref database)))
+    (report-build (ref database)
+                  id "done"
+                  (vec "--pr" "1" "--head" first-sha))
+    (assert (= (:exit-code
+                 (review-build (ref database) id "r1" "changes" first-sha))
+               0))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "pr" "head" (as-str id) second-sha)))
+               0))
+    (let (action (listed-action (ref database) id))
+      (assert (= (text-of (ref action) "action")
+                 (str "review")))
+      (assert (= (text-of (ref action) "actor")
+                 (str "controller")))
+      (assert (none? (field (ref action) "session")))
+      (assert (= (int-of (ref action) "pr") 1))
+      (assert (= (text-of (ref action) "reviewed_head")
+                 (str first-sha))))))
+
+(deftest an-approved-build-is-listed-for-merge-with-its-pull-request
+  (let (database (database-with-roadmap "e2e-next-merge-pr")
+        id (build-id (ref database)))
+    (approved-on-first-head (ref database) id)
+    (let (action (listed-action (ref database) id))
+      (assert (= (text-of (ref action) "action")
+                 (str "merge")))
+      (assert (= (int-of (ref action) "pr") 1))
+      (assert (= (text-of (ref action) "reviewed_head")
+                 (str first-sha))))))
+
+(deftest a-build-waiting-for-verdicts-with-a-live-review-session-is-listed-for-that-reviewer
+  (let (database (database-with-roadmap "e2e-next-live-verify")
+        id (build-id (ref database)))
+    (report-build (ref database)
+                  id "done"
+                  (vec "--pr" "1" "--head" first-sha))
+    (assert (= (:exit-code
+                 (review-build (ref database) id "r1" "approve" first-sha))
+               0))
+    (let (action (listed-action (ref database) id))
+      (assert (= (text-of (ref action) "action")
+                 (str "verify")))
+      (assert (= (text-of (ref action) "actor")
+                 (str "controller"))))
+    (assert (= (:exit-code (review-start (ref database) id "r2"))
+               0))
+    (let (action (only-listed-action (ref database) id))
+      (assert (= (text-of (ref action) "action")
+                 (str "review")))
+      (assert (= (text-of (ref action) "actor")
+                 (str "worker")))
+      (assert (= (text-of (ref action) "session")
+                 (str "r2"))))))

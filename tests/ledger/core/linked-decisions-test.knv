@@ -1,0 +1,71 @@
+(use ledger/model ->timestamp decision-status)
+(use ledger/model/decisions ->outcome)
+(use ledger/model/linked-decisions decision-link)
+(use ledger/core/linked-decisions linked-decisions)
+(use support/decisions decision-id-of sample-decision)
+
+(defn decided-with (status number)
+  (assoc (created "rm-d001" status "2026-01-01T00:00:00Z")
+         :outcome (some (->outcome :option (some number)
+                                   :option-id none
+                                   :justification (str "")
+                                   :consequences none
+                                   :decided-by (str "owner")
+                                   :decided-at (->timestamp :value (str "2026-02-01T00:00:00Z"))))))
+
+(defn created (id status at)
+  (assoc (sample-decision status)
+         :id (decision-id-of id)
+         :created-at (->timestamp :value (str at))))
+
+(defn ids-and-links (raised blocking)
+  (collect (map (iter (linked-decisions (ref raised) (ref blocking)))
+             (fn (entry)
+               (pair (clone (:value (:id (:decision entry))))
+                     (clone (:link entry)))))))
+
+(deftest raised-and-blocking-decisions-are-listed-in-creation-order
+  (assert (= (ids-and-links (vec (created "rm-d002"
+                                          decision-status/proposed
+                                          "2026-01-03T00:00:00Z"))
+                            (vec (created "rm-d001"
+                                          decision-status/proposed
+                                          "2026-01-02T00:00:00Z")))
+             (vec (pair (str "rm-d001") decision-link/blocks)
+                  (pair (str "rm-d002") decision-link/raised)))))
+
+(deftest a-decision-both-raised-and-blocking-is-listed-once-per-link
+  (let (decision (created "rm-d001" decision-status/proposed
+                          "2026-01-01T00:00:00Z"))
+    (assert (= (ids-and-links (vec (clone decision))
+                              (vec decision))
+               (vec (pair (str "rm-d001") decision-link/raised)
+                    (pair (str "rm-d001") decision-link/blocks))))))
+
+(deftest an-accepted-decision-carries-its-chosen-option
+  (let (linked (linked-decisions
+                 (ref (vec (decided-with decision-status/accepted 2)))
+                 (ref (vec))))
+    (assert (= (map-some (clone (:chosen-option (unwrap (first linked))))
+                 (fn (option) (clone (:title option))))
+               (some (str "Redis"))))))
+
+(deftest a-deprecated-decision-keeps-the-option-it-chose
+  (let (linked (linked-decisions
+                 (ref (vec (decided-with decision-status/deprecated 1)))
+                 (ref (vec))))
+    (assert (= (map-some (clone (:chosen-option (unwrap (first linked))))
+                 (fn (option) (clone (:title option))))
+               (some (str "Postgres"))))))
+
+(deftest an-undecided-decision-has-no-chosen-option
+  (let (linked (linked-decisions (ref (vec))
+                                 (ref (vec (created "rm-d001"
+                                                    decision-status/proposed
+                                                    "2026-01-01T00:00:00Z")))))
+    (assert (= (:chosen-option (unwrap (first linked)))
+               none))))
+
+(deftest an-item-with-no-linked-decision-lists-none
+  (assert (empty? (linked-decisions (ref (vec))
+                                    (ref (vec))))))
