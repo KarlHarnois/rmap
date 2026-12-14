@@ -9,38 +9,107 @@
 (use ledger/model/pull-requests head)
 (use ledger/refusal-family defrefusals)
 
+(use ledger/refusal-explanations number-field session-field
+                                 text-field)
+
+(use ledger/criterion-lists criteria-unmet-field
+                            criteria-unmet-message
+                            item-criteria-field
+                            ledger-wide-hint
+                            unverified-criteria-field
+                            unverified-criteria-message)
+
 (export criterion-code-text criterion-declarations
-        criterion-refusal)
+        criterion-refusal criterion-refusal->explanation)
 
 (defrefusals criterion
-  (criteria-unmet ((vec criterion-gap))
+  (criteria-unmet ((gaps (vec criterion-gap)))
                   "A build needs a met verdict on the pull request's current head for every acceptance criterion before it can move to merging. The error lists each criterion without one or with failed."
-                  (commands "item advance" "item close"))
-  (verifier-not-reviewer (session)
+                  (commands "item advance" "item close")
+                  (says (criteria-unmet-message gaps)
+                        (criteria-unmet-field gaps)))
+  (verifier-not-reviewer ((reviewer session))
                          "The verifier has no live review session for this item. Start one with review start."
-                         (commands "item verify"))
+                         (commands "item verify")
+                         (says (str "the verifier "
+                                    (:name reviewer)
+                                    " has no live review session for this item")
+                               (session-field "verifier" reviewer)))
   (verifier-is-worker
-    (session)
+    ((reviewer session))
     "The verifier is a work or fix session of the item, live or ended."
-    (commands "item verify"))
-  (verifier-is-manager (session)
+    (commands "item verify")
+    (says (str "the verifier "
+               (:name reviewer)
+               " is a work or fix session of the item, live or ended")
+          (session-field "verifier" reviewer)))
+  (verifier-is-manager ((reviewer session))
                        "The verifier is the roadmap's manager session."
-                       (commands "item verify"))
-  (criterion-not-found (criterion-id item-id (vec criterion-id))
+                       (commands "item verify")
+                       (says (str "the verifier "
+                                  (:name reviewer)
+                                  " is the roadmap's manager session")
+                             (session-field "verifier" reviewer)))
+  (criterion-not-found ((id criterion-id)
+                        (asked item-id)
+                        (owned (vec criterion-id)))
                        "No acceptance criterion has that id. Criterion ids are ledger-wide, so the error lists the ids of the item's criteria."
-                       (commands "item verify"))
-  (criterion-of-another-item (criterion-id item-id item-id (vec criterion-id))
+                       (commands "item verify")
+                       (says (str "no acceptance criterion has the id "
+                                  (:value id)
+                                  (ledger-wide-hint asked owned))
+                             (number-field "criterion_id" (:value id))
+                             (text-field "item" (as-str (:value asked)))
+                             (item-criteria-field owned)))
+  (criterion-of-another-item ((id criterion-id)
+                              (asked item-id)
+                              (owner item-id)
+                              (owned (vec criterion-id)))
                              "The acceptance criterion belongs to another item. Criterion ids are ledger-wide, so the error names both items and lists the ids of the named item's criteria."
-                             (commands "item verify"))
-  (criterion-retired (criterion-id item-id)
+                             (commands "item verify")
+                             (says (str "the acceptance criterion "
+                                        (:value id)
+                                        " belongs to the item "
+                                        (:value owner)
+                                        ", not to "
+                                        (:value asked)
+                                        (ledger-wide-hint asked owned))
+                                   (number-field "criterion_id" (:value id))
+                                   (text-field "item" (as-str (:value asked)))
+                                   (text-field "criterion_item"
+                                               (as-str (:value owner)))
+                                   (item-criteria-field owned)))
+  (criterion-retired ((id criterion-id) (item item-id))
                      "The acceptance criterion was retired by an edit of the item's criteria. Verify a current criterion instead."
-                     (commands "item verify"))
-  (approve-with-unverified-criteria (session head (vec criterion))
-                                    "A behavior review approves while some acceptance criterion has no verdict from its reviewer on the head. The error lists each criterion without one."
-                                    (commands "pr review"))
+                     (commands "item verify")
+                     (says (str "the acceptance criterion "
+                                (:value id)
+                                " of the item "
+                                (:value item)
+                                " was retired by an edit of its criteria")
+                           (number-field "criterion_id" (:value id))
+                           (text-field "item" (as-str (:value item)))))
+  (approve-with-unverified-criteria
+    ((reviewer session)
+     (head head)
+     (unverified (vec criterion)))
+    "A behavior review approves while some acceptance criterion has no verdict from its reviewer on the head. The error lists each criterion without one."
+    (commands "pr review")
+    (says (unverified-criteria-message reviewer head unverified)
+          (session-field "reviewer" reviewer)
+          (text-field "head" (as-str (:sha head)))
+          (unverified-criteria-field unverified)))
   (verdict-head-required ()
                          "A criterion verdict on a build needs --head."
-                         (commands "item verify"))
-  (verdict-head-not-current (head head)
+                         (commands "item verify")
+                         (says (str "a criterion verdict on a build needs --head")))
+  (verdict-head-not-current ((current head) (named head))
                             "The criterion verdict names a head other than the pull request's current head. The error names both heads."
-                            (commands "item verify")))
+                            (commands "item verify")
+                            (says (str "a criterion verdict must be on the pull request's current head "
+                                       (:sha current)
+                                       ", got "
+                                       (:sha named))
+                                  (text-field "current_head"
+                                              (as-str (:sha current)))
+                                  (text-field "head" (as-str (:sha named))))))
