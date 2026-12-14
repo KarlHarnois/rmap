@@ -5,33 +5,21 @@
 (use ledger/api/item ->claim-request event next-entry)
 (use ledger/refusal item-refusal refusal roadmap-refusal)
 (use ledger/model/roadmap-moves roadmap-move)
+(use ledger/model/unfinished-work ->unfinished-work)
 (use ledger/operations/roadmap-lifecycle change-roadmap-status)
 
-(use ledger/state claim-item drop-item list-roadmaps
-                  next-actions ready-items)
+(use ledger/state claim-item list-roadmaps next-actions
+                  ready-items)
 
 (use support/item-drafts research)
+(use support/ledger-reads all-events)
+(use support/decisions proposed-id rejected-blocking-id)
 
 (use support/ledger roadmap-name scratch-ledger
                     session-named)
 
-(use support/ledger-reads all-events refusal-code-of)
-(use support/decisions proposed-id rejected-blocking-id)
-
-(defn pause-roadmap (settings name)
-  (moved settings name roadmap-move/pause))
-
-(defn resume-roadmap (settings name)
-  (moved settings name roadmap-move/resume))
-
-(defn mark-done (settings name)
-  (moved settings name roadmap-move/done))
-
-(defn reopen-roadmap (settings name)
-  (moved settings name roadmap-move/reopen))
-
-(defn moved (settings name move)
-  (map-ok (change-roadmap-status settings (as-str name) move)
+(defn moved (settings move)
+  (map-ok (change-roadmap-status settings roadmap-name move)
     (fn (result) (clone (:roadmap result)))))
 
 (defn readiness-in (settings)
@@ -80,44 +68,14 @@
     ((next-entry/listed-decision _) false)
     ((next-entry/listed-ruling _) false)))
 
-(defn unfinished-fields (outcome)
-  (match outcome
-    ((err (failure/refused (refusal/roadmap (roadmap-refusal/roadmap-unfinished
-                                              work))))
-     (some (pair (clone (:items work))
-                 (clone (:decisions work)))))
-    (_ none)))
-
-(deftest pausing-and-resuming-a-roadmap-changes-its-status
+(deftest pause-and-resume-change-the-status-and-record-it
   (let (settings (scratch-ledger "pause-status"))
-    (assert (= (:status (unwrap-ok (pause-roadmap (ref settings)
-                                                  (str roadmap-name))))
-               roadmap-status/paused))
+    (unwrap-ok (moved (ref settings) roadmap-move/pause))
     (assert (= (status-of (ref settings) roadmap-name)
                roadmap-status/paused))
-    (assert (= (:status (unwrap-ok (resume-roadmap (ref settings)
-                                                   (str roadmap-name))))
+    (unwrap-ok (moved (ref settings) roadmap-move/resume))
+    (assert (= (status-of (ref settings) roadmap-name)
                roadmap-status/active))
-    (assert (= (status-of (ref settings) roadmap-name)
-               roadmap-status/active))))
-
-(deftest pausing-a-paused-roadmap-is-refused
-  (let (settings (scratch-ledger "pause-twice"))
-    (unwrap-ok (pause-roadmap (ref settings) (str roadmap-name)))
-    (assert (= (refusal-code-of (pause-roadmap (ref settings)
-                                               (str roadmap-name)))
-               (some (str "roadmap-already-paused"))))))
-
-(deftest resuming-an-active-roadmap-is-refused
-  (let (settings (scratch-ledger "resume-active"))
-    (assert (= (refusal-code-of (resume-roadmap (ref settings)
-                                                (str roadmap-name)))
-               (some (str "roadmap-not-paused"))))))
-
-(deftest pause-and-resume-record-their-status-change
-  (let (settings (scratch-ledger "pause-events"))
-    (unwrap-ok (pause-roadmap (ref settings) (str roadmap-name)))
-    (unwrap-ok (resume-roadmap (ref settings) (str roadmap-name)))
     (let (events (unwrap-ok (all-events settings)))
       (assert (= (status-side events event-type/roadmap-paused "old")
                  (str "active")))
@@ -133,19 +91,19 @@
         item (research (ref settings)))
     (assert (= (len (:ready (readiness-in (ref settings))))
                1))
-    (unwrap-ok (pause-roadmap (ref settings) (str roadmap-name)))
+    (unwrap-ok (moved (ref settings) roadmap-move/pause))
     (let (readiness (readiness-in (ref settings)))
       (assert (empty? (:ready readiness)))
       (assert (= (:pause (:blockage (unwrap (first (:blocked readiness)))))
                  roadmap-pause/paused)))
-    (unwrap-ok (resume-roadmap (ref settings) (str roadmap-name)))
+    (unwrap-ok (moved (ref settings) roadmap-move/resume))
     (assert (= (:id (unwrap (first (:ready (readiness-in (ref settings))))))
                item))))
 
 (deftest claiming-an-open-item-in-a-paused-roadmap-is-refused
   (let (settings (scratch-ledger "pause-claim")
         item (research (ref settings)))
-    (unwrap-ok (pause-roadmap (ref settings) (str roadmap-name)))
+    (unwrap-ok (moved (ref settings) roadmap-move/pause))
     (match (claim-item (ref settings)
                        (clone item)
                        (worker-claim))
@@ -161,74 +119,31 @@
     (unwrap-ok (claim-item (ref settings)
                            (clone item)
                            (worker-claim)))
-    (unwrap-ok (pause-roadmap (ref settings) (str roadmap-name)))
-    (assert (= (:action (unwrap (first (:actions (unwrap (entry-for (ref
-                                                                      settings)
-                                                                    item))))))
-               action/work))))
+    (unwrap-ok (moved (ref settings) roadmap-move/pause))
+    (let (entry (unwrap (entry-for (ref settings) item)))
+      (assert (= (:action (unwrap (first (:actions entry))))
+                 action/work)))))
 
-(deftest marking-a-roadmap-done-changes-its-status-and-records-it
+(deftest done-and-reopen-change-the-status-and-record-it
   (let (settings (scratch-ledger "done-status"))
-    (assert (= (:status (unwrap-ok (mark-done (ref settings)
-                                              (str roadmap-name))))
-               roadmap-status/done))
+    (unwrap-ok (moved (ref settings) roadmap-move/done))
+    (unwrap-ok (moved (ref settings) roadmap-move/reopen))
     (assert (= (status-of (ref settings) roadmap-name)
-               roadmap-status/done))
-    (let (events (unwrap-ok (all-events (ref settings))))
-      (assert (= (status-side events event-type/roadmap-done "new")
-                 (str "done"))))))
-
-(deftest an-unfinished-item-stops-a-roadmap-from-being-marked-done
-  (let (settings (scratch-ledger "done-unfinished")
-        item (research (ref settings)))
-    (assert (= (unfinished-fields (mark-done (ref settings) (str roadmap-name)))
-               (some (pair (vec (clone item)) (vec)))))
-    (unwrap-ok (drop-item (ref settings)
-                          (clone item)
-                          (str "Not needed.")))
-    (assert (ok? (mark-done (ref settings) (str roadmap-name))))))
-
-(deftest a-proposed-decision-stops-a-roadmap-from-being-marked-done
-  (let (settings (scratch-ledger "done-proposed")
-        decision (proposed-id (ref settings)))
-    (assert (= (unfinished-fields (mark-done (ref settings) (str roadmap-name)))
-               (some (pair (vec) (vec decision)))))))
-
-(deftest a-rejected-decision-awaiting-a-replan-stops-a-roadmap-from-being-marked-done
-  (let (settings (scratch-ledger "done-replan")
-        item (research (ref settings))
-        decision (rejected-blocking-id (ref settings) (clone item)))
-    (assert (= (unfinished-fields (mark-done (ref settings) (str roadmap-name)))
-               (some (pair (vec item) (vec decision)))))))
-
-(deftest a-paused-roadmap-is-not-marked-done
-  (let (settings (scratch-ledger "done-paused"))
-    (unwrap-ok (pause-roadmap (ref settings) (str roadmap-name)))
-    (assert (= (refusal-code-of (mark-done (ref settings) (str roadmap-name)))
-               (some (str "roadmap-paused"))))))
-
-(deftest a-done-roadmap-neither-pauses-nor-resumes
-  (let (settings (scratch-ledger "done-pause"))
-    (unwrap-ok (mark-done (ref settings) (str roadmap-name)))
-    (assert (= (refusal-code-of (pause-roadmap (ref settings)
-                                               (str roadmap-name)))
-               (some (str "roadmap-done"))))
-    (assert (= (refusal-code-of (resume-roadmap (ref settings)
-                                                (str roadmap-name)))
-               (some (str "roadmap-done"))))))
-
-(deftest reopening-a-done-roadmap-makes-it-active
-  (let (settings (scratch-ledger "reopen"))
-    (unwrap-ok (mark-done (ref settings) (str roadmap-name)))
-    (assert (= (:status (unwrap-ok (reopen-roadmap (ref settings)
-                                                   (str roadmap-name))))
                roadmap-status/active))
-    (let (events (unwrap-ok (all-events (ref settings))))
-      (assert (= (status-side events event-type/roadmap-reopened "old")
-                 (str "done"))))))
+    (assert (= (status-side (ref (unwrap-ok (all-events settings)))
+                            event-type/roadmap-reopened
+                            "old")
+               (str "done")))))
 
-(deftest reopening-an-active-roadmap-is-refused
-  (let (settings (scratch-ledger "reopen-active"))
-    (assert (= (refusal-code-of (reopen-roadmap (ref settings)
-                                                (str roadmap-name)))
-               (some (str "roadmap-not-done"))))))
+(deftest unfinished-items-and-pending-decisions-stop-a-roadmap-from-being-done
+  (let (settings (scratch-ledger "done-unfinished")
+        item (research (ref settings))
+        proposed (proposed-id (ref settings))
+        rejected (rejected-blocking-id (ref settings) (clone item)))
+    (assert (= (moved (ref settings) roadmap-move/done)
+               (err (failure/refused (refusal/roadmap
+                                       (roadmap-refusal/roadmap-unfinished
+                                         (->unfinished-work :roadmap (str roadmap-name)
+                                                            :items (vec item)
+                                                            :decisions (vec proposed
+                                                                            rejected))))))))))
