@@ -1,0 +1,81 @@
+(use ledger/core/deps check-dep-change dep-change)
+(use ledger/model dep kind status)
+(use ledger/refusal dep-refusal refusal)
+(use support/items blocks-dep id-of snapshot-of work-item)
+
+(def layer-count 30)
+
+(defn closes? (deps item on)
+  (let (snapshot (snapshot-of (items-in (ref deps) item on) deps))
+    (match (check-dep-change (ref snapshot)
+                             (ref (blocks-dep item on))
+                             dep-change/add)
+      ((ok _) false)
+      ((err refused) (= refused (cycle-refusal item on))))))
+
+(defn cycle-refusal (item on)
+  (refusal/dep (dep-refusal/cycle (id-of item) (id-of on))))
+
+(defn items-in (deps item on)
+  (collect (map (iter (ids-in deps item on))
+             (fn (id)
+               (work-item (as-str id) kind/build status/open)))))
+
+(type ids-in
+  (fn ((ref (vec dep)) (ref str) (ref str))
+    (vec string)))
+
+(defn ids-in (deps item on)
+  (let (ids (vec (str item) (str on)))
+    (for-each deps
+      (fn (dep)
+        (push! ids (clone (:value (:item dep))))
+        (push! ids (clone (:value (:on dep))))))
+    (sort! ids)
+    (dedup! ids)
+    ids))
+
+(defn layered-deps ()
+  (let (deps (vec))
+    (for-each (range 1 layer-count)
+      (fn (layer)
+        (for-each (vec "a" "b")
+          (fn (side)
+            (push! deps
+                   (blocks-dep (as-str (layer-id layer side))
+                               (as-str (layer-id (dec layer) "a"))))
+            (push! deps
+                   (blocks-dep (as-str (layer-id layer side))
+                               (as-str (layer-id (dec layer) "b"))))))))
+    deps))
+
+(defn layer-id (layer side) (str "rm-" layer "-" side))
+
+(deftest an-item-blocking-itself-closes-a-cycle
+  (assert (closes? (vec) "rm-000a" "rm-000a")))
+
+(deftest a-two-edge-loop-closes-a-cycle
+  (assert (closes? (vec (blocks-dep "rm-000a" "rm-000b"))
+                   "rm-000b" "rm-000a")))
+
+(deftest a-three-edge-loop-closes-a-cycle
+  (assert (closes? (vec (blocks-dep "rm-000a" "rm-000b")
+                        (blocks-dep "rm-000b" "rm-000c"))
+                   "rm-000c" "rm-000a")))
+
+(deftest a-diamond-is-not-a-cycle
+  (assert (not (closes? (vec (blocks-dep "rm-000a" "rm-000b")
+                             (blocks-dep "rm-000a" "rm-000c")
+                             (blocks-dep "rm-000b" "rm-000d"))
+                        "rm-000c" "rm-000d"))))
+
+(deftest a-reversed-chain-edge-is-not-a-cycle
+  (assert (not (closes? (vec (blocks-dep "rm-000a" "rm-000b"))
+                        "rm-000a" "rm-000c"))))
+
+(deftest a-deep-layered-graph-is-searched-once-per-item
+  (let (deps (layered-deps)
+        top (layer-id (dec layer-count) "a")
+        bottom (layer-id 0 "a"))
+    (assert (not (closes? (clone deps) "rm-new" (as-str top))))
+    (assert (closes? deps (as-str bottom) (as-str top)))))

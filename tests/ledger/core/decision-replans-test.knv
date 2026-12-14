@@ -2,14 +2,16 @@
                   decision-status kind status)
 
 (use ledger/model/decisions decision)
-(use ledger/model/notice-kinds ->notice-kind)
-(use ledger/model/decision-notices ->decision-notice)
+
+(use ledger/model/notices ->decision-notice ->notice-kind
+                          kind-notice)
 
 (use ledger/core/decision-replans notices-besides-replan
-                                  replan-due?)
+                                  replan-due? with-replan)
 
 (use support/decisions sample-decision)
 (use support/items snapshot-of work-item)
+(use ledger/core/actions action actor next-action)
 
 (type notified
   (fn (decision (ref str) (ref str))
@@ -30,6 +32,24 @@
 (defn snapshot-with-build (status)
   (snapshot-of (vec (work-item "rm-0001" kind/build status))
                (vec)))
+
+(defn notice-of (kind at)
+  (->decision-notice :decision (->decision-id :value (str "rm-d001"))
+                     :kind (->notice-kind :value (str kind))
+                     :count 1
+                     :notified-at (->timestamp :value (str at))))
+
+(type replan-line
+  (fn ((ref decision)) next-action))
+
+(defn replan-line (decision)
+  (clone (unwrap (first (with-replan (vec)
+                                     (ref (snapshot-of (vec (work-item
+                                                              "rm-0001"
+                                                              kind/build
+                                                              status/open))
+                                                       (vec)))
+                                     decision)))))
 
 (deftest a-rejected-decision-that-holds-an-open-item-awaits-a-replan
   (assert (replan-due? (ref (snapshot-with-build status/open))
@@ -54,3 +74,27 @@
   (assert (= (len (notices-besides-replan
                     (ref (notified (rejected-holding-build) "ask" "t1"))))
              1)))
+
+(deftest a-due-replan-adds-the-managers-replan-line
+  (let (planned (replan-line (ref (rejected-holding-build))))
+    (assert (= (:action planned) action/replan))
+    (assert (= (:actor planned) actor/manager))
+    (assert (= (:notice planned) none))))
+
+(deftest a-replan-line-without-a-replan-notice-shows-an-unsent-one
+  (let (decision (assoc (rejected-holding-build)
+                        :notices (vec (notice-of "ask" "t1"))))
+    (assert (= (:kind-notice (replan-line (ref decision)))
+               (some kind-notice/unsent)))))
+
+(deftest a-replan-line-shows-the-replan-notice-of-its-decision
+  (let (decision (assoc (rejected-holding-build)
+                        :notices (vec (notice-of "ask" "t1")
+                                      (notice-of "replan" "t2"))))
+    (assert (= (:kind-notice (replan-line (ref decision)))
+               (some (kind-notice/sent (notice-of "replan" "t2")))))))
+
+(deftest a-replan-that-is-not-due-leaves-the-actions
+  (assert (empty? (with-replan (vec)
+                               (ref (snapshot-of (vec) (vec)))
+                               (ref (rejected-holding-build))))))
