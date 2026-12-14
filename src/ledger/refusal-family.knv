@@ -1,63 +1,74 @@
 (module
-  "Defines `defrefusals`, which turns one declaration per refusal of a family into the family's enum, its code text and its declarations.")
+  "Defines `defrefusals`, which turns one declaration per refusal of a family into the family's enum, its code text, its explanations and its declarations.")
 
 (use prelude/macros header-shape map-list)
+(use code empty? first list prepend rest symbol)
 
-(use code empty? first list prepend rest string symbol
-          symbol-name value-eq)
+(use ledger/refusal-clause case-of checked-clause code-of
+                           commands-of explanation-head-of
+                           family-named fields-of meaning-of
+                           payload-of says?)
 
 (use ledger/refusal-declaration declared)
+(use ledger/refusal-explanations explained)
 
 (export defrefusals)
 
 (defmacro defrefusals (family clauses ...)
   "Defines the enum `family-refusal`, `family-code-text`, which gives a case's
-  code, and `family-declarations`, which lists each case's catalog row and
-  commands in declaration order. A clause `(case (type ...) meaning (commands
-  \"command\" ...))` declares one refusal whose code is the case's name. A
-  clause `(nested family)` holds a refusal of another family, under the case
-  `family`, with that family's code."
-  (template (do
-              (defenum (unquote (family-named family "-refusal"))
-                (splice (map-list clauses enum-case)))
-              (defn (unquote (family-named family "-code-text")) (refused)
-                (match refused (splice (map-list clauses code-arm))))
-              (defn (unquote (family-named family "-declarations")) ()
-                (vec (splice (map-list (declared-clauses clauses)
-                                       declaration)))))))
+  code, `family-refusal->explanation`, which gives a case's sentence and the
+  values it names, and `family-declarations`, which lists each case's catalog
+  row and commands in declaration order. A clause `(case ((name type) ...)
+  meaning (commands \"command\" ...) (says message field ...))` declares one
+  refusal whose code is the case's name. Its message and fields read the
+  payload by name. `(explained-by explanation)` in place of `says` gives the
+  whole explanation."
+  (definitions family (map-list clauses checked-clause)))
+
+(def definitions
+  (fn (family clauses)
+    (template
+      (do
+        (defenum (unquote (family-named family "" "-refusal"))
+          (splice (map-list clauses enum-case)))
+        (defn (unquote (family-named family "" "-code-text")) (refused)
+          (match refused (splice (map-list clauses code-arm))))
+        (defn (unquote (family-named family "" "-refusal->explanation")) (refused)
+          (match refused (splice (map-list clauses explanation-arm))))
+        (defn (unquote (family-named family "" "-declarations")) ()
+          (vec (splice (map-list clauses declaration))))))))
 
 (header-shape (defrefusals family))
 
-(def declared-clauses
-  (fn (clauses)
-    (cond
-      ((empty? clauses) (list))
-      ((nested? (first clauses))
-       (declared-clauses (rest clauses)))
-      (else (prepend (first clauses)
-                     (declared-clauses (rest clauses)))))))
-
 (def enum-case
   (fn (clause)
-    (cond
-      ((nested? clause)
-       (list (nested-family clause)
-             (family-named (nested-family clause) "-refusal")))
-      ((empty? (payload-of clause)) (first clause))
-      (else (prepend (first clause) (payload-of clause))))))
+    (if (empty? (payload-of clause))
+      (case-of clause)
+      (prepend (case-of clause)
+               (map-list (payload-of clause) payload-type)))))
 
 (def code-arm
   (fn (clause)
-    (cond
-      ((nested? clause)
-       (template (((unquote (nested-family clause)) refused)
-                  ((unquote (family-named (nested-family clause) "-code-text"))
-                   refused))))
-      ((empty? (payload-of clause))
-       (list (first clause) (code-of clause)))
-      (else (list (prepend (first clause)
-                           (wildcards (first clause) (payload-of clause)))
-                  (code-of clause))))))
+    (if (empty? (payload-of clause))
+      (list (case-of clause) (code-of clause))
+      (list (prepend (case-of clause)
+                     (wildcards (case-of clause) (payload-of clause)))
+            (code-of clause)))))
+
+(def explanation-arm
+  (fn (clause)
+    (if (empty? (payload-of clause))
+      (list (case-of clause) (explanation clause))
+      (list (prepend (case-of clause)
+                     (map-list (payload-of clause) payload-name))
+            (explanation clause)))))
+
+(def explanation
+  (fn (clause)
+    (if (says? clause)
+      (template (explained (unquote (explanation-head-of clause))
+                           (vec (splice (fields-of clause)))))
+      (explanation-head-of clause))))
 
 (def wildcards
   (fn (case payload)
@@ -72,28 +83,8 @@
                         (unquote (meaning-of clause))
                         (vec (splice (commands-of clause)))))))
 
-(def nested?
-  (fn (clause)
-    (value-eq (symbol-name (first clause)) "nested")))
+(def payload-name
+  (fn (entry) (first entry)))
 
-(def nested-family
-  (fn (clause) (first (rest clause))))
-
-(def family-named
-  (fn (family suffix)
-    (symbol family (string (symbol-name family) suffix))))
-
-(def code-of
-  (fn (clause)
-    (symbol-name (first clause))))
-
-(def payload-of
-  (fn (clause) (first (rest clause))))
-
-(def meaning-of
-  (fn (clause)
-    (first (rest (rest clause)))))
-
-(def commands-of
-  (fn (clause)
-    (rest (first (rest (rest (rest clause)))))))
+(def payload-type
+  (fn (entry) (first (rest entry))))
