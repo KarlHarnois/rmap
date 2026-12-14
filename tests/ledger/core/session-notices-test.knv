@@ -1,0 +1,68 @@
+(use ledger/model ->item-id ->session ->timestamp)
+(use ledger/model/sessions ->named-session ->session-id)
+(use ledger/model/notices ->notice-kind)
+
+(use ledger/refusal delivery-refusal refusal
+                    session-refusal)
+
+(use ledger/core/session-notices check-session-notice-manager
+                                 ended-session-named
+                                 next-session-notice)
+
+(defn first-notice ()
+  (next-session-notice (ref none)
+                       (ref (found-session (some (at-time "t0"))))
+                       (->notice-kind :value (str "unpushed-commits"))
+                       (named "mgr")
+                       (at-time "t1")))
+
+(defn found-session (ended-at)
+  (->named-session :id (->session-id :value 7)
+                   :session (named "build-a")
+                   :item (->item-id :value (str "rm-0001"))
+                   :ended-at ended-at))
+
+(defn named (name)
+  (->session :name (str name)))
+
+(defn at-time (text)
+  (->timestamp :value (str text)))
+
+(deftest an-ended-session-takes-a-notice
+  (assert (= (ended-session-named (ref (named "build-a"))
+                                  (some (found-session (some (at-time "t0")))))
+             (ok (found-session (some (at-time "t0")))))))
+
+(deftest a-live-session-is-refused
+  (assert (= (ended-session-named (ref (named "build-a"))
+                                  (some (found-session none)))
+             (err (refusal/session (session-refusal/session-not-ended (named "build-a")))))))
+
+(deftest an-unknown-session-is-refused
+  (assert (= (ended-session-named (ref (named "nobody")) none)
+             (err (refusal/session (session-refusal/session-not-found (named "nobody")))))))
+
+(deftest the-manager-is-sent-a-session-notice
+  (assert (ok? (check-session-notice-manager (ref (named "mgr"))
+                                             (ref (named "mgr"))))))
+
+(deftest a-session-notice-to-another-session-is-refused
+  (assert (= (unwrap-err (check-session-notice-manager (ref (named "mgr"))
+                                                       (ref (named "other"))))
+             (refusal/delivery (delivery-refusal/notice-not-manager (named "other"))))))
+
+(deftest a-first-notice-counts-one-on-the-session
+  (let (notice (first-notice))
+    (assert (= (:count notice) 1))
+    (assert (= (:session-id notice) (->session-id :value 7)))
+    (assert (= (:manager notice) (named "mgr")))))
+
+(deftest a-later-notice-counts-on-from-the-earlier-one
+  (let (later (next-session-notice (ref (some (first-notice)))
+                                   (ref (found-session (some (at-time "t0"))))
+                                   (->notice-kind :value (str
+                                                           "unpushed-commits"))
+                                   (named "mgr")
+                                   (at-time "t2")))
+    (assert (= (:count later) 2))
+    (assert (= (:notified-at later) (at-time "t2")))))

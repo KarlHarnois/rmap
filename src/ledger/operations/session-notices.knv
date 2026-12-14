@@ -1,0 +1,87 @@
+(module
+  "Records that the roadmap's manager was sent a notice of some kind about an ended session, whatever the status of the session's item, in one transaction with its event, and shows the session's item.")
+
+(use ledger/model roadmap-id session snapshot)
+(use ledger/model/sessions named-session session-notice)
+(use ledger/core/notice-kinds notice-kind-of)
+(use ledger/core/snapshot existing)
+
+(use ledger/core/session-notices check-session-notice-manager
+                                 ended-session-named
+                                 next-session-notice)
+
+(use ledger/session-notice-events session-notified)
+
+(use ledger/sqlite/session-notices latest-session-named
+                                   save-session-notice
+                                   session-notice-of)
+
+(use ledger/operations/snapshot load-snapshot)
+(use ledger/operations/items detail-within item-detail)
+(use ledger/operations/managers manager-of)
+
+(use ledger/operations/transaction in-transaction now record
+                                   settings transaction)
+
+(use ledger/sqlite/connection connection)
+(use ledger/failure failure)
+
+(export notify-session)
+
+(type notify-session
+  (fn ((ref settings) session session string)
+    (result item-detail failure)))
+
+(defn notify-session (settings name notified kind)
+  (in-transaction settings
+    (fn (transaction)
+      (let (connection (ref (:connection transaction)))
+        (let-try (snapshot (load-snapshot connection)
+                  ended (notified-session connection
+                                          (ref snapshot)
+                                          (ref name)
+                                          (ref notified))
+                  owner (existing (ref snapshot)
+                                  (ref (:item ended)))
+                  parsed (notice-kind-of (as-str kind))
+                  earlier (session-notice-of connection
+                                             (ref (:id ended))
+                                             (ref parsed))
+                  _ (store-notice transaction
+                                  (ref (:roadmap-id owner))
+                                  (ref earlier)
+                                  (next-session-notice (ref earlier)
+                                                       (ref ended)
+                                                       parsed
+                                                       notified
+                                                       (now transaction))))
+          (detail-within connection (ref (:item ended))))))))
+
+(type notified-session
+  (fn ((ref connection)
+       (ref snapshot)
+       (ref session)
+       (ref session))
+    (result named-session failure)))
+
+(defn notified-session (connection snapshot name notified)
+  (let-try (found (latest-session-named connection name)
+            ended (ended-session-named name found)
+            owner (existing snapshot (ref (:item ended)))
+            manager (manager-of snapshot (ref owner))
+            _ (check-session-notice-manager (ref manager) notified))
+    (ok ended)))
+
+(type store-notice
+  (fn ((ref transaction)
+       (ref roadmap-id)
+       (ref (option session-notice))
+       session-notice)
+    (result unit failure)))
+
+(defn store-notice (transaction roadmap earlier notice)
+  (let-try (_ (save-session-notice (ref (:connection transaction))
+                                   (ref notice))
+            _ (record transaction
+                      (session-notified roadmap earlier (ref notice))))
+    (ok (do))))
