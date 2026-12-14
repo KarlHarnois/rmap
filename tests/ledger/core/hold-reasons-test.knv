@@ -4,13 +4,13 @@
 (use ledger/core/index index-of)
 (use ledger/core/hold-reasons slot-freeing-hold? with-holds)
 
-(use support/items blocks-dep child-of claimed
-                   decision-block-on epic-item
-                   external-blocker-on snapshot-of
-                   work-item)
+(use support/items blocking-reach blocks-dep child-of
+                   claimed epic-item external-blocker-on
+                   snapshot-of work-item)
 
 (use ledger/core/actions action actor planned)
-(use support/decisions sample-decision)
+(use support/decisions sample-decision with-decisions)
+(use ledger/model/roadmap-pauses roadmap-pause)
 (use support/design-reviews stop-in)
 
 (defn after-item-in (status)
@@ -71,9 +71,10 @@
   (held-in (lone-snapshot item) decisions item normal))
 
 (defn held-in (snapshot decisions item normal)
-  (with-holds (ref snapshot)
-              (ref (index-of (ref snapshot)))
-              decisions item normal))
+  (let (holding (with-decisions (clone snapshot) (ref decisions)))
+    (with-holds (ref holding)
+                (ref (index-of (ref holding)))
+                item normal)))
 
 (defn lone-snapshot (item)
   (snapshot-of (vec (clone item)) (vec)))
@@ -115,19 +116,19 @@
 (deftest a-proposed-blocking-decision-holds-a-started-item
   (let (snapshot (assoc (snapshot-of (vec (dispatched-build))
                                      (vec))
-                        :decision-blocks (vec (decision-block-on
-                                                "rm-d1"
-                                                "rm-0001"
-                                                decision-status/proposed))))
+                        :decision-reaches (vec (blocking-reach
+                                                 "rm-d1"
+                                                 "rm-0001"
+                                                 decision-status/proposed))))
     (assert (held-first? snapshot))))
 
 (deftest an-accepted-blocking-decision-holds-nothing
   (let (snapshot (assoc (snapshot-of (vec (dispatched-build))
                                      (vec))
-                        :decision-blocks (vec (decision-block-on
-                                                "rm-d1"
-                                                "rm-0001"
-                                                decision-status/accepted))))
+                        :decision-reaches (vec (blocking-reach
+                                                 "rm-d1"
+                                                 "rm-0001"
+                                                 decision-status/accepted))))
     (assert (not (held-first? snapshot)))))
 
 (deftest a-wait-names-the-decisions-it-is-given
@@ -262,3 +263,11 @@
                                  (ref item)
                                  (one-action action/fix)))
                (vec action/wait)))))
+
+(deftest a-waits-blockage-names-only-what-holds-the-item
+  (let (reasons (first-reasons (after-item-in status/open) (vec)))
+    (assert (= (blocker-names reasons)
+               (vec (str "rm-0002"))))
+    (assert (= (:pause reasons) roadmap-pause/not-paused))
+    (assert (none? (:capacity reasons)))
+    (assert (none? (:exclusive reasons)))))
