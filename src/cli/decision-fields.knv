@@ -1,34 +1,26 @@
 (module
-  "Lists what a decision shows in JSON, in the table of decisions and in its detail. Its JSON also carries the columns of its delivery to the manager, and, except in the export, its options, the items it blocks and the notices about it.")
+  "Lists what a decision shows in JSON, in the table of decisions and in its detail. Its JSON also carries the columns of its delivery to the manager, and its detail tells whether the manager has read it, which a ruling's detail tells too.")
 
 (use ledger/api case-name)
 
-(use ledger/api/decision decision-status-names
-                         with-delivery-columns)
+(use ledger/api/decision decision-status-names delivery
+                         notice with-delivery-columns)
 
-(use cli/output-fields joined-fields record->json
-                       records->json)
+(use cli/output-fields record->json)
 
 (use cli/field-kinds json-cell json-entries-field json-field
                      shown text-cell)
 
-(use cli/cells delivery-cell ids->json item-ids-cell
-               notice-cell optional-decision-id-cell
-               optional-item-id-cell optional-text-cell
-               optional-time-cell text-cell-of time-cell)
+(use cli/cells cell item-ids-cell optional-decision-id-cell
+               optional-head-cell optional-item-id-cell
+               optional-text-cell optional-time-cell
+               text-cell-of time-cell)
 
 (use cli/decision-outcome-fields outcome->json
                                  recommendation->json)
 
-(use cli/decision-option-fields option-fields)
-(use cli/notice-fields decision-notice-fields)
-
-(export decision->json decision-detail-fields
-        decision-fields decision-record->json
-        decision-with-links-fields)
-
-(def decision-with-links-fields
-  (joined-fields (vec (ref decision-fields) (ref linked-record-fields))))
+(export decision-detail-fields decision-fields
+        decision-record->json delivery-cell notice-cell)
 
 (def decision-fields
   (vec (shown "id" "ID" id-cell)
@@ -49,11 +41,6 @@
        (shown "title" "TITLE" title-cell)
        (json-entries-field delivery-entries)))
 
-(def linked-record-fields
-  (vec (json-field "options" options->json)
-       (json-field "blocks" blocks->json)
-       (json-field "notices" notices->json)))
-
 (def decision-detail-fields
   (vec (text-cell "roadmap" roadmap-cell)
        (text-cell "status" status-cell)
@@ -67,11 +54,31 @@
        (text-cell "manager read" manager-read-cell)
        (text-cell "last notice" last-notice-cell)))
 
-(defn decision->json (decision)
-  (record->json (ref decision-with-links-fields) decision))
-
 (defn decision-record->json (decision)
   (record->json (ref decision-fields) decision))
+
+(type delivery-cell
+  (fn ((ref delivery)) cell))
+
+(defn delivery-cell (delivery)
+  (match delivery
+    (not-due cell/blank)
+    ((unread awaited)
+     (cell/text (str "not yet, deliver to " (:name (:manager awaited)))))
+    ((read reading)
+     (cell/text (str "read by "
+                     (:name (:session reading))
+                     " at "
+                     (:value (:at reading)))))))
+
+(type notice-cell
+  (fn ((ref delivery)) cell))
+
+(defn notice-cell (delivery)
+  (match delivery
+    (not-due cell/blank)
+    ((unread awaited) (sent-cell (ref (:notice awaited))))
+    ((read reading) (sent-cell (ref (:notice reading))))))
 
 (defn delivery-entries (decision)
   (with-delivery-columns (vec)
@@ -108,8 +115,7 @@
   (optional-decision-id-cell (ref (:superseded-by decision))))
 
 (defn head-cell (decision)
-  (optional-text-cell (ref (map-some (clone (:head decision))
-                             (fn (head) (clone (:sha head)))))))
+  (optional-head-cell (ref (:head decision))))
 
 (defn asked-cell (decision)
   (optional-time-cell (ref (:asked-at decision))))
@@ -129,13 +135,10 @@
 (defn last-notice-cell (decision)
   (notice-cell (ref (:delivery decision))))
 
-(defn options->json (decision)
-  (records->json (ref option-fields)
-                 (ref (:options decision))))
+(type sent-cell
+  (fn ((ref notice)) cell))
 
-(defn blocks->json (decision)
-  (ids->json (ref (:blocks decision))))
-
-(defn notices->json (decision)
-  (records->json (ref decision-notice-fields)
-                 (ref (:notices decision))))
+(defn sent-cell (notice)
+  (match notice
+    (unsent (cell/text (str "none")))
+    ((sent at) (time-cell at))))
