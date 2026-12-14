@@ -1,0 +1,57 @@
+(use ledger/model decision-status)
+(use ledger/operations/transaction connect)
+(use ledger/operations/decisions propose-decision)
+(use ledger/sqlite/decision-blocks insert-block)
+
+(use ledger/sqlite/item-decisions all-reaches
+                                  reaches-raised-by)
+
+(use support/decisions proposal-in proposed-id)
+(use support/item-drafts research)
+(use support/ledger roadmap-name scratch-ledger)
+
+(defn raised-blocking-id (settings raiser blocked)
+  (clone (:id (unwrap-ok (propose-decision settings
+                                           (assoc (proposal-in roadmap-name)
+                                                  :item (some (clone raiser))
+                                                  :blocks (vec blocked)))))))
+
+(deftest a-reach-carries-its-decisions-status-and-blocked-items
+  (let (settings (scratch-ledger "decision-reach-blocks")
+        decision (proposed-id (ref settings))
+        item (research (ref settings))
+        connection (unwrap-ok (connect (ref settings)))
+        _ (unwrap-ok (insert-block (ref connection)
+                                   (ref decision)
+                                   (ref item)))
+        reach (unwrap (first (unwrap-ok (all-reaches (ref connection))))))
+    (assert (= (:decision reach) decision))
+    (assert (= (:status reach) decision-status/proposed))
+    (assert (= (:raised-by reach) none))
+    (assert (= (:blocks reach) (vec item)))))
+
+(deftest a-decision-that-blocks-nothing-reaches-no-blocked-item
+  (let (settings (scratch-ledger "decision-reach-empty")
+        _ (proposed-id (ref settings))
+        connection (unwrap-ok (connect (ref settings)))
+        reach (unwrap (first (unwrap-ok (all-reaches (ref connection))))))
+    (assert (empty? (:blocks reach)))))
+
+(deftest reaches-raised-by-keeps-only-the-items-own-decisions-with-their-blocks
+  (let (settings (scratch-ledger "decision-reach-raised")
+        raiser (research (ref settings))
+        other (research (ref settings))
+        blocked (research (ref settings))
+        own (raised-blocking-id (ref settings)
+                                (ref raiser)
+                                (clone blocked))
+        _ (raised-blocking-id (ref settings)
+                              (ref other)
+                              (clone blocked))
+        connection (unwrap-ok (connect (ref settings)))
+        reaches (unwrap-ok (reaches-raised-by (ref connection) (ref raiser)))
+        reach (unwrap (first (ref reaches))))
+    (assert (= (len reaches) 1))
+    (assert (= (:decision reach) own))
+    (assert (= (:raised-by reach) (some raiser)))
+    (assert (= (:blocks reach) (vec blocked)))))

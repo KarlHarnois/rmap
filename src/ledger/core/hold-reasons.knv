@@ -1,8 +1,8 @@
 (module
-  "States the one rule for what holds an item while it waits, and replaces a held item's actions with a wait that names what holds it.")
+  "States the one rule for what holds an item while it waits: an unfinished item it comes after, an uncleared external blocker on it or its epic, and the decisions that hold it. Every decision that holds an item makes rmap next list a wait, but a decision the item raised is its own work in progress, so only the decisions that block it free its capacity slot. Replaces a held item's actions with a wait that names what holds it.")
 
-(use ledger/model ->blockage blockage decision-id item
-                  snapshot)
+(use ledger/model ->blockage blockage decision-id
+                  external-blocker item item-id snapshot)
 
 (use ledger/model/roadmap-pauses roadmap-pause)
 (use ledger/core/index ledger-index)
@@ -12,11 +12,14 @@
                                 holding-decisions)
 
 (use ledger/core/external-blockers blocking-external-blockers)
-(use ledger/core/unblocked unblocked?)
-(use ledger/model/decisions decision)
 (use ledger/core/actions next-action planned-wait)
 
 (export slot-freeing-hold? with-holds)
+
+(defstruct hold
+  :blockers (vec item-id)
+  :decisions (vec decision-id)
+  :external-blockers (vec external-blocker))
 
 (type slot-freeing-hold?
   (fn ((ref snapshot)
@@ -25,20 +28,19 @@
     bool))
 
 (defn slot-freeing-hold? (snapshot index item)
-  (not (unblocked? (ref (hold-reasons snapshot index item
-                                      (blocking-decisions snapshot item))))))
+  (held? (ref (hold-reasons snapshot index item
+                            (blocking-decisions snapshot item)))))
 
 (type with-holds
   (fn ((ref snapshot)
        (ref ledger-index)
-       (ref (vec decision))
        (ref item)
        (vec next-action))
     (vec next-action)))
 
-(defn with-holds (snapshot index decisions item actions)
+(defn with-holds (snapshot index item actions)
   (held-by (hold-reasons snapshot index item
-                         (holding-decisions decisions item))
+                         (holding-decisions snapshot item))
            actions))
 
 (type hold-reasons
@@ -46,22 +48,37 @@
        (ref ledger-index)
        (ref item)
        (vec decision-id))
-    blockage))
+    hold))
 
 (defn hold-reasons (snapshot index item decisions)
-  (->blockage :pause roadmap-pause/not-paused
-              :blockers (waiting-blockers snapshot index item)
-              :dropped-blockers (vec)
-              :decisions decisions
-              :capacity none
-              :external-blockers (blocking-external-blockers snapshot item)
-              :exclusive none))
+  (->hold :blockers (waiting-blockers snapshot index item)
+          :decisions decisions
+          :external-blockers (blocking-external-blockers snapshot item)))
 
 (type held-by
-  (fn (blockage (vec next-action))
+  (fn (hold (vec next-action))
     (vec next-action)))
 
-(defn held-by (reasons actions)
-  (if (unblocked? (ref reasons))
-    actions
-    (vec (planned-wait reasons))))
+(defn held-by (hold actions)
+  (if (held? (ref hold))
+    (vec (planned-wait (hold->blockage (ref hold))))
+    actions))
+
+(type held? (fn ((ref hold)) bool))
+
+(defn held? (hold)
+  (not (and (empty? (:blockers hold))
+            (empty? (:decisions hold))
+            (empty? (:external-blockers hold)))))
+
+(type hold->blockage
+  (fn ((ref hold)) blockage))
+
+(defn hold->blockage (hold)
+  (->blockage :pause roadmap-pause/not-paused
+              :blockers (clone (:blockers hold))
+              :dropped-blockers (vec)
+              :decisions (clone (:decisions hold))
+              :capacity none
+              :external-blockers (clone (:external-blockers hold))
+              :exclusive none))
