@@ -1,0 +1,92 @@
+(use ledger/model item kind status)
+
+(use cli/item-fields item->json item-fields
+                     item-record-fields session-fields)
+
+(use cli/output-fields record->json)
+(use cli/record-sections records-table records-text)
+(use json/value field json->text null?)
+(use support/items claimed work-item work-session-named)
+
+(defn item-text-field (key)
+  (-> (item->json (ref (work-item "rm-0001" kind/build status/open)))
+      (field key)
+      unwrap json->text unwrap))
+
+(defn item-field (item key)
+  (-> (item->json (ref item))
+      (field key)
+      unwrap))
+
+(defn session-text (key)
+  (-> (record->json (ref session-fields)
+                    (ref (assoc (work-session-named "s1") :base none)))
+      (field key)
+      unwrap json->text))
+
+(deftest an-item-names-its-roadmap
+  (assert (= (item-text-field "roadmap") (str "road"))))
+
+(deftest an-item-keeps-its-roadmap-id
+  (assert (= (item-text-field "roadmap_id") (str "rm-road"))))
+
+(deftest an-item-without-a-description-prints-null
+  (assert (null? (ref (item-field (work-item "rm-0001" kind/build status/open)
+                                  "description")))))
+
+(deftest an-item-prints-its-description
+  (let (item (assoc (work-item "rm-0001" kind/build status/open)
+                    :description (some (str "a spec"))))
+    (assert (= (json->text (ref (item-field item "description")))
+               (some (str "a spec"))))))
+
+(deftest a-claimed-item-names-its-claimant-and-its-session
+  (let (item (claimed (work-item "rm-0001" kind/build status/dispatched)))
+    (assert (= (json->text (ref (item-field (clone item) "claimed_by")))
+               (some (str "worker"))))
+    (assert (= (-> (item-field item "session")
+                   (field "name")
+                   unwrap json->text)
+               (some (str "worker"))))))
+
+(deftest an-unclaimed-item-prints-a-null-session
+  (assert (null? (ref (item-field (work-item "rm-0001" kind/build status/open)
+                                  "session")))))
+
+(deftest an-item-record-keeps-its-claimant-but-not-its-session
+  (let (item (claimed (work-item "rm-0001" kind/build status/dispatched))
+        record (record->json (ref item-record-fields) (ref item)))
+    (assert (= (json->text (ref (unwrap (field record "claimed_by"))))
+               (some (str "worker"))))
+    (assert (none? (field record "session")))))
+
+(deftest a-session-prints-each-of-its-columns
+  (assert (= (session-text "name")
+             (some (str "s1"))))
+  (assert (= (session-text "kind")
+             (some (str "work"))))
+  (assert (= (session-text "runtime")
+             (some (str "ringleader"))))
+  (assert (= (session-text "branch")
+             (some (str "s1"))))
+  (assert (= (session-text "started_at")
+             (some (str "2026-01-01T00:00:00Z")))))
+
+(deftest a-session-without-a-base-prints-a-null-base
+  (assert (null? (ref (unwrap (field (record->json (ref session-fields)
+                                                   (ref (assoc (work-session-named
+                                                                 "s1")
+                                                               :base none)))
+                                     "base"))))))
+
+(deftest items-print-as-a-table-under-a-header
+  (assert (= (records-table
+               (ref item-fields)
+               (ref (vec (work-item "rm-0001" kind/build status/open))))
+             (str "ID       ROADMAP  KIND   STATUS  PRIORITY  TITLE\nrm-0001  road     build  open    0         work"))))
+
+(deftest an-empty-item-list-says-so
+  (assert (= (records-text "No items."
+                           (ref item-fields)
+                           (ref (the (vec item) (vec))))
+             (str "No items."))))

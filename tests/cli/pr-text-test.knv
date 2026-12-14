@@ -1,15 +1,18 @@
-(use support/shas first-sha)
+(use support/shas first-sha second-sha)
 
 (use support/factories/pull-requests a-pull-request
                                      a-review)
 
 (use ledger/api pr-reply)
-(use ledger/model ->item-id ->session ->timestamp)
+
+(use ledger/model ->item-id ->session ->timestamp kind
+                  status)
+
 (use ledger/model/sessions ->session-id)
-(use ledger/model kind status)
 (use support/items claimed work-item)
 
-(use ledger/model/pull-requests ->head ->pr-number
+(use ledger/model/pull-requests ->carried-review ->carry-id
+                                ->head ->pr-number
                                 ->recorded-head
                                 ->recorded-review
                                 ->review-id review-kind
@@ -17,6 +20,7 @@
 
 (use cli/pr-text pr-reply->text pull-request-text)
 (use ledger/model/dismissals ->dismissal)
+(use ledger/model/carries ->carried-verdicts ->carry)
 
 (def dismissals-table
   (str "Dismissed reviews:\n  REVIEW  REVIEWER  HEAD                                      DISMISSED BY  DISMISSED AT          REASON\n  1       r1        "
@@ -47,6 +51,39 @@
          :dismissal (some (->dismissal :by (->session :name (str "m1"))
                                        :at (->timestamp :value (str "2026-01-04T00:00:00Z"))
                                        :reason (str "the finding is wrong")))))
+
+(defn carried ()
+  (->carried-verdicts
+    :carry (->carry :id (->carry-id :value 4)
+                    :item (->item-id :value (str "rm-0001"))
+                    :from (->head :sha (str first-sha))
+                    :to (->head :sha (str second-sha))
+                    :reason (str "clean merge")
+                    :actor (str "controller")
+                    :created-at (->timestamp :value (str
+                                                      "2026-01-04T00:00:00Z")))
+    :item (claimed (work-item "rm-0001" kind/build status/in-review))
+    :pull-request (assoc (a-pull-request)
+                         :head (->head :sha (str second-sha))
+                         :reviews (vec (review-at 1 first-sha none)
+                                       (review-at 2
+                                                  second-sha
+                                                  (some (carried-mark)))))
+    :copied-reviews (vec (review-at 2 second-sha (some (carried-mark))))
+    :copied-verdicts (vec)))
+
+(defn review-at (id sha carried)
+  (assoc (a-review)
+         :id (->review-id :value id)
+         :session-id (->session-id :value 2)
+         :head (->head :sha (str sha))
+         :carried carried))
+
+(defn carried-mark ()
+  (->carried-review :carry (->carry-id :value 4)
+                    :source (->review-id :value 1)
+                    :from (->head :sha (str first-sha))
+                    :reason (str "clean merge")))
 
 (deftest a-pull-request-without-reviews-is-not-approved
   (assert (= (pull-request-text (ref (pull-request-with (vec))))
@@ -95,3 +132,10 @@
                         :head (->head :sha (str "2222222222222222222222222222222222222222")))
         text (pull-request-text (ref (pull-request-with (vec old-head)))))
     (assert (contains? text "the finding is wrong"))))
+
+(deftest a-carry-sentence-counts-what-it-carried-and-names-both-heads
+  (assert (starts-with? (as-str (pr-reply->text (pr-reply/carried (carried))))
+                        (as-str (str "Carried 1 review and 0 criterion verdicts of rm-0001 from "
+                                     first-sha " to "
+                                     second-sha
+                                     " (carry 4): clean merge. ")))))

@@ -1,0 +1,140 @@
+(module
+  "Lists what an item shows with what holds it back: the export's item record with whether it is ready and its blockage, an item that `rmap ready` lists as blocked, and in text each reason a blockage holds an item back, one line each.")
+
+(use json/value bool->json)
+(use ledger/api roadmap-pause)
+(use ledger/api/item blockage exclusive-hold)
+(use cli/output-fields record-entries)
+
+(use cli/field-kinds json-entries-field json-field
+                     text-cell)
+
+(use cli/cells cell)
+(use cli/record-sections record-value-lines)
+(use cli/item-fields item->json item-record-fields)
+(use cli/blockage-fields blockage-fields)
+
+(export blockage-reasons blocked-item-fields
+        exported-item-fields)
+
+(def blockage-reason-fields
+  (vec (text-cell "paused" paused-reason)
+       (text-cell "blockers" blockers-reason)
+       (text-cell "dropped" dropped-reason)
+       (text-cell "decisions" decisions-reason)
+       (text-cell "exclusive" exclusive-reason)
+       (text-cell "external" external-reason)
+       (text-cell "capacity" capacity-reason)))
+
+(def exported-item-fields
+  (vec (json-entries-field exported-item-entries)
+       (json-field "ready" ready->json)
+       (json-entries-field exported-blockage-entries)))
+
+(def blocked-item-fields
+  (vec (json-entries-field blockage-entries)
+       (json-field "item" blocked-item->json)))
+
+(type blockage-reasons
+  (fn ((ref blockage)) string))
+
+(defn blockage-reasons (blockage)
+  (record-value-lines (ref blockage-reason-fields) blockage))
+
+(defn exported-item-entries (record)
+  (record-entries (ref item-record-fields)
+                  (ref (:exported-item record))))
+
+(defn ready->json (record)
+  (bool->json (:item-ready record)))
+
+(defn exported-blockage-entries (record)
+  (record-entries (ref blockage-fields)
+                  (ref (:item-blockage record))))
+
+(defn blockage-entries (blocked)
+  (record-entries (ref blockage-fields)
+                  (ref (some (clone (:blockage blocked))))))
+
+(defn blocked-item->json (blocked)
+  (item->json (ref (:item blocked))))
+
+(defn paused-reason (blockage)
+  (if (= (:pause blockage) roadmap-pause/paused)
+    (cell/text (str "paused"))
+    cell/blank))
+
+(defn blockers-reason (blockage)
+  (waits-on-cell "waits on "
+                 (id-texts (ref (:blockers blockage)))))
+
+(defn dropped-reason (blockage)
+  (waits-on-cell "waits on dropped "
+                 (id-texts (ref (:dropped-blockers blockage)))))
+
+(defn decisions-reason (blockage)
+  (waits-on-cell "waits on decisions "
+                 (collect (map (iter (:decisions blockage))
+                            (fn (id) (clone (:value id)))))))
+
+(type waits-on-cell
+  (fn ((ref str) (vec string)) cell))
+
+(defn waits-on-cell (label texts)
+  (if (empty? texts)
+    cell/blank
+    (cell/text (str label (join texts ", ")))))
+
+(type exclusive-reason
+  (fn ((ref blockage)) cell))
+
+(defn exclusive-reason (blockage)
+  (match (ref (:exclusive blockage))
+    ((some hold) (cell/text (exclusive-line hold)))
+    (none cell/blank)))
+
+(defn exclusive-line (hold)
+  (match hold
+    ((exclusive-hold/held-by item)
+     (str "waits for exclusive "
+          (:value (:id item))
+          " in "
+          (:roadmap-name item)))
+    ((exclusive-hold/waits-on item ids)
+     (str "exclusive "
+          (:value (:id item))
+          " waits for in-progress "
+          (join (id-texts ids) ", ")))))
+
+(defn id-texts (ids)
+  (collect (map (iter ids)
+             (fn (id) (clone (:value id))))))
+
+(defn external-reason (blockage)
+  (lines-cell (collect (map (iter (:external-blockers blockage))
+                         (fn (blocker)
+                           (str "waits on external "
+                                (:value (:id blocker))
+                                ": "
+                                (:text blocker)))))))
+
+(type lines-cell
+  (fn ((vec string)) cell))
+
+(defn lines-cell (lines)
+  (if (empty? lines)
+    cell/blank
+    (cell/text (join lines "\n"))))
+
+(type capacity-reason
+  (fn ((ref blockage)) cell))
+
+(defn capacity-reason (blockage)
+  (match (ref (:capacity blockage))
+    ((some capacity)
+     (cell/text (str "at capacity: "
+                     (:active capacity)
+                     " of "
+                     (:max-active capacity)
+                     " active")))
+    (none cell/blank)))

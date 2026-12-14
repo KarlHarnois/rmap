@@ -1,0 +1,127 @@
+(use support/factories/findings a-finding)
+(use support/factories/pull-requests a-review)
+
+(use json/value copy-of field json->int json->items
+                json->text null?)
+
+(use ledger/model/sessions ->session-id)
+
+(use ledger/model/findings ->finding-id finding-kind
+                           finding-place)
+
+(use ledger/model/pull-requests ->review-id verdict)
+
+(use cli/finding-fields finding-fields
+                        finding-record-fields)
+
+(use cli/review-finding findings-of review-findings)
+(use cli/output-fields records->json)
+(use cli/record-sections records-section)
+
+(defn findings->json (review)
+  (records->json (ref finding-fields)
+                 (ref (findings-of review))))
+
+(defn review-findings->json (reviews)
+  (records->json (ref finding-record-fields)
+                 (ref (review-findings reviews))))
+
+(defn findings-section (heading reviews)
+  (records-section heading
+                   (ref finding-fields)
+                   (ref (review-findings reviews))))
+
+(defn finding-at (id place)
+  (assoc (a-finding)
+         :kind finding-kind/blocking
+         :id (->finding-id :value id)
+         :place place
+         :text (str "expiry")))
+
+(defn review-with (findings)
+  (assoc (a-review)
+         :id (->review-id :value 3)
+         :session-id (->session-id :value 5)
+         :verdict verdict/changes
+         :findings findings))
+
+(defn only-item (array)
+  (let (items (unwrap (json->items (ref array))))
+    (copy-of (unwrap (first items)))))
+
+(defn text-of (object key)
+  (json->text (ref (unwrap (field object key)))))
+
+(defn int-of (object key)
+  (json->int (ref (unwrap (field object key)))))
+
+(defn kinded-finding (id kind place text)
+  (assoc (a-finding)
+         :id (->finding-id :value id)
+         :kind kind
+         :place place
+         :text (str text)))
+
+(deftest a-finding-at-a-line-gives-its-file-and-line
+  (let (array (findings->json (ref (review-with (vec (finding-at 7
+                                                                 (finding-place/at-line
+                                                                   (str "src/a.knv")
+                                                                   12))))))
+        finding (only-item array))
+    (assert (= (int-of finding "id") (some 7)))
+    (assert (= (text-of finding "kind")
+               (some (str "blocking"))))
+    (assert (= (text-of finding "file")
+               (some (str "src/a.knv"))))
+    (assert (= (int-of finding "line") (some 12)))
+    (assert (= (text-of finding "text")
+               (some (str "expiry"))))))
+
+(deftest a-finding-in-a-file-has-a-null-line
+  (let (array (findings->json (ref (review-with (vec (finding-at 7
+                                                                 (finding-place/in-file
+                                                                   (str "README.md")))))))
+        finding (only-item array))
+    (assert (= (text-of finding "file")
+               (some (str "README.md"))))
+    (assert (null? (ref (unwrap (field finding "line")))))))
+
+(deftest an-unplaced-finding-has-a-null-file-and-line
+  (let (array (findings->json (ref (review-with (vec (finding-at 7
+                                                                 finding-place/unplaced)))))
+        finding (only-item array))
+    (assert (null? (ref (unwrap (field finding "file")))))
+    (assert (null? (ref (unwrap (field finding "line")))))))
+
+(deftest an-exported-finding-names-its-review
+  (let (array (review-findings->json (ref (vec (review-with (vec (finding-at 7
+                                                                             finding-place/unplaced))))))
+        finding (only-item array))
+    (assert (= (int-of finding "review_id") (some 3)))
+    (assert (= (int-of finding "id") (some 7)))))
+
+(deftest reviews-without-findings-print-no-section
+  (assert (= (findings-section "Findings"
+                               (ref (vec (review-with (vec)))))
+             (str ""))))
+
+(deftest each-finding-prints-its-review-kind-place-and-text
+  (let (reviews (vec (review-with
+                       (vec (kinded-finding
+                              7 finding-kind/blocking
+                              (finding-place/at-line (str "src/a.knv") 12)
+                              "expiry")
+                            (kinded-finding 8
+                                            finding-kind/non-blocking
+                                            (finding-place/in-file (str "README.md"))
+                                            "typo")
+                            (kinded-finding 9
+                                            finding-kind/non-blocking
+                                            finding-place/unplaced
+                                            "naming")))))
+    (assert (= (findings-section "Findings" (ref reviews))
+               (str "\n\nFindings:\n"
+                    "  REVIEW  ID  KIND          FILE       LINE  TEXT    REBUTS  REBUTTAL\n"
+                    "  3       7   blocking      src/a.knv  12    expiry  -       -\n"
+                    "  3       8   non-blocking  README.md  -     typo    -       -\n"
+                    "  3       9   non-blocking  -          -     naming  -       -")))))

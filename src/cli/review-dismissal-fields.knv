@@ -1,45 +1,75 @@
 (module
-  "Lists what a review shows about dismissals in JSON and in text: who dismissed it, when and why, and the dismissed reviews it accepted.")
+  "Lists what a review shows about dismissals in JSON and in text: who dismissed it, when and why, and the dismissed reviews it accepted. The export lists each accepted dismissal as a record of its own.")
 
-(use json/value json text->json)
-(use ledger/api/delivery review)
-(use cli/output-fields ->json-part ->text-part output-field)
-(use cli/dismissal-text accepted-dismissals-text)
+(use ledger/api/delivery review review-id)
+(use cli/field-kinds json-cell text-cell)
+(use cli/cells cell joined-cell text-cell-of)
 
-(export review-dismissal-fields)
+(export accepted-dismissal-fields review-accepted-dismissals
+        review-dismissal-fields)
 
 (def review-dismissal-fields
-  (vec (output-field/json-only (->json-part :key (str "dismissed_at")
-                                            :value dismissed-at->json))
-       (output-field/json-only (->json-part :key (str "dismissed_by")
-                                            :value dismissed-by->json))
-       (output-field/json-only (->json-part :key (str "dismissal_reason")
-                                            :value dismissal-reason->json))
-       (output-field/text-only (->text-part :header (str "ACCEPTS DISMISSAL")
-                                            :cell accepted-dismissals-text))))
+  (vec (json-cell "dismissed_at" dismissed-at-cell)
+       (json-cell "dismissed_by" dismissed-by-cell)
+       (json-cell "dismissal_reason" dismissal-reason-cell)
+       (text-cell "ACCEPTS DISMISSAL" accepted-cell)))
 
-(type dismissed-at->json
-  (fn ((ref review)) json))
+(def accepted-dismissal-fields
+  (vec (json-cell "review_id" accepting-review-cell)
+       (json-cell "dismissed_review_id" dismissed-review-cell)))
 
-(defn dismissed-at->json (review)
+(defstruct accepted-dismissal
+  :review review-id
+  :dismissed review-id)
+
+(type review-accepted-dismissals
+  (fn ((ref (vec review)))
+    (vec accepted-dismissal)))
+
+(defn review-accepted-dismissals (reviews)
+  (let (records (vec))
+    (for-each reviews
+      (fn (review)
+        (for-each (:accepted-dismissals review)
+          (fn (dismissed)
+            (push! records
+                   (->accepted-dismissal :review (clone (:id review))
+                                         :dismissed (clone dismissed)))))))
+    records))
+
+(type dismissed-at-cell
+  (fn ((ref review)) cell))
+
+(defn dismissed-at-cell (review)
   (match (ref (:dismissal review))
-    ((some dismissal)
-     (text->json (as-str (:value (:at dismissal)))))
-    (none json/null)))
+    ((some dismissal) (text-cell-of (:value (:at dismissal))))
+    (none cell/blank)))
 
-(type dismissed-by->json
-  (fn ((ref review)) json))
+(type dismissed-by-cell
+  (fn ((ref review)) cell))
 
-(defn dismissed-by->json (review)
+(defn dismissed-by-cell (review)
   (match (ref (:dismissal review))
-    ((some dismissal)
-     (text->json (as-str (:name (:by dismissal)))))
-    (none json/null)))
+    ((some dismissal) (text-cell-of (:name (:by dismissal))))
+    (none cell/blank)))
 
-(type dismissal-reason->json
-  (fn ((ref review)) json))
+(type dismissal-reason-cell
+  (fn ((ref review)) cell))
 
-(defn dismissal-reason->json (review)
+(defn dismissal-reason-cell (review)
   (match (ref (:dismissal review))
-    ((some dismissal) (text->json (as-str (:reason dismissal))))
-    (none json/null)))
+    ((some dismissal) (text-cell-of (:reason dismissal)))
+    (none cell/blank)))
+
+(type accepted-cell
+  (fn ((ref review)) cell))
+
+(defn accepted-cell (review)
+  (joined-cell (collect (map (iter (:accepted-dismissals review))
+                          (fn (id) (str (:value id)))))))
+
+(defn accepting-review-cell (record)
+  (cell/number (:value (:review record))))
+
+(defn dismissed-review-cell (record)
+  (cell/number (:value (:dismissed record))))
