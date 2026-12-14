@@ -5,8 +5,11 @@
 
 (use support/pr-commands report-build-as)
 (use support/shas first-sha)
-(use support/decision-commands document-file)
-(use support/next-entries text-of)
+
+(use support/decision-commands added-build-on
+                               proposal-reply)
+
+(use support/next-entries only-action-of text-of)
 
 (defstruct two-roadmaps
   :database string
@@ -16,7 +19,7 @@
 (defstruct roadmap-work
   :build string
   :decision string
-  :options string)
+  :option-ids string)
 
 (defn two-roadmaps (name)
   (let (database (initialized-database name))
@@ -35,26 +38,14 @@
     (succeeded (ref (report-build-as (ref database)
                                      build session "done"
                                      (vec "--pr" pr "--head" first-sha))))
-    (let (proposal (run-rmap (clone database)
-                             (vec "decision" "propose"
-                                  "--roadmap" roadmap
-                                  "--file"
-                                  (as-str (document-file (str "e2e-next-scopes-"
-                                                              roadmap))))))
-      (succeeded (ref proposal))
+    (let (proposal (proposal-reply database roadmap
+                                   (str "e2e-next-scopes-" roadmap)))
       (->roadmap-work :build build
                       :decision (text-at (ref proposal) "decision" "id")
-                      :options (option-ids (ref proposal))))))
+                      :option-ids (option-ids (ref proposal))))))
 
 (defn claimed-build (database roadmap session)
-  (let (build (text-at
-                (ref (run-rmap
-                       (clone database)
-                       (vec "item" "add" "--roadmap" roadmap
-                            "--title" "b" "--kind" "build"
-                            "--description" "a spec"
-                            "--criterion" "a criterion")))
-                "item" "id"))
+  (let (build (added-build-on (clone database) roadmap))
     (succeeded (ref (run-rmap
                       database
                       (vec "item" "claim" (as-str build) "--session" session))))
@@ -85,18 +76,13 @@
                                       "next" "--taken-by"
                                       actor scope value)))))
 
-(defn only-action (entry)
-  (let (actions (unwrap (json->items (unwrap (field entry "actions")))))
-    (assert (= (len actions) 1))
-    (copy-of (unwrap (first actions)))))
-
 (deftest taken-by-controller-with-a-roadmap-lists-only-its-controller-lines-in-json
   (let (ledger (two-roadmaps "e2e-next-scopes-controller-json")
         entries (next-json (ref (:database ledger))
                            "controller" "--roadmap" "a"))
     (assert (= (len entries) 1))
     (let (entry (copy-of (unwrap (first entries)))
-          action (only-action (ref entry)))
+          action (only-action-of (ref entry)))
       (assert (= (text-of (ref entry) "item")
                  (clone (:build (:first ledger)))))
       (assert (= (text-of (ref entry) "roadmap")
@@ -120,7 +106,7 @@
                            "manager" "--manager" "m2"))
     (assert (= (len entries) 1))
     (let (entry (copy-of (unwrap (first entries)))
-          action (only-action (ref entry)))
+          action (only-action-of (ref entry)))
       (assert (= (text-of (ref entry) "decision")
                  (clone (:decision (:second ledger)))))
       (assert (= (text-of (ref entry) "roadmap")
@@ -138,5 +124,5 @@
                (str "ask  manager  -  "
                     (:decision work)
                     "  Where do sessions live? (options: "
-                    (:options work)
+                    (:option-ids work)
                     ")\n")))))
