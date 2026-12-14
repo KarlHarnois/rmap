@@ -1,67 +1,72 @@
 (module
-  "Pauses a roadmap and resumes it.")
+  "Moves a roadmap between active, paused and done, and refuses a move its status or its unfinished work forbids.")
 
-(use ledger/model roadmap-status)
-(use ledger/model/events event-type)
-(use ledger/refusal refusal roadmap-refusal)
+(use ledger/model roadmap)
+(use ledger/model/roadmap-moves ->moved-roadmap)
+(use ledger/refusal refusal)
 (use ledger/roadmap-events roadmap-status-changed)
+(use ledger/sqlite/connection connection)
 (use ledger/sqlite/roadmaps update-roadmap-status)
+(use ledger/operations/snapshot load-snapshot)
+
+(use ledger/sqlite/decisions ->decision-filter
+                             decisions-matching)
+
 (use ledger/operations/lookups roadmap-required)
 (use ledger/operations/transaction in-transaction record)
+
+(use ledger/core/roadmap-moves move-condition
+                               move-event-type move-refusal
+                               moved-status
+                               unfinished-refusal)
+
 (use ledger/failure failure)
 
-(export pause-roadmap resume-roadmap)
+(export change-roadmap-status)
 
-(defenum status-change
-  pause
-  resume)
-
-(defn pause-roadmap (settings name)
-  (change-status settings (as-str name) status-change/pause))
-
-(defn resume-roadmap (settings name)
-  (change-status settings (as-str name) status-change/resume))
-
-(defn change-status (settings name change)
+(defn change-roadmap-status (settings name change)
   (in-transaction settings
     (fn (transaction)
       (apply-status-change transaction (ref name) change))))
 
 (defn apply-status-change (transaction name change)
   (let-try (before (roadmap-required (ref (:connection transaction)) name)
-            _ (check-status-change before change))
-    (let (after (assoc (clone before) :status (target-status change)))
+            _ (check-move (ref (:connection transaction))
+                          (ref before)
+                          change))
+    (let (after (assoc (clone before) :status (moved-status change)))
       (let-try (_ (update-roadmap-status (ref (:connection transaction))
                                          (ref after))
                 _ (record transaction
                           (roadmap-status-changed (ref before)
                                                   (ref after)
-                                                  (event-type-of change))))
-        (ok after)))))
+                                                  (move-event-type change))))
+        (ok (->moved-roadmap :move change :roadmap after))))))
 
-(defn target-status (change)
-  (match change
-    (pause roadmap-status/paused)
-    (resume roadmap-status/active)))
+(defn check-move (connection roadmap change)
+  (match (move-refusal roadmap change)
+    ((some refused) (refuse refused))
+    (none (check-finished connection roadmap change))))
 
-(defn event-type-of (change)
-  (match change
-    (pause event-type/roadmap-paused)
-    (resume event-type/roadmap-resumed)))
+(defn check-finished (connection roadmap change)
+  (match (move-condition change)
+    (status-only (ok (do)))
+    (no-unfinished-work (check-unfinished-work connection roadmap))))
 
-(defn check-status-change (roadmap change)
-  (match change
-    (pause (check-pause roadmap))
-    (resume (check-resume roadmap))))
+(type check-unfinished-work
+  (fn ((ref connection) (ref roadmap))
+    (result unit failure)))
 
-(defn check-pause (roadmap)
-  (if (= (:status roadmap) roadmap-status/paused)
-    (err (failure/refused (refusal/roadmap (roadmap-refusal/roadmap-already-paused
-                                             (clone (:name roadmap))))))
-    (ok (do))))
+(defn check-unfinished-work (connection roadmap)
+  (let-try (snapshot (load-snapshot connection)
+            decisions (decisions-matching connection
+                                          (ref (->decision-filter
+                                                 :roadmap-id (some (clone (:id roadmap)))
+                                                 :status none
+                                                 :item none))))
+    (match (unfinished-refusal (ref snapshot) (ref decisions) roadmap)
+      ((some refused) (refuse refused))
+      (none (ok (do))))))
 
-(defn check-resume (roadmap)
-  (if (= (:status roadmap) roadmap-status/paused)
-    (ok (do))
-    (err (failure/refused (refusal/roadmap (roadmap-refusal/roadmap-not-paused
-                                             (clone (:name roadmap))))))))
+(defn refuse (refused)
+  (err (failure/refused (refusal/roadmap refused))))

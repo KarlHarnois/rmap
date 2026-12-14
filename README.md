@@ -56,7 +56,7 @@ Commands:
   stats               Show each roadmap's progress and pace
   pause               Pause a roadmap
   resume              Resume a paused roadmap
-  roadmap             Change a roadmap's settings
+  roadmap             Change a roadmap's settings or status
   decision            Propose, settle and read decisions
   ruling              Record and read rulings
   settled             List the accepted decisions and live rulings
