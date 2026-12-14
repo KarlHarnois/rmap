@@ -1,0 +1,41 @@
+(use json/value copy-of field json->bool json->int
+                json->items)
+
+(use support/export-builds merged-build moved-head-build)
+(use support/export-json listed record-text)
+(use support/export-ledger export-reply)
+(use support/pr-commands first-criterion-id)
+(use support/rmap database-with-roadmap)
+
+(defn exported-pull-request-of (document id)
+  (unwrap (map-some (find (iter (listed (copy-of document) "pull_requests"))
+                      (fn (record)
+                        (= (record-text record "item") (clone id))))
+                    copy-of)))
+
+(defn criteria-met? (record)
+  (unwrap (json->bool (ref (unwrap (field (copy-of record) "criteria_met"))))))
+
+(defn unmet-criteria (record)
+  (collect (map (iter (unwrap (json->items (ref (unwrap (field
+                                                          (copy-of record)
+                                                          "unmet_criteria"))))))
+                (fn (entry) (unwrap (json->int entry))))))
+
+(deftest a-build-met-on-its-head-exports-its-criteria-met
+  (let (database (database-with-roadmap "e2e-export-criteria-met")
+        id (merged-build (clone database))
+        document (:json (export-reply database))
+        record (exported-pull-request-of document id))
+    (assert (criteria-met? (ref record)))
+    (assert (empty? (unmet-criteria (ref record))))))
+
+(deftest a-criterion-met-only-on-an-older-head-exports-as-unmet
+  (let (database (database-with-roadmap "e2e-export-criteria-unmet")
+        id (moved-head-build (clone database))
+        criterion (first-criterion-id (clone database) (clone id))
+        document (:json (export-reply database))
+        record (exported-pull-request-of document id))
+    (assert (not (criteria-met? (ref record))))
+    (assert (= (unmet-criteria (ref record))
+               (vec criterion)))))
