@@ -1,0 +1,81 @@
+(module
+  "Fails the test when the binary refuses a command with a code that the ledger's table does not list for that command.")
+
+(use json/value field json json->text)
+
+(use ledger/api command-refusals refusal-catalog
+                refusals-of-command)
+
+(export assert-listed-refusal with-listed-refusal)
+
+(defn with-listed-refusal (args reply)
+  (assert-listed-refusal (ref args)
+                         (ref (:json reply)))
+  reply)
+
+(type assert-listed-refusal
+  (fn ((ref (vec string)) (ref json))
+    unit))
+
+(defn assert-listed-refusal (args output)
+  (match (refusal-code output)
+    ((some code) (assert (listed-for? args (ref code))))
+    (none (do))))
+
+(defn refusal-code (json)
+  (let-try (error (field json "error")
+            code (field error "code")
+            text (json->text code))
+    (if (refusal-code? (as-str text))
+      (some text)
+      none)))
+
+(type refusal-code?
+  (fn ((ref str)) bool))
+
+(defn refusal-code? (code)
+  (any? (iter (refusal-catalog))
+    (fn (description)
+      (= (as-str (:code description)) code))))
+
+(type listed-for?
+  (fn ((ref (vec string)) (ref string))
+    bool))
+
+(defn listed-for? (args code)
+  (match (command-entry args)
+    ((some entry) (lists-code? (ref entry) code))
+    (none false)))
+
+(type lists-code?
+  (fn ((ref command-refusals) (ref string))
+    bool))
+
+(defn lists-code? (entry code)
+  (any? (iter (:refusals entry))
+    (fn (description)
+      (= (ref (:code description)) code))))
+
+(type command-entry
+  (fn ((ref (vec string)))
+    (option command-refusals)))
+
+(defn command-entry (args)
+  (let (words (command-words args))
+    (match (refusals-of-command (as-str (leading-words (ref words) 2)))
+      ((some entry) (some entry))
+      (none (refusals-of-command (as-str (leading-words (ref words) 1)))))))
+
+(defn command-words (args)
+  (collect (map (take-while (iter args)
+                  (fn (arg)
+                    (not (starts-with? (as-str arg) "-"))))
+                clone)))
+
+(type leading-words
+  (fn ((ref (vec string)) int) string))
+
+(defn leading-words (words count)
+  (join (collect (map (take (iter words) (convert count))
+                      clone))
+        " "))
