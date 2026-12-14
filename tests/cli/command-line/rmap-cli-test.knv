@@ -1,5 +1,13 @@
-(use knave-commandant output-stream)
-(use support/command-lines early-exit-of)
+(use knave-commandant command-spec output-stream
+                      switch-state)
+
+(use cli/command-line/rmap-cli rmap-spec)
+
+(use support/command-lines early-exit-of json-switch-of
+                           refused-with? same-request?)
+
+(def built-in-letters
+  (vec (char "h") (char "V")))
 
 (defn unwrapped-help-of (words)
   (join (collect (split (as-str (help-text-of words)) "\n"))
@@ -7,6 +15,43 @@
 
 (defn help-text-of (words)
   (clone (:text (unwrap (early-exit-of words)))))
+
+(type shared-letter-routes
+  (fn ((ref command-spec) (vec char) string)
+    (vec string)))
+
+(defn shared-letter-routes (spec inherited route)
+  (let (letters (letters-with inherited spec)
+        found (vec))
+    (if (distinct? (clone letters))
+      (do)
+      (push! found (clone route)))
+    (for-each (iter (:subcommands spec))
+      (fn (child)
+        (for-each (shared-letter-routes child
+                                        (clone letters)
+                                        (str route " " (:name child)))
+                  (fn (shared)
+                    (push! found (clone shared))))))
+    found))
+
+(defn letters-with (inherited spec)
+  (let (letters inherited)
+    (for-each (iter (:options spec))
+      (fn (option)
+        (push-short! (mut letters) option)))
+    letters))
+
+(defn push-short! (letters option)
+  (match (:short option)
+    ((some letter) (push! letters letter))
+    (none (do))))
+
+(defn distinct? (letters)
+  (let (unique (clone letters))
+    (sort! unique)
+    (dedup! unique)
+    (= (len unique) (len letters))))
 
 (deftest help-goes-to-standard-output
   (assert (= (:stream (unwrap (early-exit-of (vec "--help"))))
@@ -63,3 +108,34 @@
   (let (text (help-text-of (vec "item" "add" "--help")))
     (assert (contains? text "WHEN I run rmap stats"))
     (assert (contains? text "SHALL"))))
+
+(deftest the-short-json-flag-turns-json-on
+  (assert (= (json-switch-of (vec "-j" "list"))
+             (some switch-state/on))))
+
+(deftest the-short-roadmap-flag-gives-the-long-flags-request
+  (assert (same-request? (vec "ready" "-r" "pilot")
+                         (vec "ready" "--roadmap" "pilot"))))
+
+(deftest bundled-short-flags-read-as-each-flag
+  (assert (= (json-switch-of (vec "ready" "-jr" "pilot"))
+             (some switch-state/on)))
+  (assert (same-request? (vec "ready" "-jr" "pilot")
+                         (vec "ready" "--roadmap" "pilot"))))
+
+(deftest an-unassigned-short-letter-is-a-usage-error
+  (assert (refused-with? (vec "list" "-x") "unknown option `-x`")))
+
+(deftest a-switch-given-short-and-long-is-a-usage-error
+  (assert (refused-with? (vec "-j" "--json" "list")
+                         "given more than once")))
+
+(deftest command-help-shows-the-short-form-beside-the-long-one
+  (assert (contains? (help-text-of (vec "item" "add" "--help"))
+                     "-t, --title <TEXT>")))
+
+(deftest no-two-flags-of-one-route-share-a-letter
+  (assert (= (shared-letter-routes (ref (rmap-spec))
+                                   (clone built-in-letters)
+                                   (str "rmap"))
+             (the (vec string) (vec)))))
