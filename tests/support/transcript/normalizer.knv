@@ -1,0 +1,94 @@
+(use support/transcript/tokens token token-at token-length)
+
+(export ->normalizer normalized normalizer resolved)
+
+(def time-placeholder "<time>")
+
+(def scratch-placeholder "<scratch>")
+
+(defstruct normalizer
+  :ids (vec string)
+  :scratch-paths (vec string))
+
+(defn resolved (normalizer text)
+  (reduce (enumerate (iter (:ids normalizer))) (str text)
+    (fn (written entry)
+      (replaced (as-str written)
+                (as-str (id-placeholder (inc (first entry))
+                                        (char "-")))
+                (as-str (second entry))))))
+
+(defn normalized (normalizer text)
+  (let (without-scratch (without-scratch-paths (ref normalizer) text))
+    (normalized-tokens normalizer
+                       (collect (chars (as-str without-scratch))))))
+
+(defn without-scratch-paths (normalizer text)
+  (reduce (iter (:scratch-paths normalizer)) (str text)
+    (fn (written path)
+      (replaced (as-str written)
+                (as-str path)
+                scratch-placeholder))))
+
+(type replaced
+  (fn ((ref str) (ref str) (ref str))
+    string))
+
+(defn replaced (text from to)
+  (join (collect (split text from)) to))
+
+(defn normalized-tokens (normalizer characters)
+  (loop (index 0
+         ids (clone (:ids normalizer))
+         written (str ""))
+    (if (< index
+           (the int (convert (len characters))))
+      (let (token (token-at (ref characters) index)
+            known (with-token-id ids (ref token)))
+        (recur (+ index (token-length (ref token)))
+               (clone known)
+               (with-token written (ref token) (ref known))))
+      (pair (assoc normalizer :ids ids) written))))
+
+(type with-token-id
+  (fn ((vec string) (ref token))
+    (vec string)))
+
+(defn with-token-id (ids token)
+  (match token
+    ((generated-id id _) (with-id ids id))
+    (_ ids)))
+
+(type with-id
+  (fn ((vec string) (ref string))
+    (vec string)))
+
+(defn with-id (ids id)
+  (if (contains? (ref ids) (clone id))
+    ids
+    (let (known ids)
+      (push! known (clone id))
+      known)))
+
+(type with-token
+  (fn (string (ref token) (ref (vec string)))
+    string))
+
+(defn with-token (written token ids)
+  (let (text written)
+    (push! text (as-str (token-text token ids)))
+    text))
+
+(defn token-text (token ids)
+  (match token
+    ((generated-id id separator)
+     (id-placeholder (id-number ids id) separator))
+    ((timestamp _) (str time-placeholder))
+    ((plain character) (str character))))
+
+(defn id-placeholder (number separator)
+  (str "<id" separator number ">"))
+
+(defn id-number (ids id)
+  (inc (count (take-while (iter ids)
+                (fn (known) (not= known id))))))
