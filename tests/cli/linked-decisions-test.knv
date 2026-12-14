@@ -1,0 +1,65 @@
+(use json/value field json->int json->text null?)
+(use ledger/model decision-status)
+
+(use ledger/model/linked-decisions ->linked-decision
+                                   decision-link)
+
+(use cli/linked-decisions linked-decision->json
+                          linked-decisions-section)
+
+(use support/decisions sample-decision)
+
+(defn accepted-blocking ()
+  (let (decision (sample-decision decision-status/accepted))
+    (->linked-decision :link decision-link/blocks
+                       :chosen-option (map-some (last (ref (:options decision)))
+                                                clone)
+                       :decision decision)))
+
+(defn proposed-raised ()
+  (->linked-decision :link decision-link/raised
+                     :chosen-option none
+                     :decision (sample-decision decision-status/proposed)))
+
+(defn text-at (value key)
+  (json->text (ref (unwrap (field value key)))))
+
+(deftest a-linked-decision-names-its-link-next-to-its-own-fields
+  (let (value (linked-decision->json (ref (proposed-raised))))
+    (assert (= (text-at (ref value) "id")
+               (some (str "rm-d001"))))
+    (assert (= (text-at (ref value) "status")
+               (some (str "proposed"))))
+    (assert (= (text-at (ref value) "link")
+               (some (str "raised"))))
+    (assert (some? (field (ref value) "options")))))
+
+(deftest an-undecided-decision-has-a-null-chosen-option
+  (let (value (linked-decision->json (ref (proposed-raised))))
+    (assert (null? (ref (unwrap (field (ref value) "chosen_option")))))))
+
+(deftest an-accepted-decision-names-its-chosen-option
+  (let (value (linked-decision->json (ref (accepted-blocking)))
+        chosen (unwrap (field (ref value) "chosen_option")))
+    (assert (= (text-at (ref value) "link")
+               (some (str "blocks"))))
+    (assert (= (json->int (ref (unwrap (field (ref chosen) "number"))))
+               (some 2)))
+    (assert (= (text-at (ref chosen) "title")
+               (some (str "Redis"))))))
+
+(deftest each-decision-shows-its-link-status-and-options
+  (assert (= (linked-decisions-section (ref (vec (proposed-raised))))
+             (str "\n\nDecisions:\n"
+                  "  rm-d001  raised  proposed  Where do sessions live?\n"
+                  "     1. [o1] Postgres\n"
+                  "     2. [o2] Redis\n"
+                  "     chosen: -"))))
+
+(deftest an-accepted-decision-shows-the-chosen-option
+  (assert (contains? (linked-decisions-section (ref (vec (accepted-blocking))))
+                     "  rm-d001  blocks  accepted  Where do sessions live?\n     1. [o1] Postgres\n     2. [o2] Redis\n     chosen: 2. [o2] Redis")))
+
+(deftest no-linked-decision-prints-no-section
+  (assert (= (linked-decisions-section (ref (vec)))
+             (str ""))))
