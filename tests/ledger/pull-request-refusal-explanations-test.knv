@@ -1,11 +1,10 @@
 (use json/value copy-of json->int)
-(use ledger/model design-gate)
-(use ledger/model/pull-requests ->kind-approval)
-(use ledger/model ->item-id ->session status)
+(use ledger/model ->item-id ->session design-gate status)
 (use ledger/model/items review-kind)
 
 (use ledger/model/pull-requests ->approval ->head
-                                ->pr-number approval)
+                                ->kind-approval ->pr-number
+                                approval)
 
 (use ledger/pull-request-refusals pull-request-refusal)
 (use ledger/pull-request-refusal-explanations pull-request-refusal->explanation)
@@ -47,12 +46,11 @@
   (json->int (ref (unwrap (field-value refused key)))))
 
 (defn field-value (refused key)
-  (let (explanation (pull-request-refusal->explanation refused))
-    (match (find (:fields explanation)
-             (fn (field)
-               (= (as-str (:key field)) key)))
-      ((some field) (some (copy-of (ref (:value field)))))
-      (none none))))
+  (map-some (find (:fields (pull-request-refusal->explanation refused))
+              (fn (field)
+                (= (as-str (:key field)) key)))
+            (fn (field)
+              (copy-of (ref (:value field))))))
 
 (deftest a-change-request-names-the-reviewers-who-asked
   (assert (= (not-approved-message (approval-with (vec "r1")
@@ -89,9 +87,10 @@
              (str "the pull request is already at the head 1111"))))
 
 (deftest a-worker-review-names-the-worker
-  (assert (= (message-of (pull-request-refusal/reviewer-is-worker (->session
-                                                                    :name (str "w1"))))
-             (str "the reviewer w1 is a work or fix session of the item, live or ended"))))
+  (let (refused (pull-request-refusal/reviewer-is-worker (->session :name (str "w1"))))
+    (assert (= (message-of (clone refused))
+               (str "the reviewer w1 is a work or fix session of the item, live or ended")))
+    (assert (some? (field-value refused "reviewer")))))
 
 (deftest a-review-start-outside-in-review-names-the-status
   (assert (= (message-of (pull-request-refusal/review-not-in-review
@@ -133,17 +132,10 @@
              (some 2))))
 
 (deftest an-invalid-line-names-the-finding-and-the-line
-  (assert (= (int-field (pull-request-refusal/invalid-finding-line 7 0)
-                        "finding")
-             (some 7)))
-  (assert (= (int-field (pull-request-refusal/invalid-finding-line 7 0)
-                        "line")
-             (some 0))))
-
-(deftest a-reviewer-who-is-a-worker-is-named
-  (assert (some? (field-value (pull-request-refusal/reviewer-is-worker
-                                (->session :name (str "w1")))
-                              "reviewer"))))
+  (let (refused (pull-request-refusal/invalid-finding-line 7 0))
+    (assert (= (int-field (clone refused) "finding")
+               (some 7)))
+    (assert (= (int-field refused "line") (some 0)))))
 
 (deftest a-refusal-with-no-details-names-no-values
   (assert (empty? (:fields (pull-request-refusal->explanation
