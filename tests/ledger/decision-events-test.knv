@@ -2,7 +2,10 @@
                 json->text null?)
 
 (use ledger/model ->timestamp decision-status)
-(use ledger/model/decisions ->option-id ->outcome)
+
+(use ledger/model/decisions ->option-id ->outcome
+                            with-blocks with-status)
+
 (use ledger/model/events event-type)
 
 (use ledger/decision-events decision-accepted decision-asked
@@ -11,7 +14,8 @@
                             decision-rejected
                             decision-revised)
 
-(use support/decisions decision-id-of sample-decision)
+(use support/decision-reaches with-raiser)
+(use support/decisions decision-id-named sample-decision)
 (use support/items id-of)
 
 (defn proposed ()
@@ -76,8 +80,8 @@
     (assert (null? (ref (side payload "asked_at" "new"))))))
 
 (deftest a-proposal-records-its-options-and-blocks-as-context
-  (let (decision (assoc (proposed)
-                        :blocks (vec (id-of "rm-0002")))
+  (let (decision (-> (proposed)
+                     (with-blocks (vec (id-of "rm-0002"))))
         payload (copy-of (ref (:payload (decision-proposed (ref decision))))))
     (assert (= (context-count (ref payload) "options" "new") 2))
     (assert (= (context-count (ref payload) "options" "old") 0))
@@ -89,10 +93,11 @@
                (some (str "rm-0002"))))))
 
 (deftest a-proposal-event-names-the-decision-and-its-raising-item
-  (let (draft (decision-proposed (ref (assoc (proposed)
-                                             :item (some (id-of "rm-0001"))))))
+  (let (draft (decision-proposed (ref (-> (proposed)
+                                          (with-raiser (some (id-of
+                                                               "rm-0001")))))))
     (assert (= (:decision-id draft)
-               (some (decision-id-of "rm-d001"))))
+               (some (decision-id-named "rm-d001"))))
     (assert (= (:item-id draft)
                (some (id-of "rm-0001"))))
     (assert (= (:type draft) event-type/decision-proposed))))
@@ -136,14 +141,15 @@
 
 (deftest rejecting-records-the-status-reason-and-decider
   (let (before (proposed)
-        after (assoc (clone before)
-                     :status decision-status/rejected
-                     :outcome (some (->outcome :option none
-                                               :option-id none
-                                               :justification (str "Not now.")
-                                               :consequences none
-                                               :decided-by (str "owner")
-                                               :decided-at (settled-at))))
+        after (-> (clone before)
+                  (with-status decision-status/rejected)
+                  (assoc :outcome (some (->outcome :option none
+                                                   :option-id none
+                                                   :justification (str
+                                                                    "Not now.")
+                                                   :consequences none
+                                                   :decided-by (str "owner")
+                                                   :decided-at (settled-at)))))
         payload (copy-of (ref (:payload (decision-rejected (ref before)
                                                            (ref after))))))
     (assert (= (columns payload)
@@ -158,9 +164,10 @@
 
 (deftest deprecating-records-the-status-and-the-reason
   (let (before (sample-decision decision-status/accepted)
-        after (assoc (clone before)
-                     :status decision-status/deprecated
-                     :deprecation-reason (some (str "Replaced by ADR 12.")))
+        after (-> (clone before)
+                  (with-status decision-status/deprecated)
+                  (assoc :deprecation-reason (some (str
+                                                     "Replaced by ADR 12."))))
         payload (copy-of (ref (:payload (decision-deprecated (ref before)
                                                              (ref after))))))
     (assert (= (columns payload)
@@ -170,15 +177,16 @@
 
 (deftest accepting-records-its-outcome-and-the-superseded-decision
   (let (before (proposed)
-        after (assoc (clone before)
-                     :status decision-status/accepted
-                     :outcome (some (->outcome :option (some 2)
-                                               :option-id (some (->option-id
-                                                                  :value (str "o2")))
-                                               :justification (str "Fast.")
-                                               :consequences (some (str "Run Redis."))
-                                               :decided-by (str "owner")
-                                               :decided-at (settled-at))))
+        after (-> (clone before)
+                  (with-status decision-status/accepted)
+                  (assoc :outcome (some (->outcome :option (some 2)
+                                                   :option-id (some (->option-id
+                                                                      :value (str
+                                                                               "o2")))
+                                                   :justification (str "Fast.")
+                                                   :consequences (some (str "Run Redis."))
+                                                   :decided-by (str "owner")
+                                                   :decided-at (settled-at)))))
         target (sample-decision decision-status/rejected)
         payload (copy-of (ref (:payload (decision-accepted (ref before)
                                                            (ref after)
@@ -198,13 +206,13 @@
                (some (str "superseded"))))))
 
 (deftest accepting-records-the-block-takeover
-  (let (before (assoc (proposed)
-                      :blocks (vec (id-of "rm-0002")))
-        after (assoc (clone before)
-                     :status decision-status/accepted
-                     :blocks (vec (id-of "rm-0002") (id-of "rm-0003")))
-        target (assoc (sample-decision decision-status/accepted)
-                      :blocks (vec (id-of "rm-0003")))
+  (let (before (-> (proposed)
+                   (with-blocks (vec (id-of "rm-0002"))))
+        after (-> (clone before)
+                  (with-status decision-status/accepted)
+                  (with-blocks (vec (id-of "rm-0002") (id-of "rm-0003"))))
+        target (-> (sample-decision decision-status/accepted)
+                   (with-blocks (vec (id-of "rm-0003"))))
         payload (copy-of (ref (:payload (decision-accepted (ref before)
                                                            (ref after)
                                                            (some target)
@@ -226,7 +234,7 @@
 
 (deftest accepting-without-a-superseded-decision-leaves-the-key-out
   (let (before (proposed)
-        after (assoc (clone before) :status decision-status/accepted)
+        after (with-status (clone before) decision-status/accepted)
         payload (copy-of (ref (:payload (decision-accepted (ref before)
                                                            (ref after)
                                                            none
@@ -235,7 +243,7 @@
 
 (deftest a-revision-can-clear-what-it-supersedes
   (let (before (assoc (proposed)
-                      :supersedes (some (decision-id-of "rm-d000")))
+                      :supersedes (some (decision-id-named "rm-d000")))
         after (proposed)
         payload (revised-payload before after))
     (assert (= (columns payload)

@@ -1,3 +1,6 @@
+(use ledger/model/decisions decision-id-of
+                            decision-status-of)
+
 (use ledger/model/events event-type)
 (use ledger/api/decision ->acceptance option-choice)
 
@@ -40,8 +43,8 @@
 
 (deftest asking-a-settled-decision-is-refused
   (let (settings (scratch-ledger "decision-ask-frozen")
-        id (:id (accepted (ref settings)
-                          (proposed-id (ref settings)))))
+        id (decision-id-of (accepted (ref settings)
+                                     (proposed-id (ref settings)))))
     (assert (= (refusal-code-of (ask-decision (ref settings) (clone id)))
                (some (str "decision-frozen"))))))
 
@@ -52,7 +55,7 @@
                                              (clone id)
                                              (acceptance 2)))
         outcome (unwrap (clone (:outcome accepted))))
-    (assert (= (:status accepted) decision-status/accepted))
+    (assert (= (decision-status-of accepted) decision-status/accepted))
     (assert (= (:option outcome) (some 2)))
     (assert (= (:justification outcome) (str "Because.")))
     (assert (= (:consequences outcome)
@@ -76,7 +79,7 @@
                                              (clone id)
                                              (str "Not now.")))
         outcome (unwrap (clone (:outcome rejected))))
-    (assert (= (:status rejected) decision-status/rejected))
+    (assert (= (decision-status-of rejected) decision-status/rejected))
     (assert (= (:option outcome) none))
     (assert (= (:justification outcome) (str "Not now.")))
     (assert (= (:consequences outcome) none))
@@ -85,8 +88,8 @@
 
 (deftest rejecting-a-settled-decision-is-refused
   (let (settings (scratch-ledger "decision-reject-frozen")
-        id (:id (accepted (ref settings)
-                          (proposed-id (ref settings)))))
+        id (decision-id-of (accepted (ref settings)
+                                     (proposed-id (ref settings)))))
     (assert (= (refusal-code-of (reject-decision (ref settings)
                                                  (clone id)
                                                  (str "No.")))
@@ -94,12 +97,13 @@
 
 (deftest deprecating-records-the-reason
   (let (settings (scratch-ledger "decision-deprecate")
-        id (:id (accepted (ref settings)
-                          (proposed-id (ref settings))))
+        id (decision-id-of (accepted (ref settings)
+                                     (proposed-id (ref settings))))
         deprecated (unwrap-ok (deprecate-decision (ref settings)
                                                   (clone id)
                                                   (str "Replaced by ADR 12."))))
-    (assert (= (:status deprecated) decision-status/deprecated))
+    (assert (= (decision-status-of deprecated)
+               decision-status/deprecated))
     (assert (= (:deprecation-reason deprecated)
                (some (str "Replaced by ADR 12."))))
     (assert (= (last-event-type (ref settings))
@@ -116,27 +120,29 @@
 (deftest accepting-a-superseding-decision-supersedes-the-target-and-takes-its-blocks
   (let (settings (scratch-ledger "decision-supersede")
         item (research (ref settings))
-        target (clone (:id (unwrap-ok (propose-decision
-                                        (ref settings)
-                                        (assoc (proposal-in roadmap-name)
-                                               :blocks (vec (clone item)))))))
+        target (clone (decision-id-of (unwrap-ok (propose-decision
+                                                   (ref settings)
+                                                   (assoc (proposal-in
+                                                            roadmap-name)
+                                                          :blocks (vec (clone item)))))))
         _ (accepted (ref settings) (clone target))
-        replacing (clone (:id (unwrap-ok (propose-decision
-                                           (ref settings)
-                                           (assoc (proposal-in roadmap-name)
-                                                  :supersedes (some (clone target)))))))
+        replacing (clone (decision-id-of (unwrap-ok
+                                           (propose-decision
+                                             (ref settings)
+                                             (assoc (proposal-in roadmap-name)
+                                                    :supersedes (some (clone target)))))))
         accepted (unwrap-ok (accept-decision (ref settings)
                                              (clone replacing)
                                              (acceptance 2)))
         old (unwrap-ok (show-decision (ref settings) (clone target))))
-    (assert (= (:status old) decision-status/superseded))
+    (assert (= (decision-status-of old) decision-status/superseded))
     (assert (= (:superseded-by old)
                (some (clone replacing))))
     (assert (= (:supersedes accepted)
                (some (clone target))))
-    (assert (= (:blocks accepted)
+    (assert (= (:blocks (:reach accepted))
                (vec (clone item))))
-    (assert (empty? (:blocks old)))))
+    (assert (empty? (:blocks (:reach old))))))
 
 (deftest accepting-a-decision-that-supersedes-a-rejected-one-of-its-roadmap-supersedes-it
   (let (settings (scratch-ledger "decision-supersede-rejected")
@@ -147,48 +153,54 @@
         replacing (unwrap-ok (propose-decision (ref settings)
                                                (assoc (proposal-in roadmap-name)
                                                       :supersedes (some (clone target))))))
-    (assert (= (:status (accepted (ref settings)
-                                  (clone (:id replacing))))
+    (assert (= (decision-status-of (accepted (ref settings)
+                                             (clone (decision-id-of
+                                                      replacing))))
                decision-status/accepted))
-    (assert (= (:status (unwrap-ok (show-decision (ref settings) target)))
+    (assert (= (decision-status-of (unwrap-ok (show-decision (ref settings)
+                                                             target)))
                decision-status/superseded))))
 
 (deftest a-takeover-keeps-one-row-when-both-decisions-block-the-same-item
   (let (settings (scratch-ledger "decision-supersede-same-block")
         item (research (ref settings))
-        target (clone (:id (unwrap-ok (propose-decision
-                                        (ref settings)
-                                        (assoc (proposal-in roadmap-name)
-                                               :blocks (vec (clone item)))))))
+        target (clone (decision-id-of (unwrap-ok (propose-decision
+                                                   (ref settings)
+                                                   (assoc (proposal-in
+                                                            roadmap-name)
+                                                          :blocks (vec (clone item)))))))
         _ (accepted (ref settings) (clone target))
-        replacing (clone (:id (unwrap-ok (propose-decision
-                                           (ref settings)
-                                           (assoc (proposal-in roadmap-name)
-                                                  :blocks (vec (clone item))
-                                                  :supersedes (some (clone target)))))))
+        replacing (clone (decision-id-of (unwrap-ok
+                                           (propose-decision
+                                             (ref settings)
+                                             (assoc (proposal-in roadmap-name)
+                                                    :blocks (vec (clone item))
+                                                    :supersedes (some (clone target)))))))
         accepted (unwrap-ok (accept-decision (ref settings)
                                              (clone replacing)
                                              (acceptance 1))))
-    (assert (= (:blocks accepted)
+    (assert (= (:blocks (:reach accepted))
                (vec (clone item))))
-    (assert (= (:blocks (unwrap-ok (show-decision (ref settings)
-                                                  (clone replacing))))
+    (assert (= (:blocks (:reach (unwrap-ok (show-decision (ref settings)
+                                                          (clone replacing)))))
                (vec (clone item))))
-    (assert (empty? (:blocks (unwrap-ok (show-decision (ref settings)
-                                                       target)))))))
+    (assert (empty? (:blocks (:reach (unwrap-ok (show-decision (ref settings)
+                                                               target))))))))
 
 (deftest a-second-decision-cannot-supersede-the-same-target
   (let (settings (scratch-ledger "decision-supersede-twice")
-        target (:id (accepted (ref settings)
-                              (proposed-id (ref settings))))
-        first (clone (:id (unwrap-ok
-                            (propose-decision (ref settings)
-                                              (assoc (proposal-in roadmap-name)
-                                                     :supersedes (some (clone target)))))))
-        second (clone (:id (unwrap-ok (propose-decision
-                                        (ref settings)
-                                        (assoc (proposal-in roadmap-name)
-                                               :supersedes (some (clone target))))))))
+        target (decision-id-of (accepted (ref settings)
+                                         (proposed-id (ref settings))))
+        first (clone (decision-id-of (unwrap-ok (propose-decision
+                                                  (ref settings)
+                                                  (assoc
+                                                    (proposal-in roadmap-name)
+                                                    :supersedes (some (clone target)))))))
+        second (clone (decision-id-of (unwrap-ok (propose-decision
+                                                   (ref settings)
+                                                   (assoc
+                                                     (proposal-in roadmap-name)
+                                                     :supersedes (some (clone target))))))))
     (accepted (ref settings) (clone first))
     (assert (= (refusal-code-of (accept-decision (ref settings)
                                                  (clone second)
@@ -197,12 +209,13 @@
 
 (deftest a-target-deprecated-since-the-proposal-cannot-be-superseded
   (let (settings (scratch-ledger "decision-supersede-deprecated")
-        target (:id (accepted (ref settings)
-                              (proposed-id (ref settings))))
-        replacing (clone (:id (unwrap-ok (propose-decision
-                                           (ref settings)
-                                           (assoc (proposal-in roadmap-name)
-                                                  :supersedes (some (clone target))))))))
+        target (decision-id-of (accepted (ref settings)
+                                         (proposed-id (ref settings))))
+        replacing (clone (decision-id-of (unwrap-ok
+                                           (propose-decision
+                                             (ref settings)
+                                             (assoc (proposal-in roadmap-name)
+                                                    :supersedes (some (clone target))))))))
     (unwrap-ok (deprecate-decision (ref settings)
                                    (clone target)
                                    (str "Replaced.")))
