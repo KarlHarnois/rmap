@@ -14,9 +14,12 @@
                         run-rmap-text-in-utc)
 
 (use support/stats-json entries-in only-block stats-blocks)
+(use ledger/model ->timestamp timestamp->instant)
 
 (def proposal
   "{\"title\": \"Where do sessions live?\", \"context\": \"Sessions must survive a restart.\", \"options\": [{\"title\": \"Postgres\"}, {\"title\": \"Redis\"}], \"recommendation\": {\"option\": 1, \"reason\": \"Postgres already runs.\"}}")
+
+(def share-width (len " 0.00"))
 
 (defn merged-build (database)
   (let (id (build-id (ref database)))
@@ -185,3 +188,30 @@
       (assert (> (unwrap (json->float (unwrap (field (ref shares)
                                                      "reviewing"))))
                  0.0)))))
+
+(deftest each-block-carries-the-time-the-stats-were-computed-at
+  (let (block (only-block (ref (run-rmap-in-utc (database-with-roadmap
+                                                  "e2e-stats-computed-at")
+                                                (vec "stats"))))
+        computed-at (unwrap (json->text (unwrap (field (ref block)
+                                                       "computed_at")))))
+    (assert (some? (timestamp->instant (ref (->timestamp
+                                              :value computed-at)))))))
+
+(deftest the-text-names-the-phase-shares-in-stage-order
+  (let (database (database-with-roadmap "e2e-stats-phase-text"))
+    (build-reviewed-for-a-second (clone database))
+    (let (text (:stdout (run-rmap-text-in-utc
+                          (vec "--db" (as-str database) "stats")))
+          line (unwrap (find (lines (as-str text))
+                         (fn (line) (starts-with? line "phase shares: ")))))
+      (assert (= (collect (map (split (subs line 14 (len line)) ", ")
+                            (fn (share)
+                              (str (subs share 0
+                                         (- (len share) share-width))))))
+                 (vec (str "building")
+                      (str "awaiting review")
+                      (str "reviewing")
+                      (str "between reviews")
+                      (str "fixing")
+                      (str "merging")))))))
