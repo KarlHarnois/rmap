@@ -1,36 +1,34 @@
 (use ledger/model ->decision-id ->item-id ->park ->timestamp
                   decision-status kind parking status)
 
-(use ledger/model/decisions ->outcome)
+(use ledger/model/raised-asks ->raised-ask)
 (use ledger/model/sessions ->worker-start)
 (use ledger/model/park-marks park-mark)
 (use ledger/core/actions action planned)
 (use ledger/core/park-marks with-park-marks)
-(use support/factories/decisions a-decision)
 (use support/items work-item)
 
-(defn settled-raise (id decided-at)
-  (assoc (a-decision)
-         :id (->decision-id :value (str id))
-         :item (some (->item-id :value (str "rm-0001")))
+(defn settled-ask (id decided-at)
+  (assoc (open-ask id)
          :status decision-status/accepted
-         :asked-at (some (at "2026-01-02T00:00:00Z"))
-         :outcome (some (->outcome :option (some 1)
-                                   :option-id none
-                                   :justification (str "")
-                                   :consequences none
-                                   :decided-by (str "owner")
-                                   :decided-at (at decided-at)))))
+         :decided-at (some (at decided-at))))
+
+(defn open-ask (id)
+  (->raised-ask :decision (->decision-id :value (str id))
+                :item (->item-id :value (str "rm-0001"))
+                :status decision-status/proposed
+                :asked-at (at "2026-01-02T00:00:00Z")
+                :decided-at none))
 
 (defn started-at (text)
   (vec (->worker-start :item (->item-id :value (str "rm-0001"))
                        :started-at (at text))))
 
-(defn marks-of (item decisions starts)
+(defn marks-of (item asks starts)
   (collect (map (iter (with-park-marks (vec (planned action/work none none)
                                             (planned action/wait none none))
                                        (ref item)
-                                       (ref decisions)
+                                       (ref asks)
                                        (ref starts)))
                 (fn (planned)
                   (clone (:park-mark planned))))))
@@ -53,27 +51,33 @@
 
 (deftest a-work-line-resumes-after-a-decision-settled-since-its-session-started
   (assert (= (marks-of (dispatched)
-                       (vec (settled-raise "rm-d001" "2026-01-03T00:00:00Z"))
+                       (vec (settled-ask "rm-d001" "2026-01-03T00:00:00Z"))
                        (started-at "2026-01-01T00:00:00Z"))
              (vec (resumed "rm-d001") park-mark/unmarked))))
 
 (deftest a-session-started-after-the-settle-drops-the-marker
   (assert (= (marks-of (dispatched)
-                       (vec (settled-raise "rm-d001" "2026-01-03T00:00:00Z"))
+                       (vec (settled-ask "rm-d001" "2026-01-03T00:00:00Z"))
                        (started-at "2026-01-04T00:00:00Z"))
              (vec park-mark/unmarked park-mark/unmarked))))
 
 (deftest the-marker-names-the-decision-that-settled-last
   (assert (= (marks-of (dispatched)
-                       (vec (settled-raise "rm-d002" "2026-01-05T00:00:00Z")
-                            (settled-raise "rm-d001" "2026-01-03T00:00:00Z"))
+                       (vec (settled-ask "rm-d002" "2026-01-05T00:00:00Z")
+                            (settled-ask "rm-d001" "2026-01-03T00:00:00Z"))
                        (vec))
              (vec (resumed "rm-d002") park-mark/unmarked))))
 
-(deftest a-decision-never-asked-adds-no-marker
+(deftest an-unsettled-ask-adds-no-marker
   (assert (= (marks-of (dispatched)
-                       (vec (assoc (settled-raise "rm-d001"
-                                                  "2026-01-03T00:00:00Z")
-                                   :asked-at none))
+                       (vec (open-ask "rm-d001"))
+                       (vec))
+             (vec park-mark/unmarked park-mark/unmarked))))
+
+(deftest an-ask-another-item-raised-adds-no-marker
+  (assert (= (marks-of (dispatched)
+                       (vec (assoc (settled-ask "rm-d001"
+                                                "2026-01-03T00:00:00Z")
+                                   :item (->item-id :value (str "rm-0002"))))
                        (vec))
              (vec park-mark/unmarked park-mark/unmarked))))
