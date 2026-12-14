@@ -4,7 +4,11 @@
 (use cli/output-fields joined-fields record->json
                        records->json records-table)
 
-(use cli/field-kinds ->json-part ->text-part output-field)
+(use cli/field-kinds ->json-part ->text-part json-if-field
+                     output-field shown)
+
+(use cli/cells cell)
+(use json/value null?)
 
 (def parcel-fields
   (vec (output-field/both (->json-part :key (str "label") :value label->json)
@@ -13,6 +17,10 @@
                                             :value grams->json))
        (output-field/text-only (->text-part :header (str "WEIGHT")
                                             :cell weight-text))))
+
+(def tracked-fields
+  (vec (shown "tracking" "TRACKING" tracking-cell)
+       (json-if-field "insured" insured->json)))
 
 (defstruct parcel
   :label string
@@ -41,6 +49,16 @@
 
 (defn weight-text (parcel)
   (str (:grams parcel) " g"))
+
+(defn tracking-cell (parcel)
+  (if (> (:grams parcel) 100)
+    (cell/text (clone (:label parcel)))
+    cell/blank))
+
+(defn insured->json (parcel)
+  (if (> (:grams parcel) 100)
+    (some (int->json (:grams parcel)))
+    none))
 
 (defn parcel (label grams)
   (->parcel :label (str label) :grams grams))
@@ -76,3 +94,32 @@
     (assert (= (records-table (ref fields)
                               (ref (vec (parcel "box" 250))))
                (str "LABEL  WEIGHT  LABEL  WEIGHT\nbox    250 g   box    250 g")))))
+
+(deftest a-shown-cell-gives-the-same-value-in-json-and-in-text
+  (let (heavy (parcel "box" 250))
+    (assert (= (json->text (ref (unwrap (field (ref (record->json (ref tracked-fields)
+                                                                  (ref heavy)))
+                                               "tracking"))))
+               (some (str "box"))))
+    (assert (= (records-table (ref tracked-fields)
+                              (ref (vec heavy)))
+               (str "TRACKING\nbox")))))
+
+(deftest a-blank-cell-is-null-in-json-and-a-dash-in-text
+  (let (light (parcel "card" 20))
+    (assert (null? (ref (unwrap (field (ref (record->json (ref tracked-fields)
+                                                          (ref light)))
+                                       "tracking")))))
+    (assert (= (records-table (ref tracked-fields)
+                              (ref (vec light)))
+               (str "TRACKING\n-")))))
+
+(deftest a-conditional-field-shows-its-key-only-with-a-value
+  (assert (= (len (json->entries (ref (record->json (ref tracked-fields)
+                                                    (ref (parcel "card" 20))))))
+             1))
+  (assert (= (json->int (ref (unwrap (field (ref (record->json
+                                                   (ref tracked-fields)
+                                                   (ref (parcel "box" 250))))
+                                            "insured"))))
+             (some 250))))
