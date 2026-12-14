@@ -1,10 +1,15 @@
 (module
-  "Attaches the readiness of each item and the approval of each pull request to the export records, using the ledger's own rules.")
+  "Attaches the readiness of each item, and the approval and the criteria standing of each pull request, to the export records, using the ledger's own rules.")
 
 (use ledger/core/ready blockage-in ready-in?)
 (use ledger/core/approvals approval-of approved?)
 
-(use ledger/model/export ->export-item
+(use ledger/core/criterion-merge criteria-met?
+                                 criterion-gaps)
+
+(use ledger/core/snapshot find-item)
+
+(use ledger/model/export ->criteria-standing ->export-item
                          ->export-pull-request)
 
 (export export-items export-pull-requests)
@@ -13,16 +18,33 @@
   (collect (map (iter items)
              (fn (item) (export-item-of readiness item)))))
 
-(defn export-pull-requests (pull-requests)
-  (collect (map (iter pull-requests) export-pull-request-for)))
+(defn export-pull-requests (snapshot verdicts pull-requests)
+  (collect (map (iter pull-requests)
+             (fn (pull-request)
+               (export-pull-request-for snapshot verdicts pull-request)))))
 
 (defn export-item-of (readiness item)
   (->export-item :exported-item (clone item)
                  :item-ready (ready-in? readiness (ref (:id item)))
                  :item-blockage (blockage-in readiness (ref (:id item)))))
 
-(defn export-pull-request-for (pull-request)
+(defn export-pull-request-for (snapshot verdicts pull-request)
   (let (approval (approval-of pull-request))
-    (->export-pull-request :exported-pull-request (clone pull-request)
-                           :request-approved (approved? (ref approval))
-                           :request-approval approval)))
+    (->export-pull-request
+      :exported-pull-request (clone pull-request)
+      :request-approved (approved? (ref approval))
+      :request-approval approval
+      :request-criteria (criteria-standing-of snapshot verdicts pull-request))))
+
+(defn criteria-standing-of (snapshot verdicts pull-request)
+  (let (current-head (some (clone (:head pull-request))))
+    (match (find-item snapshot (ref (:item pull-request)))
+      ((some item)
+       (->criteria-standing
+         :met (criteria-met? (ref item) verdicts (ref current-head))
+         :unmet (unmet-criteria (ref item) verdicts (ref current-head))))
+      (none (->criteria-standing :met false :unmet (vec))))))
+
+(defn unmet-criteria (item verdicts current-head)
+  (collect (map (iter (criterion-gaps item verdicts current-head))
+             (fn (gap) (clone (:id gap))))))
