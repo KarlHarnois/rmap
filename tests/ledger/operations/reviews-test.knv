@@ -25,7 +25,8 @@
 (use support/pull-requests blocking-finding in-review-build
                            review-as review-start-as
                            start-review-of-kind
-                           start-review-result)
+                           start-review-result
+                           verify-every-met)
 
 (use support/shas first-sha second-sha)
 
@@ -103,6 +104,7 @@
 
 (defn record-review-after-start (settings id reviewer)
   (review-start-as settings id reviewer)
+  (verify-every-met settings id reviewer first-sha)
   (record-review settings
                  (review-as id reviewer verdict/approve first-sha)))
 
@@ -110,6 +112,7 @@
   (let (settings (scratch-ledger "review-recorded")
         id (build-in-review (ref settings))
         _started (review-start-as (ref settings) (ref id) "r1")
+        _verified (verify-every-met (ref settings) (ref id) "r1" first-sha)
         recorded (unwrap-ok
                    (record-review
                      (ref settings)
@@ -277,6 +280,7 @@
   (let (settings (scratch-ledger "review-start-stale")
         id (build-in-review (ref settings)))
     (review-start-as (ref settings) (ref id) "r1")
+    (verify-every-met (ref settings) (ref id) "r1" first-sha)
     (unwrap-ok (record-review
                  (ref settings)
                  (review-as (ref id) "r1" verdict/approve first-sha)))
@@ -298,6 +302,9 @@
     (review-start-as (ref settings)
                      (ref id)
                      "other-item-worker")
+    (verify-every-met (ref settings)
+                      (ref id)
+                      "other-item-worker" first-sha)
     (assert (ok? (record-review (ref settings)
                                 (review-as (ref id)
                                            "other-item-worker"
@@ -390,6 +397,7 @@
                                        (ref id)
                                        "r1"
                                        review-kind/behavior)))
+    (verify-every-met (ref settings) (ref id) "r1" first-sha)
     (assert (ok? (record-review
                    (ref settings)
                    (review-as (ref id) "r1" verdict/approve first-sha))))))
@@ -444,3 +452,17 @@
   (let (settings (scratch-ledger "review-dismissal-approve")
         id (dismissed-changes (ref settings)))
     (assert (ok? (record-review-after-start (ref settings) (ref id) "r2")))))
+
+(deftest an-approve-before-every-criterion-verdict-writes-nothing-and-keeps-the-session-live
+  (let (settings (scratch-ledger "review-approve-unverified")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (let (events-before (len (unwrap-ok (all-events (ref settings)))))
+      (assert (= (refusal-code-of
+                   (record-review
+                     (ref settings)
+                     (review-as (ref id) "r1" verdict/approve first-sha)))
+                 (some (str "approve-with-unverified-criteria"))))
+      (assert (= (len (unwrap-ok (all-events (ref settings))))
+                 events-before))
+      (assert (= (live-review-session-count (ref settings)) 1)))))
