@@ -12,6 +12,7 @@
                   change-roadmap drop-item export-ledger)
 
 (use ledger/model kind status)
+(use ledger/model/decisions option-draft)
 (use ledger/model/pull-requests verdict)
 (use ledger/sqlite/connection open run-batch)
 (use support/decisions proposal-in)
@@ -41,36 +42,45 @@
         (add-proposals settings
                        (clone reported)
                        (->session :name (str "manager"))
-                       (vec (->follow-up-draft :id (str "p1")
-                                               :title (str "first")
-                                               :kind kind/build
-                                               :priority 2
-                                               :description (str "d")
-                                               :criteria (vec (str "c"))
-                                               :after (vec)
-                                               :decision none)
-                            (->follow-up-draft :id (str "p2")
-                                               :title (str "second")
-                                               :kind kind/build
-                                               :priority 2
-                                               :description (str "d")
-                                               :criteria (vec (str "c"))
-                                               :after (vec (str "p1"))
-                                               :decision none)))
+                       (vec (follow-up-after "p2" (vec))
+                            (follow-up-after "p1" (vec))
+                            (follow-up-after "p4"
+                                             (vec (str "p2") (str "p1")))
+                            (follow-up-after "p3"
+                                             (vec (str "p2") (str "p1")))))
         (insert-ruling (ref settings) (ref reported))
         decision)
       settings)))
+
+(defn follow-up-after (id after)
+  (->follow-up-draft :id (str id)
+                     :title (str id)
+                     :kind kind/build
+                     :priority 2
+                     :description (str "d")
+                     :criteria (vec (str "c") (str "c2"))
+                     :after after
+                     :decision none))
 
 (defn proposal-with-skips (roadmap)
   (let (request (proposal-in roadmap)
         proposal (clone (:proposal request))
         options (:options proposal))
     (assoc request
-           :proposal (assoc proposal
-                            :options (vec (clone (unwrap (get options 0)))
-                                          (assoc (clone (unwrap (get options
-                                                                     1)))
-                                                 :skips (vec (str "p1"))))))))
+           :proposal (assoc
+                       proposal
+                       :options (vec
+                                  (skipping (unwrap (get options 0)) "p2" "p1")
+                                  (skipping (unwrap (get options 1))
+                                            "p4" "p3"))))))
+
+(type skipping
+  (fn ((ref option-draft) (ref str) (ref str))
+    option-draft))
+
+(defn skipping (option first-skip second-skip)
+  (assoc (clone option)
+         :skips (vec (str first-skip) (str second-skip))))
 
 (defn reported-research (settings)
   (let (id (claimed settings (research settings)))
@@ -112,13 +122,18 @@
       (fn (value) (clone value)))
     (= keys expected)))
 
-(defn ordered-json-text? (values key)
-  (let (keys (collect (map (iter values)
-                        (fn (value) (json-text-value value key))))
-        expected (collect (map (iter keys) clone)))
-    (sort-by! expected
-      (fn (value) (clone value)))
-    (= keys expected)))
+(defn proposal-row-key (record)
+  (pair (proposal-key record)
+        (json-int-value record "position")))
+
+(defn proposal-key (record)
+  (pair (json-text-value record "item")
+        (json-text-value record "proposal_id")))
+
+(defn option-skip-key (record)
+  (pair (pair (json-text-value record "decision_id")
+              (json-int-value record "option_number"))
+        (json-int-value record "position")))
 
 (defn ordered-numbers? (values key)
   (let (keys (collect (map (iter values)
@@ -159,6 +174,9 @@
 (defn json-text-value (record key)
   (unwrap (json->text (ref (unwrap (field (copy-of record) key))))))
 
+(defn json-int-value (record key)
+  (unwrap (json->int (ref (unwrap (field (copy-of record) key))))))
+
 (type holds?
   (where ((a partial-eq))
     (fn ((ref (vec a)) a) bool)))
@@ -184,10 +202,10 @@
     (assert (= (len (:export-external-blockers document)) 1))
     (assert (= (len (:export-rulings document)) 1))
     (assert (> (len (:export-events document)) 0))
-    (assert (= (len (:export-item-proposals document)) 2))
-    (assert (= (len (:export-proposal-criteria document)) 2))
-    (assert (= (len (:export-proposal-deps document)) 1))
-    (assert (= (len (:export-option-skips document)) 1))))
+    (assert (= (len (:export-item-proposals document)) 4))
+    (assert (= (len (:export-proposal-criteria document)) 8))
+    (assert (= (len (:export-proposal-deps document)) 4))
+    (assert (= (len (:export-option-skips document)) 4))))
 
 (deftest the-snapshot-keeps-finished-and-dropped-items
   (let (settings (export-fixture "export-statuses")
@@ -213,14 +231,11 @@
     (assert (ordered? (:export-decision-options document)
               (fn (record) (:number (:option record)))))
     (assert (ordered? (:export-events document) :id))
-    (assert (ordered-json-text? (:export-item-proposals document)
-                                "proposal_id"))
-    (assert (ordered-numbers? (:export-proposal-criteria document)
-                              "position"))
-    (assert (ordered-json-text? (:export-proposal-deps document)
-                                "proposal_id"))
-    (assert (ordered-numbers? (:export-option-skips document)
-                              "position"))))
+    (assert (ordered? (:export-item-proposals document) proposal-key))
+    (assert (ordered? (:export-proposal-criteria document)
+                      proposal-row-key))
+    (assert (ordered? (:export-proposal-deps document) proposal-row-key))
+    (assert (ordered? (:export-option-skips document) option-skip-key))))
 
 (deftest every-reference-in-the-snapshot-resolves
   (let (settings (export-fixture "export-references")
