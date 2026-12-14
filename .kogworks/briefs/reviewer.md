@@ -35,7 +35,9 @@ rmap item verify {{item}} <criterion id> --met --head {{head}} --reviewer {{sess
 rmap item verify {{item}} <criterion id> --failed --head {{head}} --reviewer {{session}} --note '<evidence>'
 ```
 
-**Take each criterion id from `rmap item show {{item}}`.** Each criterion line starts with its id.
+**Take each criterion id from `rmap item show {{item}}`.** Each criterion line starts with its id. NEVER pass a criterion's position in the list: criterion ids are ledger-wide, so a position names another item's criterion.
+
+**Record every verdict before you run `rmap pr review`.** The review ends your session, and rmap then refuses any further verdict from you.
 
 **Choose the verdict by the criterion.** If the criterion holds, use `--met`. If the criterion fails, use `--failed`.
 
