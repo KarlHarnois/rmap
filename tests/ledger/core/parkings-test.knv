@@ -1,0 +1,74 @@
+(use ledger/model ->decision-id ->park ->timestamp
+                  decision-status kind parking status)
+
+(use ledger/model/raised-asks ->raised-ask)
+(use ledger/core/parkings parked? with-parkings)
+(use support/items id-of work-item)
+
+(defn waiting-ask (decision)
+  (ask-on decision "rm-0001" decision-status/proposed
+          "2026-01-02T00:00:00Z"))
+
+(defn ask-on (decision item decision-status asked-at)
+  (->raised-ask :decision (->decision-id :value (str decision))
+                :item (id-of item)
+                :status decision-status
+                :asked-at (->timestamp :value (str asked-at))))
+
+(defn parked-item (item-status asks)
+  (let (items (with-parkings (vec (work-item "rm-0001" kind/build item-status))
+                             (ref asks)))
+    (clone (at items 0))))
+
+(defn parked-on (decisions since)
+  (parking/parked (->park :decisions (collect (map (iter decisions)
+                                                (fn (id)
+                                                  (->decision-id :value (str id)))))
+                          :since (->timestamp :value (str since)))))
+
+(deftest a-proposed-asked-decision-parks-each-started-status
+  (for-each (vec status/dispatched status/reported
+                 status/in-review status/fixing
+                 status/merging)
+            (fn (item-status)
+              (assert (= (:parking (parked-item item-status
+                                                (vec (waiting-ask "rm-d001"))))
+                         (parked-on (vec "rm-d001") "2026-01-02T00:00:00Z"))))))
+
+(deftest an-open-item-is-not-parked
+  (assert (= (:parking (parked-item status/open (vec (waiting-ask "rm-d001"))))
+             parking/unparked)))
+
+(deftest a-settled-decision-does-not-park
+  (for-each (vec decision-status/accepted decision-status/rejected)
+    (fn (settled)
+      (assert (= (:parking (parked-item status/dispatched
+                                        (vec (ask-on "rm-d001"
+                                                     "rm-0001"
+                                                     settled
+                                                     "2026-01-02T00:00:00Z"))))
+                 parking/unparked)))))
+
+(deftest a-decision-another-item-raised-does-not-park
+  (assert (= (:parking (parked-item status/dispatched
+                                    (vec (ask-on "rm-d001"
+                                                 "rm-0002"
+                                                 decision-status/proposed
+                                                 "2026-01-02T00:00:00Z"))))
+             parking/unparked)))
+
+(deftest a-park-lists-its-decisions-by-id-since-the-earliest-ask
+  (assert (= (:parking (parked-item
+                         status/fixing
+                         (vec (ask-on "rm-d002" "rm-0001"
+                                      decision-status/proposed
+                                      "2026-01-02T00:00:00Z")
+                              (ask-on "rm-d001" "rm-0001"
+                                      decision-status/proposed
+                                      "2026-01-03T00:00:00Z"))))
+             (parked-on (vec "rm-d001" "rm-d002") "2026-01-02T00:00:00Z"))))
+
+(deftest parked-says-whether-an-item-is-parked
+  (assert (parked? (ref (parked-item status/dispatched
+                                     (vec (waiting-ask "rm-d001"))))))
+  (assert (not (parked? (ref (parked-item status/dispatched (vec)))))))
