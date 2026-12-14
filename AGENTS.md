@@ -11,7 +11,7 @@
 
 **NEVER build a refusal's JSON fields in `src/cli/`.** The CLI prints the fields its explanation gives. A not-ready refusal is the one exception: the CLI prints its blockage, read through `failure->blockage`, with the encoders `rmap next` uses.
 
-**A file that reaches 150 lines has more than one responsibility or leaks its internal details to its callers, so treat it as a design problem, not a space problem.** Step back, then extract each responsibility that does not belong into its own module, or hide the leaked details behind its interface.
+**A source file that reaches 150 lines has more than one responsibility or leaks its internal details to its callers, so treat it as a design problem, not a space problem.** Step back, then extract each responsibility that does not belong into its own module, or hide the leaked details behind its interface. The limit applies to `src/` and `tasks/` only: a test file under `tests/` has no line limit, so NEVER split a test file for its length.
 
 **Give each source file at most one unit test file, at the same path under `tests/` with a `-test` suffix.** `src/ledger/operations/deps.knv` is tested in `tests/ledger/operations/deps-test.knv`. NEVER create a unit test file named after a feature or a behavior. Put tests that run the built binary in `tests/e2e/`.
 
@@ -28,6 +28,10 @@
 Change a field with `assoc` on the factory's result. If a new field joins a listed record, add the field to its factory.
 
 **Number a new migration with the next free number.** The next free number is one more than the highest number in `migrations/` on `origin/main`. Read the highest number right after `git fetch origin`. If CI reports two migrations with one number, rename the one that is not on main. Give that migration the next free number that the CI message names. If your branch adds more than one migration, renumber all of them in their original order, starting at the next free number. If CI reports a missing number, rename the migration your branch adds to the missing number. NEVER rename or edit a migration that is already on main. Run `knave task embed-migrations` after you add or rename a migration.
+
+**Run `knave task regenerate-transcript` only when your change is meant to alter rmap's output.** A new migration alters output, since the `ledger-too-new` snapshots name the schema version. The task rewrites every snapshot under `tests/fixtures/transcript/` from the current binary. Read the snapshot diff before you commit it. If a snapshot changed that your change did not mean to alter, fix the code and NEVER commit that snapshot. If the transcript test fails on a change not meant to alter output, fix the code.
+
+**Keep the transcript's data invented.** NEVER read, copy or export a real ledger in `tests/e2e/transcript-test.knv`, in its steps or in the task. NEVER put a real user name, a home directory or real roadmap text in a step or a snapshot.
 
 **Run each of these checks before you push:**
 

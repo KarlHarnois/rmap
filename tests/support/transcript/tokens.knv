@@ -1,0 +1,96 @@
+(use support/transcript/shapes shape-at? shape-length)
+
+(export token token-at token-length)
+
+(def id-shape "rm~%%%%")
+
+(def id-prefix "rm-")
+
+(def date-shape "####-##-##")
+
+(def time-shape "T##:##:##")
+
+(def fraction-shape ".#")
+
+(def digit-shape "#")
+
+(def offset-shape "±##:##")
+
+(def utc-shape "Z")
+
+(defenum token
+  (generated-id string char)
+  (timestamp int)
+  (plain char))
+
+(defn token-at (characters index)
+  (cond
+    ((id-at? characters index)
+     (generated-id-at characters index))
+    ((shape-at? characters index date-shape)
+     (token/timestamp (- (timestamp-end characters index) index)))
+    (else (token/plain (deref (at characters index))))))
+
+(type token-length
+  (fn ((ref token)) int))
+
+(defn token-length (token)
+  (match token
+    ((generated-id id _) (count (chars (as-str id))))
+    ((timestamp length) length)
+    ((plain _) 1)))
+
+(defn id-at? (characters index)
+  (and (shape-at? characters index id-shape)
+       (not (word-character-at? characters (dec index)))
+       (not (word-character-at? characters
+                                (+ index (shape-length id-shape))))))
+
+(defn word-character-at? (characters index)
+  (match (get characters index)
+    ((some character) (alphanumeric? (deref character)))
+    (none false)))
+
+(defn generated-id-at (characters index)
+  (let (hex-start (+ index (prefix-length))
+        hex (collect (map (range hex-start (+ index (shape-length id-shape)))
+                       (fn (position)
+                         (deref (at characters position))))))
+    (token/generated-id (str id-prefix (chars->text hex))
+                        (deref (at characters (dec hex-start))))))
+
+(defn prefix-length ()
+  (the int (convert (len id-prefix))))
+
+(type chars->text
+  (fn ((vec char)) string))
+
+(defn chars->text (characters)
+  (let (text (str ""))
+    (for-each characters
+      (fn (character)
+        (push! text (deref character))))
+    text))
+
+(defn timestamp-end (characters index)
+  (-> (+ index (shape-length date-shape))
+      (past-shape characters time-shape)
+      (past-fraction characters)
+      (past-shape characters utc-shape)
+      (past-shape characters offset-shape)))
+
+(defn past-shape (position characters shape)
+  (if (shape-at? characters position shape)
+    (+ position (shape-length shape))
+    position))
+
+(defn past-fraction (position characters)
+  (if (shape-at? characters position fraction-shape)
+    (past-digits (inc position) characters)
+    position))
+
+(defn past-digits (position characters)
+  (loop (end position)
+    (if (shape-at? characters end digit-shape)
+      (recur (inc end))
+      end)))
