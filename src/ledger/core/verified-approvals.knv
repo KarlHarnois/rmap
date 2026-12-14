@@ -1,0 +1,77 @@
+(module
+  "Decides whether a behavior review may approve, which needs its reviewer's verdict on the head for every current acceptance criterion.")
+
+(use ledger/model item session)
+(use ledger/model/criteria criterion criterion-verdict)
+(use ledger/model/items review-kind)
+(use ledger/model/pull-requests head review-request verdict)
+(use ledger/refusal criterion-refusal refusal)
+
+(export check-verified-approval)
+
+(type check-verified-approval
+  (fn ((ref item)
+       (ref review-request)
+       (ref (vec criterion-verdict))
+       (ref head))
+    (result unit refusal)))
+
+(defn check-verified-approval (item request verdicts head)
+  (if (behavior-approval? request)
+    (check-every-criterion-verified item
+                                    (ref (:reviewer request))
+                                    verdicts head)
+    (ok (do))))
+
+(type behavior-approval?
+  (fn ((ref review-request)) bool))
+
+(defn behavior-approval? (request)
+  (and (= (:verdict request) verdict/approve)
+       (= (:kind request) review-kind/behavior)))
+
+(type check-every-criterion-verified
+  (fn ((ref item)
+       (ref session)
+       (ref (vec criterion-verdict))
+       (ref head))
+    (result unit refusal)))
+
+(defn check-every-criterion-verified (item reviewer verdicts head)
+  (let (unverified (unverified-criteria item reviewer verdicts head))
+    (if (empty? unverified)
+      (ok (do))
+      (err (refusal/criterion (criterion-refusal/approve-with-unverified-criteria
+                                (clone reviewer)
+                                (clone head)
+                                unverified))))))
+
+(type unverified-criteria
+  (fn ((ref item)
+       (ref session)
+       (ref (vec criterion-verdict))
+       (ref head))
+    (vec criterion)))
+
+(defn unverified-criteria (item reviewer verdicts head)
+  (collect (map (filter (iter (:criteria item))
+                  (fn (criterion)
+                    (not
+                      (verified-by? (deref criterion) reviewer verdicts head))))
+                clone)))
+
+(type verified-by?
+  (fn ((ref criterion)
+       (ref session)
+       (ref (vec criterion-verdict))
+       (ref head))
+    bool))
+
+(defn verified-by? (criterion reviewer verdicts head)
+  (any? (iter verdicts)
+    (fn (verdict)
+      (and (= (ref (:criterion verdict))
+              (ref (:id criterion)))
+           (= (ref (:reviewer verdict)) reviewer)
+           (= (ref (:head verdict))
+              (ref (some (clone head))))))))

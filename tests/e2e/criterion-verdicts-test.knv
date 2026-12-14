@@ -14,6 +14,7 @@
                          verify-and-review-build
                          verify-criterion verify-failed)
 
+(use support/criterion-edits approved-build edit-criteria)
 (use support/shas first-sha second-sha)
 
 (defn reported-build (database id)
@@ -119,13 +120,10 @@
 
 (deftest merging-without-a-criterion-verdict-is-refused-naming-it
   (let (database (database-with-roadmap "verdict-gate")
-        id (build-id (ref database)))
-    (reported-build (ref database) (clone id))
-    (assert (= (:exit-code (review-build (ref database)
-                                         (ref id)
-                                         "r1" "approve"
-                                         first-sha))
-               0))
+        id (approved-build (ref database)))
+    (edit-criteria (ref database)
+                   (ref id)
+                   (vec "a criterion" "a criterion added after the approve"))
     (let (reply (advance (ref database) (ref id) "merging")
           gaps (error-criteria (ref reply)))
       (assert (= (:exit-code reply) 1))
@@ -133,7 +131,7 @@
                  (str "criteria-unmet")))
       (assert (= (len gaps) 1))
       (assert (= (criterion-field (at gaps 0) "text")
-                 (some (str "a criterion"))))
+                 (some (str "a criterion added after the approve"))))
       (assert (null? (ref (unwrap (field (copy-of (at gaps 0)) "verdict"))))))))
 
 (deftest a-met-verdict-on-the-head-lets-a-build-merge
@@ -183,18 +181,18 @@
     (assert (= (:exit-code (run-rmap (clone database)
                                      (vec "pr" "head" (as-str id) second-sha)))
                0))
-    (assert (= (:exit-code (review-build (ref database)
-                                         (ref id)
-                                         "r2" "approve"
-                                         second-sha))
-               0))
-    (let (reply (advance (ref database) (ref id) "merging"))
-      (assert (= (error-code (ref reply))
-                 (str "criteria-unmet"))))
-    (assert (= (:exit-code (review-start (ref database) (ref id) "r3"))
-               0))
+    (assert (= (error-code (ref (review-build (ref database)
+                                              (ref id)
+                                              "r2" "approve"
+                                              second-sha)))
+               (str "approve-with-unverified-criteria")))
     (assert (= (:exit-code
-                 (verify-criterion (ref database) (ref id) "r3" 1 second-sha))
+                 (verify-criterion (ref database) (ref id) "r2" 1 second-sha))
+               0))
+    (assert (= (:exit-code (review-existing-session
+                             (ref database)
+                             (ref id)
+                             "r2" "approve" second-sha))
                0))
     (assert (= (:exit-code (advance (ref database) (ref id) "merging"))
                0))))

@@ -1,0 +1,98 @@
+(use ledger/model ->session kind status)
+(use ledger/model/pull-requests ->head review-kind verdict)
+(use ledger/refusal criterion-refusal refusal)
+(use ledger/core/verified-approvals check-verified-approval)
+
+(use support/factories/criteria a-criterion-verdict
+                                criteria-from)
+
+(use support/items work-item)
+(use support/pull-requests review-as)
+(use support/shas first-sha second-sha)
+
+(defn approve-by-r1 ()
+  (review-as (ref (:id (two-criteria-build)))
+             "r1" verdict/approve first-sha))
+
+(defn unverified-refusal (ids)
+  (refusal/criterion (criterion-refusal/approve-with-unverified-criteria
+                       (->session :name (str "r1"))
+                       (first-head)
+                       (only-criteria ids))))
+
+(defn verdict-on-second-criterion ()
+  (assoc (a-criterion-verdict)
+         :criterion (clone (:id (at (:criteria (two-criteria-build)) 1)))))
+
+(defn only-criteria (ids)
+  (collect (map (filter (iter (:criteria (two-criteria-build)))
+                  (fn (criterion)
+                    (any? (iter ids)
+                      (fn (id)
+                        (= (:value (:id criterion)) id)))))
+                clone)))
+
+(defn first-head ()
+  (->head :sha (str first-sha)))
+
+(defn two-criteria-build ()
+  (assoc (work-item "rm-0001" kind/build status/in-review)
+         :criteria (criteria-from (vec (str "one") (str "two")))))
+
+(deftest a-behavior-approve-without-verdicts-lists-every-criterion
+  (assert (= (unwrap-err (check-verified-approval (ref (two-criteria-build))
+                                                  (ref (approve-by-r1))
+                                                  (ref (vec))
+                                                  (ref (first-head))))
+             (unverified-refusal (vec 1 2)))))
+
+(deftest a-behavior-approve-lists-only-the-criteria-without-a-verdict
+  (assert (= (unwrap-err (check-verified-approval (ref (two-criteria-build))
+                                                  (ref (approve-by-r1))
+                                                  (ref (vec (a-criterion-verdict)))
+                                                  (ref (first-head))))
+             (unverified-refusal (vec 2)))))
+
+(deftest a-behavior-approve-with-a-verdict-on-every-criterion-passes
+  (assert (ok? (check-verified-approval (ref (two-criteria-build))
+                                        (ref (approve-by-r1))
+                                        (ref (vec (a-criterion-verdict)
+                                                  (verdict-on-second-criterion)))
+                                        (ref (first-head))))))
+
+(deftest a-verdict-from-another-reviewer-does-not-count
+  (assert (= (unwrap-err (check-verified-approval
+                           (ref (two-criteria-build))
+                           (ref (approve-by-r1))
+                           (ref (vec (assoc (a-criterion-verdict)
+                                            :reviewer (->session :name (str
+                                                                         "r2")))
+                                     (verdict-on-second-criterion)))
+                           (ref (first-head))))
+             (unverified-refusal (vec 1)))))
+
+(deftest a-verdict-on-another-head-does-not-count
+  (assert (= (unwrap-err (check-verified-approval
+                           (ref (two-criteria-build))
+                           (ref (approve-by-r1))
+                           (ref (vec (assoc (a-criterion-verdict)
+                                            :head (some (->head :sha (str second-sha))))
+                                     (verdict-on-second-criterion)))
+                           (ref (first-head))))
+             (unverified-refusal (vec 1)))))
+
+(deftest a-changes-verdict-needs-no-criterion-verdict
+  (assert (ok? (check-verified-approval (ref (two-criteria-build))
+                                        (ref (review-as (ref (:id (two-criteria-build)))
+                                                        "r1"
+                                                        verdict/changes
+                                                        first-sha))
+                                        (ref (vec))
+                                        (ref (first-head))))))
+
+(deftest a-design-approve-needs-no-criterion-verdict
+  (assert (ok? (check-verified-approval (ref (two-criteria-build))
+                                        (ref (assoc (approve-by-r1)
+                                                    :kind review-kind/design))
+                                        (ref (vec))
+                                        (ref (first-head))))))
