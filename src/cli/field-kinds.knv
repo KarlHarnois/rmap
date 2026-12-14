@@ -1,12 +1,13 @@
 (module
-  "Names the kinds of output field and reads one field of a record. A field shows in JSON, in text or in both. A field built on a cell shows one value in both. A conditional JSON field shows its key only when it has a value.")
+  "Names the kinds of output field and reads one field of a record. A field shows in JSON, in text or in both. A field built on a cell shows one value in both. A conditional JSON field shows its key only when it has a value, and an entries field adds the keys of a record composed into this one.")
 
 (use json/value json)
 (use cli/cells cell cell->json)
 
 (export ->json-part ->text-part cell-part json-cell
-        json-entry json-field json-if-field json-if-part
-        json-part output-field shown text-cell text-part)
+        json-entries-field json-entries-part json-entry
+        json-field json-if-field json-if-part json-part
+        output-field shown text-cell text-part)
 
 (defenum (output-field record)
   (both (json-part record) (text-part record))
@@ -15,7 +16,12 @@
   (shown string (cell-part record))
   (json-cell (cell-part record))
   (text-cell (cell-part record))
-  (json-if string (json-if-part record)))
+  (json-if string (json-if-part record))
+  (json-entries (json-entries-part record)))
+
+(defstruct (json-entries-part record)
+  :value (fn ((ref record))
+           (vec (pair string json))))
 
 (defstruct (json-if-part record)
   :value (fn ((ref record)) (option json)))
@@ -39,6 +45,15 @@
 
 (defn json-field (key value)
   (output-field/json-only (->json-part :key (str key) :value value)))
+
+(type json-entries-field
+  (where (record)
+    (fn ((fn ((ref record))
+           (vec (pair string json))))
+      (output-field record))))
+
+(defn json-entries-field (value)
+  (output-field/json-entries (->json-entries-part :value value)))
 
 (type json-if-field
   (where (record)
@@ -81,9 +96,22 @@
   (where (record)
     (fn ((ref (output-field record))
          (ref record))
-      (option (pair string json)))))
+      (vec (pair string json)))))
 
 (defn json-entry (field record)
+  (match field
+    ((json-entries part) ((:value part) record))
+    (_ (match (single-entry field record)
+         ((some entry) (vec entry))
+         (none (vec))))))
+
+(type single-entry
+  (where (record)
+    (fn ((ref (output-field record))
+         (ref record))
+      (option (pair string json)))))
+
+(defn single-entry (field record)
   (match field
     ((both part _)
      (some (pair (clone (:key part))
@@ -99,7 +127,8 @@
     ((text-cell _) none)
     ((json-if key part)
      (map-some ((:value part) record)
-       (fn (value) (pair (clone key) value))))))
+       (fn (value) (pair (clone key) value))))
+    ((json-entries _) none)))
 
 (type labeled-json
   (where (record)
