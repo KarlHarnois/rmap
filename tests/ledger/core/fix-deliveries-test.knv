@@ -1,0 +1,94 @@
+(use ledger/model ->item-id ->session kind session-kind
+                  status)
+
+(use ledger/model/sessions ->live-session ->session-id)
+(use ledger/model/fix-requests ->fix-request-id)
+
+(use ledger/core/actions action actor planned
+                         planned-fix-delivery)
+
+(use ledger/core/fix-deliveries with-fix-deliveries)
+(use support/items claimed work-item)
+
+(use support/factories/fix-requests a-fix-request
+                                    read-by-session)
+
+(defn fixing-build ()
+  (claimed (work-item "rm-0001" kind/build status/fixing)))
+
+(defn live-worker (id)
+  (->live-session :id (->session-id :value id)
+                  :session (->session :name (str "worker"))
+                  :item (->item-id :value (str "rm-0001"))
+                  :kind session-kind/fix))
+
+(defn listed (requests workers item)
+  (with-fix-deliveries (vec (fix-action))
+                       (ref requests)
+                       (ref workers)
+                       (ref item)))
+
+(defn fix-action ()
+  (planned action/fix
+           (some (->session :name (str "worker")))
+           none))
+
+(deftest an-unread-request-lists-deliver-fixes-for-the-controller
+  (let (planned (at (listed (vec (a-fix-request))
+                            (vec (live-worker 4))
+                            (fixing-build))
+                    0))
+    (assert (= (:action planned) action/deliver-fixes))
+    (assert (= (:actor planned) (some actor/controller)))
+    (assert (= (:session planned)
+               (some (->session :name (str "worker")))))
+    (assert (= (:fix-request planned)
+               (some (->fix-request-id :value 1))))))
+
+(deftest a-request-the-live-worker-read-lists-fix
+  (assert (= (listed (vec (read-by-session (a-fix-request) 4 "worker"))
+                     (vec (live-worker 4))
+                     (fixing-build))
+             (vec (fix-action)))))
+
+(deftest a-request-an-ended-session-read-lists-deliver-fixes-again
+  (assert (= (listed (vec (read-by-session (a-fix-request) 3 "worker"))
+                     (vec (live-worker 4))
+                     (fixing-build))
+             (vec (planned-fix-delivery (->session :name (str "worker"))
+                                        (->fix-request-id :value 1))))))
+
+(deftest only-the-newest-request-counts
+  (let (older (read-by-session (a-fix-request) 4 "worker")
+        newer (assoc (a-fix-request) :id (->fix-request-id :value 2)))
+    (assert (= (:fix-request (at (listed (vec older newer)
+                                         (vec (live-worker 4))
+                                         (fixing-build))
+                                 0))
+               (some (->fix-request-id :value 2))))))
+
+(deftest a-fixing-build-without-a-request-lists-fix
+  (assert (= (listed (vec)
+                     (vec (live-worker 4))
+                     (fixing-build))
+             (vec (fix-action)))))
+
+(deftest a-fixing-build-without-a-live-worker-lists-fix
+  (assert (= (listed (vec (a-fix-request))
+                     (vec)
+                     (fixing-build))
+             (vec (fix-action)))))
+
+(deftest a-request-of-another-item-lists-fix
+  (assert (= (listed (vec (assoc (a-fix-request)
+                                 :item (->item-id :value (str "rm-0002"))))
+                     (vec (live-worker 4))
+                     (fixing-build))
+             (vec (fix-action)))))
+
+(deftest a-build-that-is-not-fixing-keeps-its-actions
+  (assert (= (listed (vec (a-fix-request))
+                     (vec (live-worker 4))
+                     (claimed
+                       (work-item "rm-0001" kind/build status/in-review)))
+             (vec (fix-action)))))

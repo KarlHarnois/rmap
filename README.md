@@ -59,6 +59,14 @@ To use another ledger, pass `--db <PATH>` or set `RMAP_DB`. `--db` wins over `RM
 
 `rmap next`, `rmap ready`, `rmap item list`, `rmap stats` and `rmap export` show only the roadmap of the repository they run in. `--roadmap <name>` shows that roadmap instead, from any directory. Outside a repository that a roadmap records, they show every roadmap.
 
+## Fix requests
+
+When a review of a build asks for changes, `rmap next` lists `request-fixes` for the manager. The manager records what the worker must fix with `rmap fix request <build> --head <sha> --text <text>`, or `--file <path|->`. The request moves the build from `in_review` or `merging` to `fixing`.
+
+`rmap next` then lists `deliver-fixes` for the controller, with the build's live work or fix session and the fix request's id. Whoever takes the controller actions tells that session to run `rmap fix read <build> --session <name>`. The worker reads the instructions and each criterion that failed on the request's head, with its note. rmap records the first read by that session, and `rmap next` lists `fix` for the worker from then on. A session that takes the build over has not read the request, so `deliver-fixes` lists again.
+
+`rmap item show` prints the newest fix request in text and every fix request in JSON, each with the session that read it and when. `rmap export` lists them under `fix_requests`.
+
 ## Usage
 
 ```text
@@ -84,6 +92,7 @@ Commands:
   settled             List the accepted decisions and live rulings
   proposal            Record and list follow-up proposals
   report              Record and read session reports
+  fix                 Record and read what a build's worker must fix
   review              Start a review session
   pr                  Record reviews and heads on a build's pull request
   finding             Decide the outcome of a review's findings
