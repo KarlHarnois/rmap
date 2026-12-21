@@ -1,0 +1,164 @@
+(use ledger/model ->session kind status)
+(use ledger/model/sessions ->session-id)
+(use ledger/model/pull-requests ->head)
+(use ledger/model/criteria ->criterion-id criterion-result)
+
+(use ledger/refusal fix-refusal item-refusal
+                    pull-request-refusal refusal
+                    session-refusal)
+
+(use ledger/core/fix-requests approved-fix-request
+                              fix-reading-of newest-request
+                              read-by? readable-request)
+
+(use support/items claimed id-of snapshot-of work-item)
+(use support/shas first-sha second-sha)
+(use support/factories/pull-requests a-pull-request)
+
+(use support/factories/criteria a-criterion-verdict
+                                criteria-from)
+
+(use support/factories/fix-requests a-fix-request
+                                    read-by-session)
+
+(defn approved-at (item head instructions)
+  (approved-fix-request (ref (snapshot-of (vec (clone item)) (vec)))
+                        (ref item)
+                        (ref (some (a-pull-request)))
+                        (ref (str head))
+                        (ref (str instructions))))
+
+(defn failed-ids (verdicts)
+  (let (item (assoc (build-in status/fixing)
+                    :criteria (criteria-from (vec (str "sums") (str "empty")))))
+    (collect (map (iter (:failed-criteria (fix-reading-of (ref item)
+                                                          (ref (a-fix-request))
+                                                          (ref verdicts))))
+                  (fn (status) (:value (:id status)))))))
+
+(defn verdict-on (criterion result head note)
+  (assoc (a-criterion-verdict)
+         :criterion (->criterion-id :value criterion)
+         :verdict result
+         :head (some (->head :sha (str head)))
+         :note note))
+
+(defn build-in (status)
+  (claimed (work-item "rm-0001" kind/build status)))
+
+(deftest a-request-at-the-current-head-of-a-build-in-review-is-approved
+  (assert (= (approved-at (build-in status/in-review) first-sha "Fix it")
+             (ok (->head :sha (str first-sha))))))
+
+(deftest a-request-on-a-merging-build-is-approved
+  (assert (= (approved-at (build-in status/merging) first-sha "Fix it")
+             (ok (->head :sha (str first-sha))))))
+
+(deftest a-request-on-a-dispatched-build-is-an-invalid-transition
+  (assert (= (approved-at (build-in status/dispatched)
+                          first-sha "Fix it")
+             (err (refusal/item (item-refusal/invalid-transition
+                                  status/dispatched
+                                  status/fixing))))))
+
+(deftest a-request-at-another-head-is-refused
+  (assert (= (approved-at (build-in status/in-review)
+                          second-sha "Fix it")
+             (err (refusal/fix (fix-refusal/fix-head-not-current
+                                 (->head :sha (str second-sha))
+                                 (->head :sha (str first-sha))))))))
+
+(deftest a-request-at-a-short-head-is-refused
+  (assert (= (approved-at (build-in status/in-review) "abc" "Fix it")
+             (err (refusal/pull-request (pull-request-refusal/invalid-head (str "abc")))))))
+
+(deftest a-request-with-blank-instructions-is-refused
+  (assert (= (approved-at (build-in status/in-review) first-sha "  \n ")
+             (err (refusal/fix fix-refusal/fix-instructions-empty)))))
+
+(deftest a-request-on-a-build-without-a-pull-request-is-refused
+  (let (item (build-in status/in-review))
+    (assert
+      (= (approved-fix-request (ref (snapshot-of (vec (clone item)) (vec)))
+                               (ref item)
+                               (ref none)
+                               (ref (str first-sha))
+                               (ref (str "Fix it")))
+         (err (refusal/pull-request (pull-request-refusal/pr-not-found (id-of "rm-0001"))))))))
+
+(deftest the-live-session-of-a-fixing-build-reads-its-newest-request
+  (let (newer (assoc (a-fix-request) :instructions (str "Newer")))
+    (assert (= (readable-request (ref (build-in status/fixing))
+                                 (ref (->session :name (str "worker")))
+                                 (ref (vec (a-fix-request) (clone newer))))
+               (ok newer)))))
+
+(deftest another-session-cannot-read-the-request
+  (assert (= (readable-request (ref (build-in status/fixing))
+                               (ref (->session :name (str "intruder")))
+                               (ref (vec (a-fix-request))))
+             (err (refusal/session (session-refusal/session-not-claimant
+                                     (->session :name (str "intruder"))
+                                     (id-of "rm-0001")))))))
+
+(deftest a-build-that-is-not-fixing-has-no-request-to-read
+  (assert (= (readable-request (ref (build-in status/in-review))
+                               (ref (->session :name (str "worker")))
+                               (ref (vec (a-fix-request))))
+             (err (refusal/fix (fix-refusal/no-fix-request (id-of
+                                                             "rm-0001")))))))
+
+(deftest a-fixing-build-without-a-request-has-none-to-read
+  (assert (= (readable-request (ref (build-in status/fixing))
+                               (ref (->session :name (str "worker")))
+                               (ref (vec)))
+             (err (refusal/fix (fix-refusal/no-fix-request (id-of
+                                                             "rm-0001")))))))
+
+(deftest the-newest-request-is-the-last-one
+  (let (newer (assoc (a-fix-request) :instructions (str "Newer")))
+    (assert (= (newest-request (ref (vec (a-fix-request) (clone newer))))
+               (some newer)))))
+
+(deftest a-request-is-read-only-by-the-session-that-read-it
+  (let (request (read-by-session (a-fix-request) 4 "worker"))
+    (assert (read-by? (ref request)
+                      (ref (->session-id :value 4))))
+    (assert (not (read-by? (ref request)
+                           (ref (->session-id :value 5)))))))
+
+(deftest an-unread-request-is-read-by-nobody
+  (assert (not (read-by? (ref (a-fix-request))
+                         (ref (->session-id :value 4))))))
+
+(deftest a-reading-lists-each-criterion-that-failed-on-the-request-head
+  (assert (= (failed-ids (vec (verdict-on 1 criterion-result/met first-sha none)
+                              (verdict-on 2
+                                          criterion-result/failed
+                                          first-sha
+                                          (some (str "prints nothing")))))
+             (vec 2))))
+
+(deftest a-reading-skips-a-failure-on-another-head
+  (assert (= (failed-ids
+               (vec (verdict-on 2 criterion-result/failed second-sha none)))
+             (vec))))
+
+(deftest a-reading-skips-a-failure-a-later-verdict-on-the-head-met
+  (assert (= (failed-ids (vec
+                           (verdict-on 2 criterion-result/failed first-sha none)
+                           (verdict-on 2 criterion-result/met first-sha none)))
+             (vec))))
+
+(deftest a-reading-keeps-the-note-of-the-failed-verdict
+  (let (item (assoc (build-in status/fixing)
+                    :criteria (criteria-from (vec (str "sums"))))
+        reading (fix-reading-of (ref item)
+                                (ref (a-fix-request))
+                                (ref (vec (verdict-on 1
+                                                      criterion-result/failed
+                                                      first-sha
+                                                      (some (str "prints nothing"))))))
+        failed (clone (at (:failed-criteria reading) 0)))
+    (assert (= (:note (unwrap (clone (:verdict failed))))
+               (some (str "prints nothing"))))))

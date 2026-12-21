@@ -1,0 +1,128 @@
+(module
+  "Decides whether a fix request may be recorded on a build and whether a session may read it, which request a read shows with the criteria that failed on its head, and whether the read is the reader's first.")
+
+(use ledger/model item session snapshot status)
+
+(use ledger/model/criteria criterion-result
+                           criterion-verdict)
+
+(use ledger/model/pull-requests head pull-request)
+(use ledger/model/sessions session-id)
+
+(use ledger/model/fix-requests ->fix-reading fix-reading
+                               fix-request fix-request-read)
+
+(use ledger/refusal fix-refusal pull-request-refusal
+                    refusal)
+
+(use ledger/core/move move)
+(use ledger/core/transitions approved-move)
+(use ledger/core/heads head-of)
+(use ledger/core/reports check-claimant)
+(use ledger/core/criterion-statuses criterion-statuses)
+
+(export approved-fix-request fix-reading-of newest-request
+        read-by? readable-request)
+
+(type approved-fix-request
+  (fn ((ref snapshot)
+       (ref item)
+       (ref (option pull-request))
+       (ref string)
+       (ref string))
+    (result head refusal)))
+
+(defn approved-fix-request (snapshot item pull-request head instructions)
+  (let-try (_ (approved-move snapshot item move/request-fixes)
+            present (present-pull-request item pull-request)
+            head (head-of head)
+            _ (check-current-head (ref head) present)
+            _ (check-instructions instructions))
+    (ok head)))
+
+(type readable-request
+  (fn ((ref item)
+       (ref session)
+       (ref (vec fix-request)))
+    (result fix-request refusal)))
+
+(defn readable-request (item session requests)
+  (let-try (_ (check-claimant item session))
+    (ok-or (newest-pending item requests)
+           (refusal/fix (fix-refusal/no-fix-request (clone (:id item)))))))
+
+(type newest-request
+  (fn ((ref (vec fix-request)))
+    (option fix-request)))
+
+(defn newest-request (requests)
+  (map-some (last requests) clone))
+
+(type read-by?
+  (fn ((ref fix-request) (ref session-id))
+    bool))
+
+(defn read-by? (request reader)
+  (match (ref (:read request))
+    ((read-by read) (= (ref (:session-id read)) reader))
+    (unread false)))
+
+(type fix-reading-of
+  (fn ((ref item)
+       (ref fix-request)
+       (ref (vec criterion-verdict)))
+    fix-reading))
+
+(defn fix-reading-of (item request verdicts)
+  (let (head (some (clone (:head request)))
+        on-head (-> (iter verdicts)
+                    (filter (fn (verdict)
+                              (= (ref (:head verdict)) (ref head))))
+                    (map clone)
+                    collect))
+    (->fix-reading :request (clone request)
+                   :failed-criteria (-> (criterion-statuses item (ref on-head))
+                                        iter
+                                        (filter failed?)
+                                        (map clone)
+                                        collect))))
+
+(defn failed? (status)
+  (match (ref (:verdict status))
+    ((some verdict)
+     (= (:verdict verdict) criterion-result/failed))
+    (none false)))
+
+(defn newest-pending (item requests)
+  (if (= (:status item) status/fixing)
+    (newest-request requests)
+    none))
+
+(type present-pull-request
+  (fn ((ref item) (ref (option pull-request)))
+    (result (ref pull-request) refusal)))
+
+(defn present-pull-request (item pull-request)
+  (match pull-request
+    ((some present) (ok present))
+    (none (err (refusal/pull-request (pull-request-refusal/pr-not-found (clone
+                                                                          (:id item))))))))
+
+(type check-current-head
+  (fn ((ref head) (ref pull-request))
+    (result unit refusal)))
+
+(defn check-current-head (head pull-request)
+  (if (= head (ref (:head pull-request)))
+    (ok (do))
+    (err (refusal/fix (fix-refusal/fix-head-not-current (clone head)
+                                                        (clone (:head pull-request)))))))
+
+(type check-instructions
+  (fn ((ref string))
+    (result unit refusal)))
+
+(defn check-instructions (instructions)
+  (if (empty? (trim instructions))
+    (err (refusal/fix fix-refusal/fix-instructions-empty))
+    (ok (do))))
