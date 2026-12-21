@@ -1,0 +1,67 @@
+(module
+  "Records the outcome of a finding, decided by the roadmap's manager or the user, in one transaction with its event. It never changes the pull request's approval.")
+
+(use ledger/model/decided-findings ->decided-finding
+                                   decided-finding
+                                   finding-decision)
+
+(use ledger/core/finding-outcomes approved-decider decided
+                                  located-finding-of
+                                  outcome-of)
+
+(use ledger/core/item-pull-requests present-pull-request)
+(use ledger/core/snapshot existing)
+(use ledger/finding-events finding-decided)
+(use ledger/operations/pull-requests pull-request-for)
+(use ledger/operations/managers manager-of)
+
+(use ledger/operations/transaction in-transaction now record
+                                   transaction)
+
+(use ledger/operations/snapshot load-snapshot)
+(use ledger/sqlite/reviews all-reviews)
+(use ledger/sqlite/finding-outcomes store-outcome)
+(use ledger/failure failure)
+
+(export decide-finding)
+
+(defn decide-finding (settings request)
+  (in-transaction settings
+    (fn (transaction)
+      (store-decision transaction (ref request)))))
+
+(type store-decision
+  (fn ((ref transaction) (ref finding-decision))
+    (result decided-finding failure)))
+
+(defn store-decision (transaction request)
+  (let (connection (ref (:connection transaction)))
+    (let-try (reviews (all-reviews connection)
+              located (located-finding-of (ref reviews)
+                                          (ref (:finding request)))
+              snapshot (load-snapshot connection)
+              item (existing (ref snapshot)
+                             (ref (:item (:review located))))
+              before (pull-request-for connection (ref (:id item)))
+              pull-request (present-pull-request (ref item) (ref before))
+              manager (manager-of (ref snapshot) (ref item))
+              decider (approved-decider request
+                                        (ref located)
+                                        (ref manager)
+                                        (as-str (:actor (:stamp transaction)))
+                                        (ref (:head pull-request))))
+      (let (outcome (outcome-of request decider (now transaction))
+            after (decided (ref located) (clone outcome)))
+        (let-try (_ (store-outcome connection
+                                   (ref (:finding request))
+                                   (ref outcome))
+                  updated (pull-request-for connection (ref (:id item)))
+                  _ (record transaction
+                            (finding-decided (ref item)
+                                             (ref after)
+                                             (ref (:outcome (:finding located)))
+                                             (ref pull-request))))
+          (ok (->decided-finding :review (clone (:review after))
+                                 :finding (clone (:finding after))
+                                 :pull-request (unwrap-or updated
+                                                          pull-request))))))))

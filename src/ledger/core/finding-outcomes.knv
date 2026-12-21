@@ -1,0 +1,137 @@
+(module
+  "Decides whether a finding may take an outcome: who decides it, why, whether its kind lets that decider waive it, and whether the pull request's head moved past its review for a fold.")
+
+(use ledger/model session)
+(use ledger/model/findings finding finding-id finding-kind)
+(use ledger/model/pull-requests head review)
+(use ledger/model/decided-findings finding-decision)
+
+(use ledger/model/finding-outcomes ->finding-outcome
+                                   finding-decider
+                                   finding-outcome
+                                   outcome-kind
+                                   user-decider-name)
+
+(use ledger/refusal finding-refusal refusal)
+
+(export ->located-finding approved-decider decided
+        located-finding located-finding-of outcome-of)
+
+(defstruct located-finding
+  :review review
+  :finding finding)
+
+(type located-finding-of
+  (fn ((ref (vec review)) (ref finding-id))
+    (result located-finding refusal)))
+
+(defn located-finding-of (reviews id)
+  (ok-or (map-some (find (iter (all-located reviews))
+                     (fn (located)
+                       (= (ref (:id (:finding located))) id)))
+                   clone)
+         (refusal/finding (finding-refusal/finding-not-found (clone id)))))
+
+(type approved-decider
+  (fn ((ref finding-decision)
+       (ref located-finding)
+       (ref session)
+       (ref str)
+       (ref head))
+    (result finding-decider refusal)))
+
+(defn approved-decider (request located manager actor current-head)
+  (let-try (_ (check-reason (ref (:reason request)))
+            decider (decider-of (ref (:by request)) manager actor)
+            _ (check-waiver (:outcome request)
+                            (ref (:finding located))
+                            (ref decider))
+            _ (check-fold (:outcome request) located current-head))
+    (ok decider)))
+
+(defn outcome-of (request decider now)
+  (->finding-outcome :kind (:outcome request)
+                     :reason (clone (:reason request))
+                     :decider decider
+                     :at now))
+
+(type decided
+  (fn ((ref located-finding) finding-outcome) located-finding))
+
+(defn decided (located outcome)
+  (assoc (clone located)
+         :finding (assoc (clone (:finding located))
+                         :outcome (some outcome))))
+
+(type all-located
+  (fn ((ref (vec review)))
+    (vec located-finding)))
+
+(defn all-located (reviews)
+  (let (found (vec))
+    (for-each reviews
+      (fn (review)
+        (for-each (:findings review)
+          (fn (finding)
+            (push! found
+                   (->located-finding :review (clone review)
+                                      :finding (clone finding)))))))
+    found))
+
+(defn check-reason (reason)
+  (if (empty? (trim (as-str reason)))
+    (refused finding-refusal/blank-outcome-reason)
+    (ok (do))))
+
+(type decider-of
+  (fn ((ref (option session))
+       (ref session)
+       (ref str))
+    (result finding-decider refusal)))
+
+(defn decider-of (by manager actor)
+  (match by
+    ((some named) (named-decider named manager))
+    (none (unnamed-decider actor))))
+
+(type named-decider
+  (fn ((ref session) (ref session))
+    (result finding-decider refusal)))
+
+(defn named-decider (named manager)
+  (if (= named manager)
+    (ok (finding-decider/manager (clone named)))
+    (refused (finding-refusal/decider-not-manager (clone named)
+                                                  (clone manager)))))
+
+(defn unnamed-decider (actor)
+  (if (= actor user-decider-name)
+    (ok finding-decider/user)
+    (refused (finding-refusal/decider-not-named (str actor)))))
+
+(type check-waiver
+  (fn (outcome-kind (ref finding) (ref finding-decider))
+    (result unit refusal)))
+
+(defn check-waiver (outcome finding decider)
+  (if (and (= outcome outcome-kind/waived)
+           (= (:kind finding) finding-kind/blocking)
+           (not= decider (ref finding-decider/user)))
+    (refused (finding-refusal/blocking-waived-by-manager (clone (:id finding))))
+    (ok (do))))
+
+(type check-fold
+  (fn (outcome-kind (ref located-finding) (ref head))
+    (result unit refusal)))
+
+(defn check-fold (outcome located current-head)
+  (if (and (= outcome outcome-kind/folded)
+           (= (ref (:head (:review located)))
+              current-head))
+    (refused (finding-refusal/folded-on-review-head (clone (:id (:finding
+                                                                  located)))
+                                                    (clone current-head)))
+    (ok (do))))
+
+(defn refused (refusal)
+  (err (refusal/finding refusal)))
