@@ -1,0 +1,48 @@
+(module
+  "Opens the ledger file at a location and migrates it, creating the file's directory first when the location creates an absent ledger.")
+
+(use ledger/failure failure)
+
+(use ledger/sqlite/connection connection database-failure
+                              open)
+
+(use ledger/sqlite/migrations migrate)
+(use ledger/sqlite/migration-sources migration-sources)
+(use files/parent-directory create-parent-directory)
+(use git/main-checkout main-checkout-holding)
+
+(use ledger/operations/ledger-location absent-ledger-policy
+                                       ledger-location)
+
+(export migrated-ledger opened-ledger)
+
+(defstruct opened-ledger
+  :ledger-connection connection
+  :starting-version int)
+
+(type migrated-ledger
+  (fn ((ref ledger-location))
+    (result opened-ledger failure)))
+
+(defn migrated-ledger (location)
+  (let (path (as-str (:path location)))
+    (let-try (_ (ledger-directory-ready location)
+              connection (open path)
+              starting-version (migrate (ref connection) (migration-sources)
+                                 (fn () (main-checkout-holding path))))
+      (ok (->opened-ledger :ledger-connection connection
+                           :starting-version starting-version)))))
+
+(type ledger-directory-ready
+  (fn ((ref ledger-location))
+    (result unit failure)))
+
+(defn ledger-directory-ready (location)
+  (match (:absent-ledger-policy location)
+    (absent-ledger-policy/refuse (ok (do)))
+    (absent-ledger-policy/create (created-parent-directory (as-str (:path location))))))
+
+(defn created-parent-directory (path)
+  (map-err (create-parent-directory path)
+    (fn (message)
+      (failure/database (database-failure message)))))

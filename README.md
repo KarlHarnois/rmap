@@ -43,7 +43,7 @@ An epic's status comes from its children. Once every child is closed, the epic s
 
 ## Ledger
 
-rmap keeps every roadmap on the machine in one ledger at `~/.local/share/rmap/ledger.db`. When `XDG_DATA_HOME` is set to an absolute path, the ledger is `rmap/ledger.db` under it instead. The first command creates that ledger and its directory.
+rmap keeps every roadmap on the machine in one ledger at `~/.local/share/rmap/ledger.db`. When `XDG_DATA_HOME` is set to an absolute path, the ledger is `rmap/ledger.db` under it instead. The first command creates that ledger and its directory. When neither variable is an absolute path, rmap refuses with `no-data-directory`.
 
 To use another ledger, pass `--db <PATH>` or set `RMAP_DB`. `--db` wins over `RMAP_DB`. rmap refuses with `no-ledger` when that path holds no ledger. Run `rmap init` to create it.
 
