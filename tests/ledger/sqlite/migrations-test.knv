@@ -12,6 +12,7 @@
 (use ledger/sqlite/schema-versions ->schema-versions)
 
 (use ledger/sqlite/migrations ->migration migrate
+                              migrate-locating
                               schema-version)
 
 (use ledger/sqlite/migration-sources migration-sources)
@@ -150,6 +151,11 @@ INSERT INTO reports (id, item_id, session_id, kind, body, created_at, read_at) V
 
 (def proposal-row
   "INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, priority, description) VALUES ('rm-0002', 'p1', 0, 'title', 'build', 2, 'desc');")
+
+(def two-roadmap-rows
+  "INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES
+  ('rm-0002', 'later', 'm2', '2026-02-02T00:00:00Z'),
+  ('rm-0001', 'first', 'm1', '2026-01-01T00:00:00Z');")
 
 (defn embedded-files ()
   (let (files (collect (map (iter (migration-sources))
@@ -330,6 +336,18 @@ INSERT INTO reports (id, item_id, session_id, kind, body, created_at, read_at) V
     (unwrap-ok (run-batch (ref connection) version-twenty-five-rows))
     (unwrap-ok (migrate (ref connection) (migration-sources)))
     connection))
+
+(defn repositories-after-upgrade (name repository)
+  (let (connection (opened name))
+    (unwrap-ok (migrate (ref connection) (migrations-through 29)))
+    (unwrap-ok (run-batch (ref connection) two-roadmap-rows))
+    (unwrap-ok (migrate-locating (ref connection) (migration-sources)
+                 (fn () (clone repository))))
+    (let-try (rows (query (ref connection)
+                          "SELECT repository FROM roadmaps ORDER BY id"
+                          (ref (vec))))
+      (rows->values (ref rows)
+        (fn (row) (optional-text-cell row 0))))))
 
 (deftest the-blocked-reports-migration-keeps-each-report-with-its-id
   (let (connection (upgraded-from-version-twenty-five "blocked-reports-keep"))
@@ -972,3 +990,22 @@ PRAGMA foreign_keys = ON;"))
     (assert (err? (migrate (ref connection) (migration-sources))))
     (assert (= (unwrap-ok (schema-version (ref connection)))
                27))))
+
+(deftest the-upgrade-gives-the-first-roadmap-the-ledger-repository
+  (assert (= (repositories-after-upgrade "repository-upgrade"
+                                         (some (str "/src/kiln")))
+             (ok (vec (some (str "/src/kiln")) none)))))
+
+(deftest the-upgrade-outside-a-repository-gives-no-roadmap-a-repository
+  (assert (= (repositories-after-upgrade "repositoryless-upgrade" none)
+             (ok (vec none none)))))
+
+(deftest a-ledger-at-the-newest-version-keeps-its-repositories
+  (let (connection (opened "located-once"))
+    (unwrap-ok (migrate (ref connection) (migration-sources)))
+    (unwrap-ok (run-batch (ref connection) two-roadmap-rows))
+    (unwrap-ok (migrate-locating (ref connection) (migration-sources)
+                 (fn () (some (str "/src/kiln")))))
+    (assert (= (row-count (ref connection)
+                          "roadmaps WHERE repository IS NULL")
+               2))))

@@ -1,5 +1,5 @@
 (module
-  "Applies pending migrations in version order, records each version in `PRAGMA user_version` and reports the version it started from. A ledger already at the newest version is read without the write lock.")
+  "Applies pending migrations in version order, records each version in `PRAGMA user_version` and reports the version it started from. A ledger already at the newest version is read without the write lock, and the ledger's repository is located only when a migration is pending.")
 
 (use files/migration-versions ->versioned-migration
                               shared-version-in)
@@ -9,14 +9,16 @@
 (use ledger/sqlite/schema-versions ->schema-versions
                                    schema-standing standing)
 
+(use ledger/sqlite/ledger-origins with-ledger-origin)
+
 (use ledger/sqlite/connection ->database-error
                               database-failure
                               database-problem
                               in-write-transaction query
                               run-batch)
 
-(export ->migration empty-schema-version migrate migration
-        schema-version)
+(export ->migration empty-schema-version migrate
+        migrate-locating migration schema-version)
 
 (def empty-schema-version 0)
 
@@ -26,29 +28,35 @@
   :sql string)
 
 (defn migrate (connection migrations)
+  (migrate-locating connection migrations no-repository))
+
+(defn migrate-locating (connection migrations locate-repository)
   (let-try (_ (check-unique-versions migrations)
             stored (schema-version connection))
     (let (versions (versions-of stored migrations))
       (match (standing versions)
         (current (ok stored))
         (newer (err (too-new-failure versions)))
-        (behind (upgrade-ledger connection migrations))))))
+        (behind (upgrade-ledger connection migrations locate-repository))))))
 
 (defn schema-version (connection)
   (let-try (rows (query connection "PRAGMA user_version" (ref (vec)))
             row (single-row (ref rows)))
     (int-cell row 0)))
 
-(defn upgrade-ledger (connection migrations)
+(defn upgrade-ledger (connection migrations locate-repository)
   (in-write-transaction connection
     (fn (locked)
-      (apply-pending-after-version locked migrations))))
+      (apply-pending-after-version locked migrations
+                                   locate-repository))))
 
-(defn apply-pending-after-version (connection migrations)
+(defn apply-pending-after-version (connection migrations locate-repository)
   (let-try (current (schema-version connection)
             _ (check-not-newer current migrations)
-            _ (apply-pending connection
-                             (pending-after migrations current)))
+            _ (with-ledger-origin connection (locate-repository)
+                (fn ()
+                  (apply-pending connection
+                                 (pending-after migrations current)))))
     (ok current)))
 
 (defn check-not-newer (stored migrations)
@@ -109,3 +117,5 @@
              (->versioned-migration :version (:version migration)
                                     :file (clone (:file migration)))))
       collect))
+
+(defn no-repository () none)
