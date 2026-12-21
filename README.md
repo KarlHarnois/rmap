@@ -37,6 +37,10 @@ An epic's status comes from its children. Once every child is closed, the epic s
 
 `rmap item drop <epic> --reason <text>` drops an epic once none of its children is open, including an epic with no children. The drop records its time as the epic's `closed_at`, and the epic shows `dropped` from then on. rmap refuses the drop of an epic with an open child with `epic-status-computed`.
 
+## Next actions
+
+`rmap next` lists one line per action on each started item and pending decision, with the role that takes it: `controller`, `manager`, `worker` or `user`. A held item shows `wait`, which is a state and not an action. `wait` names no role: its actor is `-` in text and `null` in JSON. `rmap next --taken-by <role>` never lists `wait`.
+
 ## Usage
 
 ```text
