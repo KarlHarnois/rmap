@@ -1,0 +1,103 @@
+(module
+  "Rewrites the free text of each staged prose table of an import in place: each renumbered id it names, and the note on its main column.")
+
+(use ledger/model/imports id-rename)
+(use ledger/core/import-statements quoted staged-table)
+
+(use ledger/core/import-prose prose-columns prose-table
+                              prose-tables rewritten-prose)
+
+(use ledger/sqlite/values int->sql optional-text->sql
+                          sql-value)
+
+(use ledger/sqlite/connection connection database-error
+                              execute query)
+
+(use ledger/sqlite/rows appended int-cell optional-text-cell
+                        try-each)
+
+(export rewrite-staged-prose)
+
+(defstruct prose-rewrite
+  :renames (vec id-rename)
+  :note (option string))
+
+(type rewrite-staged-prose
+  (fn ((ref connection)
+       (ref (vec id-rename))
+       (ref (option string)))
+    (result unit database-error)))
+
+(defn rewrite-staged-prose (connection renames note)
+  (let (rewrite (->prose-rewrite :renames (clone renames)
+                                 :note (clone note)))
+    (try-each (ref prose-tables)
+      (fn (table)
+        (rewrite-prose-table connection table (ref rewrite))))))
+
+(type rewrite-prose-table
+  (fn ((ref connection)
+       (ref prose-table)
+       (ref prose-rewrite))
+    (result unit database-error)))
+
+(defn rewrite-prose-table (connection table rewrite)
+  (let (columns (prose-columns table))
+    (let-try (rows (query connection
+                          (as-str (prose-select table (ref columns)))
+                          (ref (vec))))
+      (try-each (ref rows)
+        (fn (row)
+          (rewrite-prose-row connection
+                             (as-str (prose-update table (ref columns)))
+                             row rewrite))))))
+
+(type rewrite-prose-row
+  (fn ((ref connection)
+       (ref str)
+       (ref (vec sql-value))
+       (ref prose-rewrite))
+    (result int database-error)))
+
+(defn rewrite-prose-row (connection update row rewrite)
+  (let-try (import-row (int-cell row 0)
+            cells (prose-cells row (dec (len row))))
+    (execute connection update
+             (ref (prose-parameters import-row
+                                    (rewritten-prose (ref cells)
+                                                     (ref (:renames rewrite))
+                                                     (ref (:note rewrite))))))))
+
+(defn prose-cells (row width)
+  (loop (index 0
+         cells (vec))
+    (if (< index width)
+      (let-try (cell (optional-text-cell row (inc index)))
+        (recur (inc index) (appended cells cell)))
+      (ok cells))))
+
+(defn prose-select (table columns)
+  (str "SELECT import_row, "
+       (join (collect (map (iter columns) quoted))
+             ", ")
+       " FROM "
+       (staged-table (as-str (:table table)))))
+
+(defn prose-update (table columns)
+  (str "UPDATE "
+       (staged-table (as-str (:table table)))
+       " SET "
+       (join (collect (map (enumerate (iter columns)) assignment))
+             ", ")
+       " WHERE import_row = ?1"))
+
+(defn assignment (indexed)
+  (let-match ((pair index column) indexed)
+    (str (quoted column) " = ?" (+ index 2))))
+
+(defn prose-parameters (import-row cells)
+  (let (parameters (vec (int->sql import-row)))
+    (for-each (iter cells)
+      (fn (cell)
+        (push! parameters (optional-text->sql (clone cell)))))
+    parameters))

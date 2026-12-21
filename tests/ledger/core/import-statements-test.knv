@@ -1,0 +1,38 @@
+(use ledger/core/import-statements copy-statement
+                                   drop-statement quoted
+                                   stage-statement
+                                   staged-table)
+
+(use ledger/model/table-layouts ->table-layout row-key)
+
+(def deps
+  (->table-layout :name (str "deps")
+                  :columns (vec (str "item_id") (str "type"))
+                  :key row-key/no-id))
+
+(def reports
+  (->table-layout :name (str "reports")
+                  :columns (vec (str "id") (str "body"))
+                  :key row-key/int-id))
+
+(deftest a-stage-copies-the-imported-table-with-its-row-order
+  (assert (= (stage-statement (ref deps))
+             (str "CREATE TEMP TABLE temp.\"import_deps\" AS SELECT rowid AS import_row, * FROM imported.\"deps\""))))
+
+(deftest a-copy-renames-a-text-id-column
+  (assert (= (copy-statement (ref deps))
+             (str "INSERT INTO main.\"deps\" (\"item_id\", \"type\") SELECT COALESCE((SELECT new FROM temp.import_renames WHERE old = staged.\"item_id\"), staged.\"item_id\"), staged.\"type\" FROM temp.\"import_deps\" AS staged ORDER BY staged.import_row"))))
+
+(deftest a-copy-shifts-an-integer-id-column
+  (assert (= (copy-statement (ref reports))
+             (str "INSERT INTO main.\"reports\" (\"id\", \"body\") SELECT staged.\"id\" + COALESCE((SELECT shift FROM temp.import_shifts WHERE name = 'reports'), 0), staged.\"body\" FROM temp.\"import_reports\" AS staged ORDER BY staged.import_row"))))
+
+(deftest a-drop-removes-the-stage
+  (assert (= (drop-statement (ref deps))
+             (str "DROP TABLE temp.\"import_deps\""))))
+
+(deftest a-staged-table-lives-in-the-temporary-schema
+  (assert (= (staged-table "events") (str "temp.\"import_events\""))))
+
+(deftest a-quoted-name-is-a-sqlite-identifier
+  (assert (= (quoted "item_id") (str "\"item_id\""))))

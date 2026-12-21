@@ -1,0 +1,71 @@
+(module
+  "Attaches the ledger to import read-only beside this one, as the schema `imported`, and reads what an import checks before it writes: the schema version, the names both ledgers hold and the repositories this ledger already gives a roadmap.")
+
+(use ledger/sqlite/values text->sql)
+
+(use ledger/sqlite/connection connection database-error
+                              execute query)
+
+(use ledger/sqlite/rows int-cell rows->values single-row
+                        text-cell)
+
+(export attach-imported held-repositories
+        imported-schema-version shared-live-session-names
+        shared-roadmap-names)
+
+(type attach-imported
+  (fn ((ref connection) (ref str))
+    (result unit database-error)))
+
+(defn attach-imported (connection path)
+  (let-try (_ (execute connection
+                       "ATTACH DATABASE ?1 AS imported"
+                       (ref (vec (text->sql (as-str (read-only-uri path)))))))
+    (ok (do))))
+
+(defn imported-schema-version (connection)
+  (let-try (rows (query connection
+                        "PRAGMA imported.user_version"
+                        (ref (vec)))
+            row (single-row (ref rows)))
+    (int-cell row 0)))
+
+(defn shared-roadmap-names (connection)
+  (names connection
+         "SELECT name FROM imported.roadmaps WHERE name IN (SELECT name FROM main.roadmaps) ORDER BY name"))
+
+(defn shared-live-session-names (connection)
+  (names connection
+         "SELECT DISTINCT name FROM imported.sessions WHERE ended_at IS NULL AND name IN (SELECT name FROM main.sessions WHERE ended_at IS NULL) ORDER BY name"))
+
+(defn held-repositories (connection)
+  (let-try (rows (query connection
+                        "SELECT imported.roadmaps.repository, main.roadmaps.name FROM imported.roadmaps JOIN main.roadmaps ON main.roadmaps.repository = imported.roadmaps.repository ORDER BY imported.roadmaps.repository"
+                        (ref (vec))))
+    (rows->values (ref rows)
+      (fn (row)
+        (let-try (repository (text-cell row 0)
+                  roadmap (text-cell row 1))
+          (ok (pair repository roadmap)))))))
+
+(defn read-only-uri (path)
+  (str "file:" (uri-escaped path) "?mode=ro"))
+
+(defn uri-escaped (path)
+  (let (escaped (str))
+    (for-each (chars path)
+      (fn (character)
+        (push! escaped (as-str (uri-character character)))))
+    escaped))
+
+(defn uri-character (character)
+  (cond
+    ((= character (char "%")) (str "%25"))
+    ((= character (char "?")) (str "%3f"))
+    ((= character (char "#")) (str "%23"))
+    (else (str character))))
+
+(defn names (connection sql)
+  (let-try (rows (query connection sql (ref (vec))))
+    (rows->values (ref rows)
+      (fn (row) (text-cell row 0)))))

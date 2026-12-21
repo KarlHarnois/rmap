@@ -55,6 +55,18 @@ rmap keeps every roadmap on the machine in one ledger at `~/.local/share/rmap/le
 
 To use another ledger, pass `--db <PATH>` or set `RMAP_DB`. `--db` wins over `RMAP_DB`. rmap refuses with `no-ledger` when that path holds no ledger. Run `rmap init` to create it.
 
+## Move ledgers into one
+
+`rmap ledger import <path>` copies every row of another ledger into the ledger rmap opens. That ledger is the machine-wide ledger, or the ledger that `--db` or `RMAP_DB` names. The import runs in one transaction and only reads the other ledger. This ledger keeps its ids. If a text id of an imported row is taken here, the row gets a new id. Every reference to that row changes with it. The integer ids of the imported rows move past the highest id of their table here. The command prints each renumbered id and each shifted table.
+
+To move several ledgers into one:
+
+1. Stop every controller that writes to any of the ledgers. If two ledgers hold a live session of the same name, the import refuses with `import-live-session-taken`.
+2. Run any `rmap` command with `--db <path>` on each ledger, so every ledger has the schema version of this rmap. If the versions differ, the import refuses with `import-schema-mismatch`.
+3. Import first the ledger whose ids must not change, or import into that ledger. kogworks names sessions, worktrees and branches by item id, so its ledger keeps its ids.
+4. Run `rmap ledger import <path>` for each other ledger. If two ledgers hold a roadmap of the same name, the import refuses with `import-roadmap-name-taken` and writes nothing. If a roadmap of the other ledger has a repository that a roadmap here holds, the import refuses with `repository-has-roadmap`.
+5. Check the result with `rmap list` and `rmap export`. Then remove each old ledger file, with its `-wal` and `-shm` files.
+
 ## Scope
 
 `rmap next`, `rmap ready`, `rmap item list`, `rmap stats` and `rmap export` show only the roadmap of the repository they run in. `--roadmap <name>` shows that roadmap instead, from any directory. Outside a repository that a roadmap records, they show every roadmap.
@@ -98,6 +110,7 @@ Commands:
   finding             Decide the outcome of a review's findings
   session             End sessions and record notices about ended sessions
   export              Print the ledger as JSON
+  ledger              Work on the ledger file as a whole
   help                Print the help of a command
 
 Topics:
