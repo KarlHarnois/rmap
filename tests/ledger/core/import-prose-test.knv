@@ -2,11 +2,72 @@
                               rewritten-prose)
 
 (use ledger/model/imports ->id-rename)
+(use ledger/model/table-layouts table-layout)
+
+(use ledger/core/import-references column-reference
+                                   reference-of)
+
+(use ledger/sqlite/connection open query)
+(use ledger/sqlite/rows rows->values text-cell)
+(use ledger/sqlite/table-layouts table-layouts)
+(use support/ledger initialized-settings)
 
 (def renames
   (vec (->id-rename :old (str "rm-52d7") :new (str "rm-9f3c"))))
 
 (def note (some (str "[note]")))
+
+(def structured-columns
+  (vec "actor" "asked_at" "at" "base" "branch" "check_after"
+       "checked_by" "chosen_option_id" "cleared_at"
+       "cleared_by" "closed_at" "created_at" "created_by"
+       "decided_at" "decided_by" "decider_kind"
+       "decision_option_id" "deliver_to" "design_review"
+       "dismissed_at" "dismissed_by" "effect" "end_reason"
+       "ended_at" "exclusive" "file" "first_asked_at"
+       "from_head" "head" "head_sha" "held_at" "kind"
+       "manager_session" "name" "notified_at" "opened_at"
+       "option_id" "origin" "outcome" "payload_json"
+       "proposal_id" "read_at" "repository" "retired_at"
+       "review_kind" "ruled_by" "runtime" "side"
+       "started_at" "status" "to_head" "type" "verdict"))
+
+(def text-columns
+  "SELECT m.name, c.name FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%' AND c.type = 'TEXT' ORDER BY 1, 2")
+
+(type covered?
+  (fn ((ref (vec table-layout))
+       (ref (pair string string)))
+    bool))
+
+(defn covered? (layouts column)
+  (or (prose? column)
+      (contains? structured-columns (as-str (second column)))
+      (reference? layouts column)))
+
+(type prose?
+  (fn ((ref (pair string string))) bool))
+
+(defn prose? (column)
+  (any? (iter prose-tables)
+    (fn (table)
+      (and (= (ref (:table table))
+              (ref (first column)))
+           (contains? (prose-columns table)
+                      (clone (second column)))))))
+
+(type reference?
+  (fn ((ref (vec table-layout))
+       (ref (pair string string)))
+    bool))
+
+(defn reference? (layouts column)
+  (let (layout (unwrap (find (iter layouts)
+                         (fn (layout)
+                           (= (ref (:name layout))
+                              (ref (first column)))))))
+    (not (= (reference-of layout (as-str (second column)))
+            column-reference/plain))))
 
 (deftest the-noted-column-comes-first
   (assert (= (prose-columns (unwrap (first prose-tables)))
@@ -25,3 +86,29 @@
                               (ref renames)
                               (ref note))
              (vec (some (str "")) none))))
+
+(deftest the-findings-rewrite-their-outcome-reason
+  (assert (contains? (prose-columns (unwrap (find (iter prose-tables)
+                                              (fn (table)
+                                                (= (as-str (:table table))
+                                                   "review_findings")))))
+                     (str "outcome_reason"))))
+
+(deftest every-text-column-is-free-text-a-reference-or-structured
+  (let (settings (initialized-settings "import-prose-schema")
+        connection (unwrap-ok (open (as-str (:path (:ledger settings)))))
+        layouts (unwrap-ok (table-layouts (ref connection)))
+        rows (unwrap-ok (query (ref connection)
+                               text-columns
+                               (ref (vec))))
+        columns (unwrap-ok (rows->values (ref rows)
+                             (fn (row)
+                               (let-try (table (text-cell row 0)
+                                         column (text-cell row 1))
+                                 (ok (pair table column)))))))
+    (assert (not (empty? columns)))
+    (assert (= (collect (map (filter (iter columns)
+                               (fn (column)
+                                 (not (covered? (ref layouts) column))))
+                             clone))
+               (the (vec (pair string string)) (vec))))))
