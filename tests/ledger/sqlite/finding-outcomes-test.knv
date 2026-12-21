@@ -1,0 +1,47 @@
+(use support/factories/findings an-outcome)
+(use ledger/model ->session kind)
+(use ledger/model/findings ->finding-id)
+(use ledger/model/finding-outcomes finding-decider)
+(use ledger/model/pull-requests verdict)
+(use ledger/delivery-api record-review)
+(use ledger/operations/transaction connect)
+(use ledger/sqlite/findings all-findings)
+(use ledger/sqlite/finding-outcomes store-outcome)
+(use support/item-drafts added-id item-draft)
+(use support/item-moves claimed)
+(use support/ledger scratch-ledger)
+(use support/shas first-sha)
+
+(use support/pull-requests in-review-build review-as
+                           review-start-as)
+
+(defn stored-decider (name decider)
+  (let (settings (scratch-ledger name)
+        id (in-review-build settings
+                            (ref (claimed settings
+                                          (added-id settings
+                                                    (item-draft kind/build))))
+                            12))
+    (review-start-as settings (ref id) "r1")
+    (unwrap-ok (record-review
+                 settings
+                 (review-as (ref id) "r1" verdict/changes first-sha)))
+    (let (connection (unwrap-ok (connect (ref settings))))
+      (unwrap-ok (store-outcome (ref connection)
+                                (ref (->finding-id :value 1))
+                                (ref (assoc (an-outcome) :decider decider))))
+      (let (findings (unwrap-ok (all-findings (ref connection)))
+            filed (unwrap (first (ref findings)))
+            outcome (unwrap (clone (:outcome (:finding filed)))))
+        (clone (:decider outcome))))))
+
+(deftest a-session-named-user-reads-back-as-that-session
+  (let (session-named-user (finding-decider/manager (->session :name (str "user"))))
+    (assert (= (stored-decider "sqlite-finding-outcomes-session"
+                               (clone session-named-user))
+               session-named-user))))
+
+(deftest the-user-reads-back-as-the-user
+  (assert (= (stored-decider "sqlite-finding-outcomes-user"
+                             finding-decider/user)
+             finding-decider/user)))

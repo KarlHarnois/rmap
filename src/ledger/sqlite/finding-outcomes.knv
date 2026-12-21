@@ -1,15 +1,16 @@
 (module
-  "Reads and writes the outcome columns of the `review_findings` table: the outcome, its reason, who decided it and when.")
+  "Reads and writes the outcome columns of the `review_findings` table: the outcome, its reason, whether the user or a session decided it, the decider's name and when.")
 
 (use ledger/model ->session ->timestamp)
 (use ledger/model/findings finding-id)
 
 (use ledger/model/finding-outcomes ->finding-outcome
-                                   decider-name
                                    finding-decider
                                    finding-outcome
-                                   outcome-kind-names
-                                   user-decider-name)
+                                   outcome-kind-names)
+
+(use ledger/finding-deciders decider-kind decider-kind-names
+                             decider-name kind-of)
 
 (use ledger/names case-name)
 (use ledger/sqlite/values int->sql sql-value text->sql)
@@ -17,12 +18,13 @@
 (use ledger/sqlite/connection connection database-error
                               execute)
 
-(use ledger/sqlite/rows optional-named-cell text-cell)
+(use ledger/sqlite/rows named-cell optional-named-cell
+                        text-cell)
 
 (export outcome-columns row->outcome store-outcome)
 
 (def outcome-columns
-  "outcome, outcome_reason, decided_by, decided_at")
+  "outcome, outcome_reason, decider_kind, decided_by, decided_at")
 
 (type store-outcome
   (fn ((ref connection)
@@ -32,10 +34,12 @@
 
 (defn store-outcome (connection finding outcome)
   (execute connection
-           "UPDATE review_findings SET outcome = ?2, outcome_reason = ?3, decided_by = ?4, decided_at = ?5 WHERE id = ?1"
+           "UPDATE review_findings SET outcome = ?2, outcome_reason = ?3, decider_kind = ?4, decided_by = ?5, decided_at = ?6 WHERE id = ?1"
            (ref (vec (int->sql (:value finding))
                      (text->sql (case-name outcome-kind-names (:kind outcome)))
                      (text->sql (as-str (:reason outcome)))
+                     (text->sql (case-name decider-kind-names
+                                           (kind-of (ref (:decider outcome)))))
                      (text->sql (as-str (decider-name (ref (:decider
                                                              outcome)))))
                      (text->sql (as-str (:value (:at outcome))))))))
@@ -53,16 +57,18 @@
 
 (defn decided-outcome (row first-column kind)
   (let-try (reason (text-cell row (+ first-column 1))
-            decider (text-cell row (+ first-column 2))
-            at (text-cell row (+ first-column 3)))
+            decider-kind (named-cell row (+ first-column 2) decider-kind-names)
+            decider (text-cell row (+ first-column 3))
+            at (text-cell row (+ first-column 4)))
     (ok (->finding-outcome :kind kind
                            :reason reason
-                           :decider (name->decider decider)
+                           :decider (cells->decider decider-kind decider)
                            :at (->timestamp :value at)))))
 
-(type name->decider (fn (string) finding-decider))
+(type cells->decider
+  (fn (decider-kind string) finding-decider))
 
-(defn name->decider (name)
-  (if (= (as-str name) user-decider-name)
-    finding-decider/user
-    (finding-decider/manager (->session :name name))))
+(defn cells->decider (kind name)
+  (match kind
+    (user finding-decider/user)
+    (session (finding-decider/manager (->session :name name)))))
