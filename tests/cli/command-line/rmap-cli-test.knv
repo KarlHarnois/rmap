@@ -1,4 +1,4 @@
-(use knave-commandant command-spec output-stream
+(use knave-commandant command-spec option-spec output-stream
                       switch-state)
 
 (use cli/command-line/rmap-cli rmap-spec)
@@ -8,6 +8,12 @@
 
 (def built-in-letters
   (vec (char "h") (char "V")))
+
+(def letters-on-every-route
+  (vec (pair "roadmap" (char "r"))
+       (pair "title" (char "t"))
+       (pair "priority" (char "p"))
+       (pair "description" (char "d"))))
 
 (defn unwrapped-help-of (words)
   (join (collect (split (as-str (help-text-of words)) "\n"))
@@ -46,6 +52,36 @@
   (match (:short option)
     ((some letter) (push! letters letter))
     (none (do))))
+
+(type routes-missing-a-letter
+  (fn ((ref command-spec) string)
+    (vec string)))
+
+(defn routes-missing-a-letter (spec route)
+  (let (found (vec))
+    (for-each (iter (:options spec))
+      (fn (option)
+        (if (missing-its-letter? option)
+          (push! found (str route " --" (:long option)))
+          (do))))
+    (for-each (iter (:subcommands spec))
+      (fn (child)
+        (for-each (routes-missing-a-letter child
+                                           (str route " " (:name child)))
+                  (fn (missing)
+                    (push! found (clone missing))))))
+    found))
+
+(type missing-its-letter?
+  (fn ((ref option-spec)) bool))
+
+(defn missing-its-letter? (option)
+  (any? (iter letters-on-every-route)
+    (fn (assigned)
+      (and (= (as-str (:long option))
+              (first assigned))
+           (not= (:short option)
+                 (some (second assigned)))))))
 
 (defn distinct? (letters)
   (let (unique (clone letters))
@@ -113,10 +149,6 @@
   (assert (= (json-switch-of (vec "-j" "list"))
              (some switch-state/on))))
 
-(deftest the-short-roadmap-flag-gives-the-long-flags-request
-  (assert (same-request? (vec "ready" "-r" "pilot")
-                         (vec "ready" "--roadmap" "pilot"))))
-
 (deftest bundled-short-flags-read-as-each-flag
   (assert (= (json-switch-of (vec "ready" "-jr" "pilot"))
              (some switch-state/on)))
@@ -138,4 +170,9 @@
   (assert (= (shared-letter-routes (ref (rmap-spec))
                                    (clone built-in-letters)
                                    (str "rmap"))
+             (the (vec string) (vec)))))
+
+(deftest every-route-gives-each-assigned-flag-its-short-form
+  (assert (= (routes-missing-a-letter (ref (rmap-spec))
+                                      (str "rmap"))
              (the (vec string) (vec)))))
