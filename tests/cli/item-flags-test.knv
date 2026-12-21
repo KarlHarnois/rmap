@@ -1,0 +1,140 @@
+(use ledger/model origin)
+(use ledger/model/field-changes field-change)
+(use ledger/model ->item-id)
+(use ledger/commands/item-requests item-request)
+(use ledger/commands/requests request)
+(use support/command-lines refusal-of request-of words-of)
+(use ledger/model/text-sources text-source)
+
+(defn item-request-of (words)
+  (match (request-of words)
+    ((some (request/item item)) (some item))
+    (_ none)))
+
+(defn description-in (words)
+  (match (unwrap (item-request-of words))
+    ((item-request/add :description description) description)
+    ((item-request/edit :description description) description)
+    (_ none)))
+
+(defn criteria-in (words)
+  (match (unwrap (item-request-of words))
+    ((item-request/add :criteria criteria) criteria)
+    ((item-request/edit :criteria criteria) criteria)
+    (_ none)))
+
+(defn priority-in (words)
+  (match (unwrap (item-request-of words))
+    ((item-request/add :priority priority) (some priority))
+    ((item-request/edit :priority priority) priority)
+    (_ none)))
+
+(defn origin-in (words)
+  (match (unwrap (item-request-of words))
+    ((item-request/add :origin origin) origin)
+    (_ none)))
+
+(defn blockers-in (words)
+  (match (unwrap (item-request-of words))
+    ((item-request/add :blocked-by blockers) blockers)
+    (_ (vec))))
+
+(defn add-words (extra)
+  (let (words (words-of (vec "item" "add" "--roadmap" "road"
+                             "--title" "work" "--kind"
+                             "research")))
+    (for-each (iter extra)
+      (fn (word) (push! words (str word))))
+    words))
+
+(deftest an-item-without-a-priority-gets-the-default
+  (assert (= (priority-in (add-words (the (vec (ref str)) (vec))))
+             (some 2))))
+
+(deftest an-item-keeps-the-priority-it-is-given
+  (assert (= (priority-in (add-words (vec "--priority" "4")))
+             (some 4))))
+
+(deftest an-item-without-a-description-has-none
+  (assert (= (description-in (add-words (the (vec (ref str)) (vec))))
+             none)))
+
+(deftest an-item-keeps-the-description-it-is-given
+  (assert (= (description-in (add-words (vec "--description" "the spec")))
+             (some (text-source/given (str "the spec"))))))
+
+(deftest an-item-reads-its-description-from-a-file
+  (assert (= (description-in (add-words (vec "--description-file" "specs.txt")))
+             (some (text-source/from-file (str "specs.txt"))))))
+
+(deftest an-item-reads-its-description-from-stdin
+  (assert (= (description-in (add-words (vec "--description-file" "-")))
+             (some text-source/from-stdin))))
+
+(deftest an-item-keeps-each-criterion-it-is-given-in-order
+  (assert (= (criteria-in (add-words
+                            (vec "--criterion" "first" "--criterion" "second")))
+             (some (text-source/given (vec (str "first") (str "second")))))))
+
+(deftest an-item-reads-its-criteria-from-a-file
+  (assert (= (criteria-in (add-words (vec "--criteria-file" "c.txt")))
+             (some (text-source/from-file (str "c.txt"))))))
+
+(deftest blockers-are-read-from-a-comma-list-with-blanks-dropped
+  (assert (= (blockers-in (add-words (vec "--after" " rm-0001, rm-0002,,")))
+             (vec (->item-id :value (str "rm-0001"))
+                  (->item-id :value (str "rm-0002"))))))
+
+(deftest an-unknown-kind-is-refused
+  (assert (some? (refusal-of (vec "item" "add" "--roadmap"
+                                  "road" "--title" "work"
+                                  "--kind" "chore")))))
+
+(deftest an-edit-request-carries-the-fields-it-is-given
+  (assert
+    (= (request-of (vec "item" "edit" "rm-0001" "--title"
+                        "new" "--priority" "3"))
+       (some (request/item (item-request/edit :item (->item-id :value (str "rm-0001"))
+                                              :title (some (str "new"))
+                                              :priority (some 3)
+                                              :description none
+                                              :criteria none
+                                              :exclusive none
+                                              :parent field-change/keep))))))
+
+(deftest an-item-without-an-origin-leaves-it-to-the-ledger
+  (assert (= (origin-in (add-words (the (vec (ref str)) (vec))))
+             none)))
+
+(deftest an-item-keeps-the-origin-it-is-given
+  (assert (= (origin-in (add-words (vec "--origin" "user-bug")))
+             (some origin/user-bug))))
+
+(deftest an-edit-without-a-field-is-refused
+  (assert (some? (refusal-of (vec "item" "edit" "rm-0001")))))
+
+(deftest an-item-refuses-a-description-and-a-description-file
+  (assert (some? (refusal-of (add-words (vec "--description"
+                                             "the spec"
+                                             "--description-file"
+                                             "specs.txt"))))))
+
+(deftest an-item-without-a-criterion-has-none
+  (assert (= (criteria-in (add-words (the (vec (ref str)) (vec))))
+             none)))
+
+(deftest an-item-refuses-a-criterion-and-a-criteria-file
+  (assert (some? (refusal-of
+                   (add-words
+                     (vec "--criterion" "first" "--criteria-file" "c.txt"))))))
+
+(deftest an-edit-carries-its-criteria
+  (assert (= (criteria-in (vec "item" "edit" "rm-0001"
+                               "--criterion" "first"
+                               "--criterion" "second"))
+             (some (text-source/given (vec (str "first") (str "second")))))))
+
+(deftest an-edit-reads-its-description
+  (assert (= (description-in (vec "item" "edit" "rm-0001"
+                                  "--description" "spec"))
+             (some (text-source/given (str "spec"))))))

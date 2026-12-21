@@ -1,40 +1,59 @@
 (module
   "Names each decision request the ledger runs, and calls the ledger for each one and names the reply it gives.")
 
-(use ledger/core/decisions ->decision-revision
-                           decision-draft)
+(use ledger/core/decisions ->decision-draft
+                           ->decision-revision)
 
 (use ledger/operations/decision-moves accept-decision
                                       ask-decision
                                       deprecate-decision
                                       reject-decision)
 
-(use ledger/core/decision-moves acceptance)
+(use ledger/core/decision-moves ->acceptance)
+(use ledger/core/option-choices option-choice)
+(use ledger/operations/manager-reads read-decision)
+(use ledger/operations/manager-notices notify-decision)
+(use ledger/operations/decision-notices notify-decision-kind)
+(use ledger/model/references roadmap-name)
 
 (use ledger/operations/decision-blocks add-decision-block
                                        remove-decision-block)
 
-(use ledger/model decision-id item-id)
+(use ledger/model decision-id item-id session)
 
-(use ledger/operations/decision-queries decision-query
+(use ledger/operations/decision-queries ->decision-query
                                         list-decisions
                                         show-decision)
 
 (use ledger/operations/decisions propose-decision)
 (use ledger/operations/decision-revisions revise-decision)
 (use ledger/model/decisions proposal)
+(use ledger/model/decision-refs decision-status)
 (use ledger/commands/replies reply)
 (use ledger/model/field-changes field-change)
 
 (export decision-request perform-decision)
 
 (defenum decision-request
-  (propose decision-draft)
-  (revise decision-id proposal (field-change decision-id))
+  (propose :roadmap roadmap-name
+           :item (option item-id)
+           :blocks (vec item-id)
+           :supersedes (option decision-id)
+           :proposal proposal)
+  (revise :decision decision-id
+          :proposal proposal
+          :supersedes (field-change decision-id))
   (show decision-id)
-  (list decision-query)
+  (read decision-id session)
+  (notify decision-id session (option string))
+  (list :roadmap (option roadmap-name)
+        :status (option decision-status)
+        :item (option item-id))
   (ask decision-id)
-  (accept decision-id acceptance)
+  (accept :decision decision-id
+          :option option-choice
+          :justification string
+          :consequences string)
   (reject decision-id string)
   (deprecate decision-id string)
   (block decision-id item-id)
@@ -42,10 +61,21 @@
 
 (defn perform-decision (settings request)
   (match request
-    ((decision-request/propose draft)
-     (map-ok (propose-decision settings draft)
-       (fn (decision) (reply/decision-proposed decision))))
-    ((decision-request/revise id proposal change)
+    ((decision-request/propose :roadmap roadmap
+                               :item item
+                               :blocks blocks
+                               :supersedes supersedes
+                               :proposal proposal)
+     (map-ok (propose-decision settings
+                               (->decision-draft :roadmap roadmap
+                                                 :item item
+                                                 :blocks blocks
+                                                 :supersedes supersedes
+                                                 :proposal proposal))
+             (fn (decision) (reply/decision-proposed decision))))
+    ((decision-request/revise :decision id
+                              :proposal proposal
+                              :supersedes change)
      (map-ok (revise-decision settings
                               (->decision-revision :id id
                                                    :proposal proposal
@@ -54,15 +84,35 @@
     ((decision-request/show id)
      (map-ok (show-decision settings id)
        (fn (decision) (reply/decision-shown decision))))
-    ((decision-request/list query)
-     (map-ok (list-decisions settings query)
-       (fn (decisions) (reply/decisions-listed decisions))))
+    ((decision-request/read id reader)
+     (map-ok (read-decision settings id reader)
+       (fn (decision) (reply/decision-shown decision))))
+    ((decision-request/notify id notified (some kind))
+     (map-ok (notify-decision-kind settings id notified kind)
+       (fn (decision) (reply/decision-shown decision))))
+    ((decision-request/notify id notified none)
+     (map-ok (notify-decision settings id notified)
+       (fn (decision) (reply/decision-shown decision))))
+    ((decision-request/list :roadmap roadmap
+                            :status status
+                            :item item)
+     (map-ok (list-decisions settings
+                             (->decision-query :roadmap roadmap
+                                               :status status
+                                               :item item))
+             (fn (decisions) (reply/decisions-listed decisions))))
     ((decision-request/ask id)
      (map-ok (ask-decision settings id)
        (fn (decision) (reply/decision-asked decision))))
-    ((decision-request/accept id acceptance)
-     (map-ok (accept-decision settings id acceptance)
-       (fn (decision) (reply/decision-accepted decision))))
+    ((decision-request/accept :decision id
+                              :option option
+                              :justification justification
+                              :consequences consequences)
+     (map-ok (accept-decision settings id
+                              (->acceptance :option option
+                                            :justification justification
+                                            :consequences consequences))
+             (fn (decision) (reply/decision-accepted decision))))
     ((decision-request/reject id reason)
      (map-ok (reject-decision settings id reason)
        (fn (decision) (reply/decision-rejected decision))))

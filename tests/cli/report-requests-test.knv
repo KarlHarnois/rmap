@@ -1,10 +1,10 @@
 (use ledger/commands/report report-operation)
 (use ledger/commands/requests request)
 
-(use ledger/model/reports ->report-id ->report-query
+(use ledger/model/reports ->report-id report-kind
                           report-reading)
 
-(use ledger/model ->item-id)
+(use ledger/model ->item-id ->session)
 (use support/command-lines refusal-of request-of words-of)
 (use support/references commit-sha-of)
 (use ledger/model/text-sources text-source)
@@ -15,25 +15,31 @@
                              "done")))
     (for-each (iter extra)
       (fn (word) (push! words (str word))))
-    (match (request-of words)
-      ((some (request/report (report-operation/record recorded)))
-       (some recorded))
-      (_ none))))
+    (unwrap (request-of words))))
+
+(defn body-in (extra)
+  (match (recorded extra)
+    ((request/report (report-operation/record :body body))
+     (some body))
+    (_ none)))
 
 (deftest a-report-reads-its-text
-  (assert (= (:body (unwrap (recorded (vec "--text" "done"))))
-             (text-source/given (str "done")))))
+  (assert (= (body-in (vec "--text" "done"))
+             (some (text-source/given (str "done"))))))
 
 (deftest a-dash-file-reads-the-body-from-stdin
-  (assert (= (:body (unwrap (recorded (vec "--file" "-"))))
-             text-source/from-stdin)))
+  (assert (= (body-in (vec "--file" "-"))
+             (some text-source/from-stdin))))
 
 (deftest a-build-report-reads-its-pull-request-and-head
-  (let (report (unwrap (recorded
-                         (vec "--text" "x" "--pr" "12" "--head" "abc"))))
-    (assert (= (:pr report) (some 12)))
-    (assert (= (:head report)
-               (some (commit-sha-of "abc"))))))
+  (assert (= (recorded (vec "--text" "x" "--pr" "12" "--head" "abc"))
+             (request/report (report-operation/record
+                               :item (->item-id :value (str "rm-0001"))
+                               :session (->session :name (str "s1"))
+                               :kind report-kind/done
+                               :body (text-source/given (str "x"))
+                               :pr (some 12)
+                               :head (some (commit-sha-of "abc")))))))
 
 (deftest a-report-needs-a-body
   (assert (some? (refusal-of (vec "report" "add" "rm-0001"
@@ -47,11 +53,9 @@
 
 (deftest the-list-reads-its-item-and-unread-switch
   (assert (= (request-of (vec "report" "list" "--item" "rm-0001" "--unread"))
-             (some (request/report
-                     (report-operation/list
-                       (->report-query
-                         :item (some (->item-id :value (str "rm-0001")))
-                         :reading report-reading/unread-only)))))))
+             (some (request/report (report-operation/list
+                                     :item (some (->item-id :value (str "rm-0001")))
+                                     :reading report-reading/unread-only))))))
 
 (deftest show-takes-one-report-number
   (assert (= (request-of (vec "report" "show" "7"))
@@ -62,16 +66,18 @@
   (assert (some? (refusal-of (vec "report" "show" "seven")))))
 
 (deftest a-report-reads-its-item-session-kind-and-text
-  (let (report (unwrap (recorded (vec "--text" "found it"))))
-    (assert (= (:item report)
-               (->item-id :value (str "rm-0001"))))
-    (assert (= (:name (:session report)) (str "s1")))
-    (assert (= (:body report)
-               (text-source/given (str "found it"))))))
+  (assert (= (recorded (vec "--text" "found it"))
+             (request/report (report-operation/record
+                               :item (->item-id :value (str "rm-0001"))
+                               :session (->session :name (str "s1"))
+                               :kind report-kind/done
+                               :body (text-source/given (str "found it"))
+                               :pr none
+                               :head none)))))
 
 (deftest a-report-reads-its-body-from-a-file
-  (assert (= (:body (unwrap (recorded (vec "--file" "body.md"))))
-             (text-source/from-file (str "body.md")))))
+  (assert (= (body-in (vec "--file" "body.md"))
+             (some (text-source/from-file (str "body.md"))))))
 
 (deftest a-report-takes-only-one-body
   (assert (some? (refusal-of (vec "report" "add" "rm-0001"
@@ -97,6 +103,6 @@
 
 (deftest the-list-without-flags-holds-every-report
   (assert (= (request-of (vec "report" "list"))
-             (some (request/report (report-operation/list (->report-query
-                                                            :item none
-                                                            :reading report-reading/every-report)))))))
+             (some (request/report (report-operation/list
+                                     :item none
+                                     :reading report-reading/every-report))))))
