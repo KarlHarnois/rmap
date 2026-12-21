@@ -1,0 +1,84 @@
+(module
+  "Reads a time given on the command line in the ISO 8601 UTC form rmap prints, with or without milliseconds, as a ledger timestamp with milliseconds.")
+
+(use ledger/model/items ->timestamp timestamp)
+
+(use ledger/model/calendar ->civil-date civil-date->days
+                           days->civil-date)
+
+(use ledger/model/instants hours-per-day minutes-per-hour
+                           seconds-per-minute)
+
+(export accepted-time-forms text->timestamp-input)
+
+(def whole-second-form "0000-00-00T00:00:00Z")
+
+(def millisecond-form "0000-00-00T00:00:00.000Z")
+
+(def accepted-time-forms
+  "YYYY-MM-DDTHH:MM:SSZ or YYYY-MM-DDTHH:MM:SS.sssZ, in UTC")
+
+(def any-digit (char "0"))
+
+(def whole-seconds-end 19)
+
+(def no-milliseconds ".000Z")
+
+(defstruct clock-time
+  :hour int
+  :minute int
+  :second int)
+
+(type text->timestamp-input
+  (fn ((ref str)) (option timestamp)))
+
+(defn text->timestamp-input (text)
+  (cond
+    ((fits? text whole-second-form)
+     (valid-timestamp (str (subs text 0 whole-seconds-end) no-milliseconds)))
+    ((fits? text millisecond-form) (valid-timestamp (str text)))
+    (else none)))
+
+(defn fits? (text form)
+  (and (= (len text) (len form))
+       (every? (zip (chars text) (chars form))
+               fits-place?)))
+
+(defn fits-place? (places)
+  (let-match ((pair given expected) places)
+    (if (= expected any-digit)
+      (digit? given)
+      (= given expected))))
+
+(type valid-timestamp
+  (fn (string) (option timestamp)))
+
+(defn valid-timestamp (text)
+  (if (and (real-date? (date-of (as-str text)))
+           (real-clock-time? (clock-time-of (as-str text))))
+    (some (->timestamp :value text))
+    none))
+
+(defn date-of (text)
+  (->civil-date :year (number-at text 0 4)
+                :month (number-at text 5 7)
+                :day-of-month (number-at text 8 10)))
+
+(defn clock-time-of (text)
+  (->clock-time :hour (number-at text 11 13)
+                :minute (number-at text 14 16)
+                :second (number-at text 17 19)))
+
+(defn real-date? (date)
+  (= (days->civil-date (civil-date->days date)) date))
+
+(defn real-clock-time? (time)
+  (and (< (:hour time) hours-per-day)
+       (< (:minute time) minutes-per-hour)
+       (< (:second time) seconds-per-minute)))
+
+(defn number-at (text start end)
+  (match (the (result int parse-int-error)
+              (parse (subs text start end)))
+    ((ok number) number)
+    ((err _) 0)))

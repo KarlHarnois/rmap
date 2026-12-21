@@ -1,0 +1,53 @@
+(module
+  "Moves the time an item's external blocker is next checked, in one transaction with its event.")
+
+(use ledger/model/blocker-checks blocker-recheck)
+(use ledger/core/blocker-checks check-recheck-time)
+(use ledger/core/external-blockers check-uncleared-blocker-of)
+(use ledger/core/snapshot existing)
+
+(use ledger/model ->external-blocker-id external-blocker
+                  item-id)
+
+(use ledger/sqlite/external-blockers recheck-external-blocker-row)
+(use ledger/operations/external-blockers existing-blocker)
+(use ledger/operations/snapshot load-snapshot)
+
+(use ledger/operations/transaction in-transaction now record
+                                   transaction)
+
+(use ledger/failure failure)
+(use ledger/external-blocker-events external-blocker-rechecked)
+
+(export recheck-external-blocker)
+
+(defn recheck-external-blocker (settings item recheck)
+  (in-transaction settings
+    (fn (transaction)
+      (recheck-within transaction (ref item) (ref recheck)))))
+
+(type recheck-within
+  (fn ((ref transaction)
+       (ref item-id)
+       (ref blocker-recheck))
+    (result external-blocker failure)))
+
+(defn recheck-within (transaction item recheck)
+  (let (id (->external-blocker-id :value (clone (:blocker recheck))))
+    (let-try (snapshot (load-snapshot (ref (:connection transaction)))
+              owner (existing (ref snapshot) item)
+              found (existing-blocker transaction (ref id))
+              _ (check-uncleared-blocker-of (ref found) item)
+              _ (check-recheck-time (ref id)
+                                    (ref (:until recheck))
+                                    (ref (now transaction))))
+      (let (after (assoc (clone found)
+                         :check-after (clone (:until recheck))))
+        (let-try (_ (recheck-external-blocker-row (ref (:connection
+                                                         transaction))
+                                                  (ref after))
+                  _ (record transaction
+                            (external-blocker-rechecked (ref owner)
+                                                        (ref found)
+                                                        (ref after))))
+          (ok after))))))

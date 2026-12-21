@@ -1,0 +1,68 @@
+(module
+  "Adds to a started item's next actions a check-blocker for each uncleared external blocker that holds it once its check time has passed, taken by the actor the blocker names. Checks a recheck's new time against now.")
+
+(use ledger/model ->instant blocker-checker
+                  external-blocker-id instant item snapshot
+                  timestamp timestamp->instant)
+
+(use ledger/refusal external-blocker-refusal refusal)
+(use ledger/core/external-blockers blocking-external-blockers)
+
+(use ledger/core/actions action actor next-action
+                         planned-by)
+
+(export check-recheck-time with-blocker-checks)
+
+(type with-blocker-checks
+  (fn ((vec next-action)
+       (ref snapshot)
+       (ref item)
+       (ref timestamp))
+    (vec next-action)))
+
+(defn with-blocker-checks (actions snapshot item now)
+  (let (checked actions)
+    (for-each (blocking-external-blockers snapshot item)
+      (fn (blocker)
+        (if (check-due? blocker now)
+          (push! checked (blocker-check blocker))
+          (do))))
+    checked))
+
+(type check-recheck-time
+  (fn ((ref external-blocker-id)
+       (ref timestamp)
+       (ref timestamp))
+    (result unit refusal)))
+
+(defn check-recheck-time (id until now)
+  (if (later? until now)
+    (ok (do))
+    (err (refusal/external-blocker (external-blocker-refusal/recheck-not-later
+                                     (clone id)
+                                     (clone until)
+                                     (clone now))))))
+
+(defn check-due? (blocker now)
+  (not (later? (ref (:check-after blocker)) now)))
+
+(defn later? (at now)
+  (> (:epoch-seconds (instant-of at))
+     (:epoch-seconds (instant-of now))))
+
+(type instant-of
+  (fn ((ref timestamp)) instant))
+
+(defn instant-of (at)
+  (unwrap-or (timestamp->instant at)
+             (->instant :epoch-seconds 0)))
+
+(defn blocker-check (blocker)
+  (assoc (planned-by (checker->actor (:checked-by blocker))
+                     action/check-blocker none none)
+         :blocker (some (clone blocker))))
+
+(type checker->actor (fn (blocker-checker) actor))
+
+(defn checker->actor (checker)
+  (match checker (user actor/user) (manager actor/manager)))
