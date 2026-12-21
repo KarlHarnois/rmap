@@ -1,10 +1,10 @@
 (use ledger/model ->decision-id ->exclusive-item ->timestamp
-                  blockage claim decision-status dep-type
+                  claim decision-status dep-type epic?
                   exclusive-hold external-blocker item
                   item-id kind snapshot status)
 
 (use ledger/model/roadmap-pauses roadmap-pause)
-(use ledger/core/ready readiness readiness-of)
+(use ledger/core/ready readiness-of)
 (use ledger/core/snapshot scope)
 
 (use support/items blocking-reach blocks-dep child-of
@@ -35,11 +35,8 @@
                  (any? (iter ready)
                    (fn (other) (= (:id other) (:id item))))))))))
 
-(type startable?
-  (fn ((ref snapshot) (ref item)) bool))
-
 (defn startable? (snapshot item)
-  (and (not= (:kind item) kind/epic)
+  (and (not (epic? (ref (:kind item))))
        (= (:status item) status/open)
        (= (:claim item) claim/unclaimed)
        (blockers-done? snapshot item)))
@@ -59,17 +56,13 @@
     ((some target) (target-done? snapshot (ref target)))
     (none false)))
 
-(type target-done?
-  (fn ((ref snapshot) (ref item)) bool))
-
 (defn target-done? (snapshot target)
-  (match (:kind target)
-    (epic (epic-done? snapshot (ref (:id target))))
-    (build (= (:status target) status/merged))
-    (_ (= (:status target) status/accepted))))
-
-(type epic-done?
-  (fn ((ref snapshot) (ref item-id)) bool))
+  (cond
+    ((epic? (ref (:kind target)))
+     (epic-done? snapshot (ref (:id target))))
+    ((= (:kind target) kind/build)
+     (= (:status target) status/merged))
+    (else (= (:status target) status/accepted))))
 
 (defn epic-done? (snapshot epic)
   (let (children (collect (filter (iter (:items snapshot))
@@ -98,7 +91,7 @@
   (assoc snapshot
          :decision-reaches (vec (blocking-reach decision item status))))
 
-(defn decision-id-of (text)
+(defn decision-id-named (text)
   (->decision-id :value (str text)))
 
 (defn blocked-by-decisions (snapshot)
@@ -116,10 +109,6 @@
 (defn external-blockage (snapshot)
   (clone (:blockage (unwrap (first (:blocked (readiness-of (ref snapshot)
                                                            (ref scope/every-roadmap))))))))
-
-(type blockage-of-id
-  (fn ((ref readiness) (ref str))
-    blockage))
 
 (defn blockage-of-id (readiness id)
   (unwrap (map-some (find (iter (:blocked readiness))
@@ -325,7 +314,7 @@
                              decision-status/proposed))
     (assert (empty? (ready-ids snapshot)))
     (assert (= (blocked-by-decisions snapshot)
-               (vec (decision-id-of "rm-d1"))))))
+               (vec (decision-id-named "rm-d1"))))))
 
 (deftest a-rejected-decision-holds-its-item
   (let (snapshot (with-block (snapshot-of (vec (work-item "rm-0001"
@@ -360,7 +349,7 @@
                    decision-status/proposed))
     (assert (empty? (ready-ids snapshot)))
     (assert (= (blocked-by-decisions snapshot)
-               (vec (decision-id-of "rm-d1"))))))
+               (vec (decision-id-named "rm-d1"))))))
 
 (deftest an-uncleared-external-blocker-holds-an-open-item
   (let (snapshot (with-external (snapshot-of (vec (work-item "rm-0001"

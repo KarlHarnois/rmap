@@ -1,10 +1,13 @@
 (module
   "Names the requests that propose or revise a decision, checks what they may change, and builds the decision each one makes.")
 
-(use ledger/model decision-id decision-status item-id
-                  roadmap-id timestamp)
+(use ledger/model ->decision-reach decision-id
+                  decision-status item-id roadmap-id
+                  timestamp)
 
-(use ledger/model/decisions ->decision decision option-id
+(use ledger/model/decisions ->decision decision
+                            decision-id-of
+                            decision-status-of option-id
                             proposal)
 
 (use ledger/model/pull-requests head)
@@ -49,32 +52,23 @@
 
 (defn check-supersede-target (target roadmap-id)
   (cond
-    ((= (:status target) decision-status/accepted) (ok (do)))
-    ((and (= (:status target) decision-status/rejected)
+    ((= (decision-status-of target) decision-status/accepted)
+     (ok (do)))
+    ((and (= (decision-status-of target) decision-status/rejected)
           (= (ref (:roadmap-id target)) roadmap-id))
      (ok (do)))
     (else (err (refusal/decision (decision-refusal/supersede-target-not-accepted
-                                   (clone (:id target))))))))
-
-(type check-revisable
-  (fn ((ref decision))
-    (result unit refusal)))
+                                   (clone (decision-id-of target))))))))
 
 (defn check-revisable (decision)
-  (if (= (:status decision) decision-status/proposed)
+  (if (= (decision-status-of decision) decision-status/proposed)
     (ok (do))
     (err (refusal/decision (decision-refusal/decision-frozen
-                             (clone (:id decision))
-                             (:status decision))))))
+                             (clone (decision-id-of decision))
+                             (decision-status-of decision))))))
 
 (defn proposed-decision (request stamp)
   (proposed-from request stamp))
-
-(type revised-decision
-  (fn ((ref decision)
-       (ref decision-revision)
-       (ref (vec option-id)))
-    decision))
 
 (defn revised-decision (decision revision fresh)
   (let (proposal (ref (:proposal revision)))
@@ -93,13 +87,14 @@
 
 (defn proposed-from (request stamp)
   (let (proposal (ref (:proposal request)))
-    (->decision :id (clone (:id stamp))
+    (->decision :reach (->decision-reach :decision (clone (:id stamp))
+                                         :status decision-status/proposed
+                                         :raised-by (clone (:item request))
+                                         :blocks (clone (:blocks request)))
                 :roadmap-id (clone (:roadmap-id stamp))
                 :roadmap-name (clone (:roadmap-name stamp))
-                :item (clone (:item request))
                 :title (clone (:title proposal))
                 :context (clone (:context proposal))
-                :status decision-status/proposed
                 :options (numbered-options (ref (:options proposal))
                                            (ref (:fresh-option-ids stamp)))
                 :recommendation (clone (:recommendation proposal))
@@ -107,17 +102,12 @@
                 :deprecation-reason none
                 :supersedes (clone (:supersedes request))
                 :superseded-by none
-                :blocks (clone (:blocks request))
                 :head (clone (:head stamp))
                 :asked-at none
                 :first-asked-at none
                 :delivery delivery/not-due
                 :notices (vec)
                 :created-at (clone (:created-at stamp)))))
-
-(type revised-supersedes
-  (fn ((ref decision) (ref supersedes-change))
-    (option decision-id)))
 
 (defn revised-supersedes (decision change)
   (match change

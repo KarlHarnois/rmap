@@ -56,7 +56,7 @@ Commands:
   stats               Show each roadmap's progress and pace
   pause               Pause a roadmap
   resume              Resume a paused roadmap
-  roadmap             Change a roadmap's settings
+  roadmap             Change a roadmap's settings or status
   decision            Propose, settle and read decisions
   ruling              Record and read rulings
   settled             List the accepted decisions and live rulings
@@ -64,9 +64,15 @@ Commands:
   report              Record and read session reports
   review              Start a review session
   pr                  Record reviews and heads on a build's pull request
-  session             End live sessions
+  session             End sessions and record notices about ended sessions
   export              Print the whole ledger as JSON
   help                Print the help of a command
+
+Topics:
+  decision-document   The JSON document decision propose and revise read
+  environment         The environment variables rmap reads
+  exit-codes          What each exit code means
+  refusals            Every refusal code and what it means
 
 Options:
       --db <PATH>     The ledger file; ledger.db in the git directory by default
@@ -74,4 +80,8 @@ Options:
       --json          Print JSON [env: RMAP_JSON]
   -h, --help          Print help
   -V, --version       Print version
+
+More help:
+  Run rmap help <topic> to read a topic, and rmap <command> --help for a
+  command's flags and refusals.
 ```

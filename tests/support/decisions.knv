@@ -1,38 +1,57 @@
 (use support/factories/decisions a-decision)
 
 (use ledger/model ->decision-id ->decision-reach
-                  ->roadmap-id ->timestamp decision-id kind
-                  snapshot)
+                  ->roadmap-id ->timestamp decision-status
+                  kind snapshot)
 
 (use ledger/api/item ->follow-up-draft)
 
 (use ledger/model/decisions ->option-draft ->option-id
                             ->proposal ->recommendation
-                            decision option-draft)
+                            decision decision-id-of
+                            option-draft reaches-of)
 
 (use ledger/core/option-ids numbered-options)
+
+(use ledger/model/linked-decisions ->linked-decision
+                                   decision-link)
+
 (use ledger/core/decisions ->new-decision)
 (use ledger/operations/decisions propose-decision)
 (use ledger/operations/decision-moves reject-decision)
-(use ledger/operations/transaction settings)
 (use ledger/sqlite/connection open run-batch)
 (use support/ledger roadmap-name)
 
-(export blocking-id decision-id-of follow-up-after
-        mark-status option-titled proposal-in
-        proposal-with-skips proposed-id rejected-blocking-id
-        sample-decision sample-proposal with-decisions)
+(export accepted-blocking blocking-id decision-id-named
+        follow-up-after mark-status option-titled
+        proposal-in proposal-with-skips proposed-id
+        proposed-raised rejected-blocking-id sample-decision
+        sample-proposal with-decisions)
+
+(defn accepted-blocking ()
+  (let (decision (sample-decision decision-status/accepted))
+    (->linked-decision :link decision-link/blocks
+                       :chosen-option (map-some (last (ref (:options decision)))
+                                                clone)
+                       :decision decision)))
+
+(defn proposed-raised ()
+  (->linked-decision :link decision-link/raised
+                     :chosen-option none
+                     :decision (sample-decision decision-status/proposed)))
 
 (defn sample-decision (status)
   (let (proposal (sample-proposal))
     (assoc (a-decision)
-           :id (decision-id-of "rm-d001")
+           :reach (->decision-reach :decision (decision-id-named "rm-d001")
+                                    :status status
+                                    :raised-by none
+                                    :blocks (vec))
            :roadmap-id (->roadmap-id :value (str "rm-road"))
            :roadmap-name (str "road")
            :created-at (->timestamp :value (str "2026-01-01T00:00:00Z"))
            :title (clone (:title proposal))
            :context (clone (:context proposal))
-           :status status
            :options (numbered-options (ref (:options proposal))
                                       (ref (vec (->option-id :value (str "o1"))
                                                 (->option-id :value (str
@@ -60,12 +79,12 @@
                   :cons (vec)
                   :skips (vec)))
 
-(defn decision-id-of (text)
+(defn decision-id-named (text)
   (->decision-id :value (str text)))
 
 (defn proposed-id (settings)
-  (clone (:id (unwrap-ok (propose-decision settings
-                                           (proposal-in roadmap-name))))))
+  (clone (decision-id-of
+           (unwrap-ok (propose-decision settings (proposal-in roadmap-name))))))
 
 (defn rejected-blocking-id (settings item)
   (let (id (blocking-id settings item))
@@ -73,9 +92,10 @@
     id))
 
 (defn blocking-id (settings item)
-  (clone (:id (unwrap-ok (propose-decision settings
-                                           (assoc (proposal-in roadmap-name)
-                                                  :blocks (vec item)))))))
+  (clone (decision-id-of (unwrap-ok (propose-decision settings
+                                                      (assoc (proposal-in
+                                                               roadmap-name)
+                                                             :blocks (vec item)))))))
 
 (defn proposal-in (roadmap)
   (->new-decision :roadmap (str roadmap)
@@ -83,12 +103,6 @@
                   :blocks (vec)
                   :supersedes none
                   :proposal (sample-proposal)))
-
-(type mark-status
-  (fn ((ref settings)
-       (ref decision-id)
-       (ref str))
-    unit))
 
 (defn mark-status (settings id status)
   (let (connection (unwrap-ok (open (as-str (:database-path settings)))))
@@ -126,8 +140,7 @@
     snapshot))
 
 (defn with-decisions (snapshot decisions)
-  (assoc snapshot
-         :decision-reaches (collect (map (iter decisions) reach-of))))
+  (assoc snapshot :decision-reaches (reaches-of decisions)))
 
 (type skipping
   (fn ((ref option-draft) (ref str) (ref str))
@@ -136,9 +149,3 @@
 (defn skipping (option first-skip second-skip)
   (assoc (clone option)
          :skips (vec (str first-skip) (str second-skip))))
-
-(defn reach-of (decision)
-  (->decision-reach :decision (clone (:id decision))
-                    :status (:status decision)
-                    :raised-by (clone (:item decision))
-                    :blocks (clone (:blocks decision))))

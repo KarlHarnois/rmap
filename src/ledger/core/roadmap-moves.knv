@@ -1,0 +1,109 @@
+(module
+  "States where each move of a roadmap's status leads, which event records it, which status refuses it, and whether it also needs the roadmap to hold no unfinished work: no unfinished item, and no decision that is proposed or rejected and awaiting a replan. Each status has one way out: a pause leaves by a resume and a done roadmap by a reopen.")
+
+(use ledger/model decision-status roadmap roadmap-status
+                  snapshot)
+
+(use ledger/model/decisions decision decision-id-of
+                            decision-status-of)
+
+(use ledger/model/events event-type)
+(use ledger/model/roadmap-moves roadmap-move)
+(use ledger/model/unfinished-work ->unfinished-work)
+(use ledger/core/phases finished?)
+(use ledger/core/decision-replans replan-due?)
+(use ledger/refusal roadmap-refusal)
+
+(export move-condition move-event-type move-refusal
+        moved-status unfinished-refusal)
+
+(defenum move-condition
+  status-only
+  no-unfinished-work)
+
+(defn moved-status (change)
+  (match change
+    (pause roadmap-status/paused)
+    (resume roadmap-status/active)
+    (done roadmap-status/done)
+    (reopen roadmap-status/active)))
+
+(defn move-event-type (change)
+  (match change
+    (pause event-type/roadmap-paused)
+    (resume event-type/roadmap-resumed)
+    (done event-type/roadmap-done)
+    (reopen event-type/roadmap-reopened)))
+
+(defn move-condition (change)
+  (match change
+    (pause move-condition/status-only)
+    (resume move-condition/status-only)
+    (done move-condition/no-unfinished-work)
+    (reopen move-condition/status-only)))
+
+(defn move-refusal (roadmap change)
+  (let (name (clone (:name roadmap))
+        status (:status roadmap))
+    (match change
+      (pause (pause-refusal status name))
+      (resume (resume-refusal status name))
+      (done (done-refusal status name))
+      (reopen (reopen-refusal status name)))))
+
+(type unfinished-refusal
+  (fn ((ref snapshot)
+       (ref (vec decision))
+       (ref roadmap))
+    (option roadmap-refusal)))
+
+(defn unfinished-refusal (snapshot decisions roadmap)
+  (let (items (unfinished-items snapshot roadmap)
+        pending (pending-decisions snapshot decisions))
+    (if (and (empty? items) (empty? pending))
+      none
+      (some (roadmap-refusal/roadmap-unfinished
+              (->unfinished-work :roadmap (clone (:name roadmap))
+                                 :items items
+                                 :decisions pending))))))
+
+(defn pause-refusal (status name)
+  (match status
+    (active none)
+    (paused (some (roadmap-refusal/roadmap-already-paused name)))
+    (done (some (roadmap-refusal/roadmap-done name)))))
+
+(defn resume-refusal (status name)
+  (match status
+    (active (some (roadmap-refusal/roadmap-not-paused name)))
+    (paused none)
+    (done (some (roadmap-refusal/roadmap-done name)))))
+
+(defn done-refusal (status name)
+  (match status
+    (active none)
+    (paused (some (roadmap-refusal/roadmap-paused name)))
+    (done (some (roadmap-refusal/roadmap-already-done name)))))
+
+(defn reopen-refusal (status name)
+  (match status
+    (active (some (roadmap-refusal/roadmap-not-done name)))
+    (paused (some (roadmap-refusal/roadmap-not-done name)))
+    (done none)))
+
+(defn unfinished-items (snapshot roadmap)
+  (collect (map (filter (iter (:items snapshot))
+                  (fn (item)
+                    (and (= (:roadmap-id item) (:id roadmap))
+                         (not (finished? (:status item))))))
+                (fn (item) (clone (:id item))))))
+
+(defn pending-decisions (snapshot decisions)
+  (collect (map (filter (iter decisions)
+                  (fn (decision) (pending? snapshot decision)))
+                (fn (decision)
+                  (clone (decision-id-of decision))))))
+
+(defn pending? (snapshot decision)
+  (or (= (decision-status-of decision) decision-status/proposed)
+      (replan-due? snapshot decision)))
