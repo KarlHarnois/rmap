@@ -1,8 +1,8 @@
-(use knave-commandant ->env parse-args-from)
+(use knave-commandant ->env ->env-var parse-args-from)
 (use cli/command-line/rmap-cli matches->rmap rmap-spec)
 
-(use cli/output-formats output-format output-format-in
-                        output-format-of)
+(use cli/output-formats output-format output-format-at-stop
+                        output-format-in)
 
 (defn parsed-line (words)
   (ok-of (parse-args-from rmap
@@ -14,39 +14,22 @@
     ((ok line) (some line))
     (_ none)))
 
+(defn format-at-stop (words)
+  (format-at-stop-under words (vec)))
+
+(defn format-at-stop-under-rmap-json (words value)
+  (format-at-stop-under words
+                        (vec (->env-var :name (str "RMAP_JSON")
+                                        :value (str value)))))
+
+(defn format-at-stop-under (words vars)
+  (match (parse-args-from rmap (->env :vars vars) (arguments words))
+    ((ok _) none)
+    ((err stop) (some (output-format-at-stop (ref stop))))))
+
 (defn arguments (words)
   (collect (map (iter words)
              (fn (word) (str (deref word))))))
-
-(deftest text-is-the-default
-  (assert (= (output-format-of (ref (arguments (vec "list")))
-                               none)
-             output-format/text)))
-
-(deftest the-json-flag-picks-json
-  (assert (= (output-format-of (ref (arguments (vec "list" "--json")))
-                               none)
-             output-format/json)))
-
-(deftest the-short-json-flag-picks-json
-  (assert (= (output-format-of (ref (arguments (vec "list" "-j")))
-                               none)
-             output-format/json)))
-
-(deftest rmap-json-set-to-one-picks-json
-  (assert (= (output-format-of (ref (arguments (vec "list")))
-                               (some (str "1")))
-             output-format/json)))
-
-(deftest rmap-json-set-to-true-picks-json
-  (assert (= (output-format-of (ref (arguments (vec "list")))
-                               (some (str "true")))
-             output-format/json)))
-
-(deftest rmap-json-set-to-an-off-value-keeps-text
-  (assert (= (output-format-of (ref (arguments (vec "list")))
-                               (some (str "Off")))
-             output-format/text)))
 
 (deftest a-parsed-json-switch-picks-json
   (assert (= (output-format-in (ref (unwrap (parsed-line (vec "list"
@@ -62,19 +45,38 @@
                                                               "--no-json")))))
              output-format/text)))
 
-(deftest a-no-json-flag-overrides-rmap-json-before-parsing
-  (assert (= (output-format-of (ref (arguments (vec "--no-json" "list")))
-                               (some (str "1")))
-             output-format/text)))
+(deftest a-stop-without-json-picks-text
+  (assert (= (format-at-stop (vec "-h"))
+             (some output-format/text))))
 
-(deftest the-last-json-flag-wins
-  (assert (= (output-format-of (ref (arguments
-                                      (vec "--no-json" "list" "--json")))
-                               none)
-             output-format/json)))
+(deftest a-stop-after-the-json-flag-picks-json
+  (assert (= (format-at-stop (vec "--json" "-h"))
+             (some output-format/json))))
 
-(deftest a-json-flag-after-the-options-end-is-an-operand
-  (assert (= (output-format-of (ref (arguments
-                                      (vec "item" "show" "a" "--" "--json")))
-                               none)
-             output-format/text)))
+(deftest a-stop-inside-a-cluster-that-holds-j-picks-json
+  (assert (= (format-at-stop (vec "-jh"))
+             (some output-format/json))))
+
+(deftest a-usage-error-inside-a-cluster-that-holds-j-picks-json
+  (assert (= (format-at-stop (vec "-jx" "list"))
+             (some output-format/json))))
+
+(deftest a-stop-under-rmap-json-picks-json
+  (assert (= (format-at-stop-under-rmap-json (vec "-h") "1")
+             (some output-format/json))))
+
+(deftest a-stop-under-an-off-rmap-json-picks-text
+  (assert (= (format-at-stop-under-rmap-json (vec "-h") "Off")
+             (some output-format/text))))
+
+(deftest a-no-json-flag-overrides-rmap-json-at-a-stop
+  (assert (= (format-at-stop-under-rmap-json (vec "--no-json" "-h") "1")
+             (some output-format/text))))
+
+(deftest a-json-flag-after-the-help-request-picks-json
+  (assert (= (format-at-stop (vec "help" "--json"))
+             (some output-format/json))))
+
+(deftest a-json-flag-after-a-usage-error-picks-json
+  (assert (= (format-at-stop (vec "list" "-x" "-j"))
+             (some output-format/json))))
