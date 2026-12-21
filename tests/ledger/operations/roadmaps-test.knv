@@ -1,6 +1,21 @@
+(use ledger/api ->repository)
 (use ledger/state list-roadmaps new-roadmap)
-(use support/ledger scratch-ledger session-named)
-(use support/ledger-reads refusal-code-of)
+
+(use support/ledger initialized-settings
+                    ledger-with-two-roadmaps scratch-ledger
+                    session-named)
+
+(use support/ledger-reads all-events refusal-code-of)
+(use support/repositories fresh-repository)
+
+(defn settings-in-repository (name)
+  (assoc (initialized-settings name)
+         :repository (fresh-repository name)))
+
+(defn stored-repositories (settings)
+  (collect (map (iter (unwrap-ok (list-roadmaps settings)))
+             (fn (roadmap)
+               (clone (:repository roadmap))))))
 
 (deftest a-second-roadmap-with-the-same-name-is-refused
   (let (settings (scratch-ledger "duplicate-roadmap"))
@@ -13,3 +28,42 @@
   (let (settings (scratch-ledger "listed-roadmaps"))
     (assert (= (:name (:manager (unwrap (first (unwrap-ok (list-roadmaps (ref settings)))))))
                (str "manager")))))
+
+(deftest a-roadmap-records-the-repository-it-is-created-in
+  (let (settings (settings-in-repository "recorded-repository"))
+    (assert (= (map-ok (new-roadmap (ref settings)
+                                    (str "road")
+                                    (session-named "manager"))
+                       (fn (roadmap)
+                         (clone (:repository roadmap))))
+               (ok (some (->repository :path (clone (:repository
+                                                      settings)))))))))
+
+(deftest a-second-roadmap-in-the-same-repository-is-refused
+  (let (settings (settings-in-repository "held-repository"))
+    (unwrap-ok (new-roadmap (ref settings)
+                            (str "road")
+                            (session-named "manager")))
+    (assert (= (refusal-code-of (new-roadmap (ref settings)
+                                             (str "other")
+                                             (session-named "other-manager")))
+               (some (str "repository-has-roadmap"))))))
+
+(deftest a-refused-roadmap-writes-nothing
+  (let (settings (settings-in-repository "refused-roadmap"))
+    (unwrap-ok (new-roadmap (ref settings)
+                            (str "road")
+                            (session-named "manager")))
+    (let (events-before (len (unwrap-ok (all-events (ref settings)))))
+      (assert (err? (new-roadmap (ref settings)
+                                 (str "other")
+                                 (session-named "other-manager"))))
+      (assert (= (len (unwrap-ok (list-roadmaps (ref settings))))
+                 1))
+      (assert (= (len (unwrap-ok (all-events (ref settings))))
+                 events-before)))))
+
+(deftest roadmaps-created-outside-any-repository-record-none
+  (let (settings (ledger-with-two-roadmaps "repositoryless-roadmaps"))
+    (assert (= (stored-repositories (ref settings))
+               (vec none none)))))

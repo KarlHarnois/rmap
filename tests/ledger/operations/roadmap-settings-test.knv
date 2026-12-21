@@ -1,8 +1,8 @@
 (use ledger/model/decisions decision-id-of)
 (use json/value field json->int json->items json->text)
 
-(use ledger/api ->roadmap-change ->session cap-change
-                failure)
+(use ledger/api ->repository ->roadmap-change ->session
+                cap-change failure)
 
 (use ledger/api/decision ->acceptance option-choice)
 (use ledger/refusal item-refusal refusal)
@@ -32,17 +32,21 @@
                     scratch-ledger)
 
 (use support/ledger-reads all-events refusal-code-of)
+(use support/repositories fresh-repository)
+(use support/scratch scratch-directory)
 
 (defn set-max-active (settings name cap)
   (change-roadmap settings name
-                  (->roadmap-change :max-active (cap-change/set-to cap)
+                  (->roadmap-change :repository none
+                                    :max-active (cap-change/set-to cap)
                                     :manager none
                                     :design-gate none
                                     :max-design-rounds cap-change/keep)))
 
 (defn set-manager (settings name manager)
   (change-roadmap settings name
-                  (->roadmap-change :max-active cap-change/keep
+                  (->roadmap-change :repository none
+                                    :max-active cap-change/keep
                                     :manager (some (->session :name (str
                                                                       manager)))
                                     :design-gate none
@@ -142,6 +146,25 @@
                              event-type/roadmap-manager-changed)))))
     (len (-> (field (:payload event) "cleared_item_notices")
              unwrap json->items unwrap))))
+
+(defn set-repository (settings name path)
+  (change-roadmap settings
+                  (str name)
+                  (->roadmap-change :repository (some (->repository :path (str path)))
+                                    :max-active cap-change/keep
+                                    :manager none
+                                    :design-gate none
+                                    :max-design-rounds cap-change/keep)))
+
+(defn repository-events (settings)
+  (collect (map (filter (iter (unwrap-ok (all-events settings)))
+                  (fn (event)
+                    (= (:type event) event-type/roadmap-repository-changed)))
+                (fn (event)
+                  (json->text (column-value event "repository" "new"))))))
+
+(defn stored-repository (settings)
+  (clone (:repository (roadmap-in settings))))
 
 (deftest setting-and-clearing-the-cap-persists
   (let (settings (scratch-ledger "max-active-setting"))
@@ -258,6 +281,7 @@
     (unwrap-ok (change-roadmap (ref settings)
                                (str roadmap-name)
                                (->roadmap-change
+                                 :repository none
                                  :max-active (cap-change/set-to (some 3))
                                  :manager (some (->session :name (str "new-manager")))
                                  :design-gate none
@@ -284,6 +308,7 @@
                                   (ref settings)
                                   (str roadmap-name)
                                   (->roadmap-change
+                                    :repository none
                                     :max-active (cap-change/set-to (some 3))
                                     :manager (some (->session :name (str "manager")))
                                     :design-gate none
@@ -466,3 +491,56 @@
       (assert (= (len (-> (field (:payload event) "cleared_decision_notices")
                           unwrap json->items unwrap))
                  1)))))
+
+(deftest setting-the-repository-records-its-main-checkout-with-one-event
+  (let (settings (scratch-ledger "set-repository")
+        repository (fresh-repository "set-repository-checkout"))
+    (unwrap-ok (set-repository (ref settings)
+                               roadmap-name
+                               (as-str (str repository "/.git"))))
+    (assert (= (stored-repository (ref settings))
+               (some (->repository :path (clone repository)))))
+    (assert (= (repository-events (ref settings))
+               (vec (some repository))))))
+
+(deftest setting-the-same-repository-again-records-no-event
+  (let (settings (scratch-ledger "same-repository")
+        repository (fresh-repository "same-repository-checkout"))
+    (unwrap-ok (set-repository (ref settings)
+                               roadmap-name
+                               (as-str repository)))
+    (unwrap-ok (set-repository (ref settings)
+                               roadmap-name
+                               (as-str repository)))
+    (assert (= (len (repository-events (ref settings)))
+               1))))
+
+(deftest a-repository-another-roadmap-holds-is-refused
+  (let (settings (ledger-with-two-roadmaps "taken-repository")
+        repository (fresh-repository "taken-repository-checkout"))
+    (unwrap-ok (set-repository (ref settings)
+                               roadmap-name
+                               (as-str repository)))
+    (assert (= (refusal-code-of (set-repository (ref settings)
+                                                other-roadmap-name
+                                                (as-str repository)))
+               (some (str "repository-has-roadmap"))))
+    (assert (= (len (repository-events (ref settings)))
+               1))))
+
+(deftest a-file-inside-a-repository-records-its-main-checkout
+  (let (settings (scratch-ledger "file-repository")
+        repository (fresh-repository "file-repository-checkout"))
+    (unwrap-ok (set-repository (ref settings)
+                               roadmap-name
+                               (as-str (str repository "/.git/HEAD"))))
+    (assert (= (stored-repository (ref settings))
+               (some (->repository :path (clone repository)))))))
+
+(deftest a-path-outside-any-repository-is-refused
+  (let (settings (scratch-ledger "no-repository-path"))
+    (assert (= (refusal-code-of (set-repository (ref settings)
+                                                roadmap-name
+                                                (as-str (scratch-directory))))
+               (some (str "not-a-repository"))))
+    (assert (= (stored-repository (ref settings)) none))))
