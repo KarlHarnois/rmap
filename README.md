@@ -67,6 +67,10 @@ To move several ledgers into one:
 4. Run `rmap ledger import <path>` for each other ledger. If two ledgers hold a roadmap of the same name, the import refuses with `import-roadmap-name-taken` and writes nothing. If a roadmap of the other ledger has a repository that a roadmap here holds, the import refuses with `repository-has-roadmap`.
 5. Check the result with `rmap list` and `rmap export`. Then remove each old ledger file, with its `-wal` and `-shm` files.
 
+## Scope
+
+`rmap next`, `rmap ready`, `rmap item list`, `rmap stats` and `rmap export` show only the roadmap of the repository they run in. `--roadmap <name>` shows that roadmap instead, from any directory. Outside a repository that a roadmap records, they show every roadmap.
+
 ## Usage
 
 ```text
@@ -96,7 +100,7 @@ Commands:
   pr                  Record reviews and heads on a build's pull request
   finding             Decide the outcome of a review's findings
   session             End sessions and record notices about ended sessions
-  export              Print the whole ledger as JSON
+  export              Print the ledger as JSON
   ledger              Work on the ledger file as a whole
   help                Print the help of a command
 

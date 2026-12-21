@@ -1,0 +1,55 @@
+(use ledger/core/snapshot scope)
+(use ledger/state list-roadmaps)
+(use ledger/operations/roadmap-scopes requested-scope)
+(use ledger/operations/transaction in-read-transaction)
+
+(use support/ledger ledger-in-road-repository
+                    ledger-with-two-roadmaps
+                    other-roadmap-name roadmap-name)
+
+(use support/ledger-reads refusal-code-of)
+(use support/repositories fresh-repository)
+
+(defn scope-of (settings name)
+  (unwrap-ok (scope-result settings (ref name))))
+
+(defn scope-result (settings name)
+  (in-read-transaction settings
+    (fn (transaction)
+      (requested-scope (ref (:connection transaction))
+                       settings name))))
+
+(defn one-roadmap-named (settings name)
+  (-> (unwrap-ok (list-roadmaps settings))
+      iter
+      (find (fn (roadmap)
+              (= (:name roadmap) (str name))))
+      (map-some (fn (roadmap)
+                  (scope/one-roadmap (clone (:id roadmap)))))
+      unwrap))
+
+(deftest inside-a-recorded-repository-the-scope-is-its-roadmap
+  (let (settings (ledger-in-road-repository "scope-of-repository"))
+    (assert (= (scope-of (ref settings) none)
+               (one-roadmap-named (ref settings) roadmap-name)))))
+
+(deftest a-named-roadmap-wins-over-the-repository
+  (let (settings (ledger-in-road-repository "scope-named-elsewhere"))
+    (assert (= (scope-of (ref settings)
+                         (some (str other-roadmap-name)))
+               (one-roadmap-named (ref settings) other-roadmap-name)))))
+
+(deftest outside-any-repository-the-scope-is-every-roadmap
+  (let (settings (ledger-with-two-roadmaps "scope-outside-repository"))
+    (assert (= (scope-of (ref settings) none) scope/every-roadmap))))
+
+(deftest a-repository-no-roadmap-records-scopes-every-roadmap
+  (let (settings (assoc (ledger-with-two-roadmaps "scope-unrecorded")
+                        :repository (fresh-repository "scope-unrecorded")))
+    (assert (= (scope-of (ref settings) none) scope/every-roadmap))))
+
+(deftest an-unknown-roadmap-name-is-refused
+  (let (settings (ledger-in-road-repository "scope-unknown-name"))
+    (assert (= (refusal-code-of (scope-result (ref settings)
+                                              (ref (some (str "nope")))))
+               (some (str "roadmap-not-found"))))))
