@@ -1,6 +1,8 @@
 # rmap
 
-**The CLI only parses arguments, calls `ledger/api` and its area modules under `ledger/api/`, and prints the result.** NEVER decide in the CLI whether a ledger change is allowed.
+**The CLI only parses arguments, calls `perform` from `ledger/api`, and prints the result.** NEVER decide in the CLI whether a ledger change is allowed.
+
+**`ledger/api` is the only ledger module that code outside `src/ledger/` imports.** Keep fewer than 70 names in its export list. Keep `perform` the only operation in the list. NEVER add another boundary module.
 
 **Put only the Rust calls that Knave cannot make in a `rust` template.** Write the logic around those calls in Knave.
 
