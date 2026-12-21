@@ -8,9 +8,13 @@
                          supersedes-change)
 
 (use ledger/api/item item-id)
+
+(use ledger/api/identifiers parse-decision-id parse-item-id
+                            parse-roadmap-name roadmap-name)
+
 (use knave-commandant switch-state)
-(use cli/decision-requests text->decision-id)
-(use cli/item-ids item-ids-of text->item-id)
+(use cli/item-ids item-ids-of)
+(use cli/parsed-options parsed-option)
 
 (use cli/command-line/decision-commands decision-propose-args
                                         decision-revise-args)
@@ -23,30 +27,35 @@
   (revise decision-id supersedes-change))
 
 (defstruct placement
-  :roadmap string
+  :roadmap roadmap-name
   :item (option item-id)
   :blocks (vec item-id)
   :supersedes (option decision-id))
 
 (type proposal-pending
-  (fn ((ref decision-propose-args)) pending-decision))
+  (fn ((ref decision-propose-args))
+    (result pending-decision string)))
 
 (defn proposal-pending (args)
-  (pending-decision/propose
-    (->placement :roadmap (clone (:roadmap args))
-                 :item (map-some (clone (:item args)) text->item-id)
-                 :blocks (item-ids-of (clone (:blocks args)))
-                 :supersedes (map-some (clone (:supersedes args))
-                                       text->decision-id))))
+  (let-try (roadmap (parse-roadmap-name (clone (:roadmap args)))
+            item (parsed-option (clone (:item args)) parse-item-id)
+            blocks (item-ids-of (clone (:blocks args)))
+            supersedes (parsed-option (clone (:supersedes args))
+                                      parse-decision-id))
+    (ok (pending-decision/propose (->placement :roadmap roadmap
+                                               :item item
+                                               :blocks blocks
+                                               :supersedes supersedes)))))
 
 (type revision-pending
-  (fn ((ref decision-revise-args)) pending-decision))
+  (fn ((ref decision-revise-args))
+    (result pending-decision string)))
 
 (defn revision-pending (args)
-  (pending-decision/revise (text->decision-id (clone (:id args)))
-                           (supersedes-change-of (clone (:supersedes args))
-                                                 (clone (:no-supersedes
-                                                          args)))))
+  (let-try (id (parse-decision-id (clone (:id args)))
+            change (supersedes-change-of (clone (:supersedes args))
+                                         (clone (:no-supersedes args))))
+    (ok (pending-decision/revise id change))))
 
 (type with-proposal
   (fn (pending-decision proposal) decision-request))
@@ -68,8 +77,9 @@
 (defn supersedes-change-of (supersedes cleared)
   (match supersedes
     ((some id)
-     (supersedes-change/retarget (text->decision-id id)))
-    (none (cleared-supersedes cleared))))
+     (map-ok (parse-decision-id id)
+       (fn (target) (supersedes-change/retarget target))))
+    (none (ok (cleared-supersedes cleared)))))
 
 (defn cleared-supersedes (cleared)
   (match cleared

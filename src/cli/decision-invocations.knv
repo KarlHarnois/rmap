@@ -2,10 +2,8 @@
   "Turns a parsed decision command into the invocation the CLI runs.")
 
 (use ledger/api decision-request request)
-
-(use cli/invocation invocation on-ledger
-                    requested-on-ledger)
-
+(use ledger/api/identifiers parse-decision-id)
+(use cli/invocation invocation requested-on-ledger)
 (use cli/documents path->document-source)
 (use cli/ledger-calls document-call-of)
 
@@ -14,8 +12,7 @@
                            decision-deprecate-request
                            decision-list-request
                            decision-reject-request
-                           decision-unblock-request
-                           text->decision-id)
+                           decision-unblock-request)
 
 (use cli/pending-decisions proposal-pending
                            revision-pending)
@@ -29,31 +26,31 @@
 (defn decision-invocation (context group)
   (match (:command group)
     ((decision-group-command/decision-propose-args args)
-     (let (source (path->document-source (clone (:file args))))
-       (ok (invocation/on-document
-             (document-call-of context source (proposal-pending args))))))
+     (on-document context
+                  (clone (:file args))
+                  (proposal-pending args)))
     ((decision-group-command/decision-revise-args args)
-     (let (source (path->document-source (clone (:file args))))
-       (ok (invocation/on-document
-             (document-call-of context source (revision-pending args))))))
+     (on-document context
+                  (clone (:file args))
+                  (revision-pending args)))
     ((decision-group-command/decision-show-args args)
      (on-decision context
-                  (decision-request/show (text->decision-id (clone (:id
-                                                                     args))))))
+                  (map-ok (parse-decision-id (clone (:id args)))
+                    (fn (id) (decision-request/show id)))))
     ((decision-group-command/decision-read-args args)
-     (on-ledger context
-                (request/read (decision-read-request args))))
-    ((decision-group-command/decision-notify-args args)
-     (on-ledger context
-                (request/notice (decision-notice-request args))))
-    ((decision-group-command/decision-list-args args)
      (requested-on-ledger context
-                          (map-ok (decision-list-request args)
-                            (fn (listing) (request/decision listing)))))
+                          (map-ok (decision-read-request args)
+                            (fn (read) (request/read read)))))
+    ((decision-group-command/decision-notify-args args)
+     (requested-on-ledger context
+                          (map-ok (decision-notice-request args)
+                            (fn (notice) (request/notice notice)))))
+    ((decision-group-command/decision-list-args args)
+     (on-decision context (decision-list-request args)))
     ((decision-group-command/decision-ask-args args)
      (on-decision context
-                  (decision-request/ask (text->decision-id (clone (:id
-                                                                    args))))))
+                  (map-ok (parse-decision-id (clone (:id args)))
+                    (fn (id) (decision-request/ask id)))))
     ((decision-group-command/decision-accept-args args)
      (on-decision context (decision-accept-request args)))
     ((decision-group-command/decision-reject-args args)
@@ -65,5 +62,14 @@
     ((decision-group-command/decision-unblock-args args)
      (on-decision context (decision-unblock-request args)))))
 
-(defn on-decision (context decision)
-  (on-ledger context (request/decision decision)))
+(defn on-document (context path pending)
+  (map-ok pending
+    (fn (waiting)
+      (invocation/on-document (document-call-of context
+                                                (path->document-source path)
+                                                waiting)))))
+
+(defn on-decision (context requested)
+  (requested-on-ledger context
+                       (map-ok requested
+                         (fn (decision) (request/decision decision)))))

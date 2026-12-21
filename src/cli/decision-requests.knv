@@ -3,55 +3,63 @@
 
 (use ledger/api decision-request)
 
-(use ledger/api/decision ->acceptance ->decision-id
-                         ->decision-query ->option-id
+(use ledger/api/decision ->acceptance ->decision-query
                          decision-status-names
                          option-choice)
 
-(use cli/item-ids text->item-id)
+(use ledger/api/identifiers parse-decision-id parse-item-id
+                            parse-option-id
+                            parse-roadmap-name)
+
 (use cli/choices optional-choice-of)
+(use cli/parsed-options parsed-option)
 
 (export decision-accept-request decision-block-request
         decision-deprecate-request decision-list-request
-        decision-reject-request decision-unblock-request
-        text->decision-id)
+        decision-reject-request decision-unblock-request)
 
 (defn decision-list-request (args)
   (let-try (status (optional-choice-of decision-status-names
                                        "--status"
-                                       (clone (:status args))))
-    (ok (decision-request/list (->decision-query
-                                 :roadmap (clone (:roadmap args))
-                                 :status status
-                                 :item (map-some (clone (:item args))
-                                                 text->item-id))))))
+                                       (clone (:status args)))
+            roadmap (parsed-option (clone (:roadmap args)) parse-roadmap-name)
+            item (parsed-option (clone (:item args)) parse-item-id))
+    (ok (decision-request/list (->decision-query :roadmap roadmap
+                                                 :status status
+                                                 :item item)))))
 
 (defn decision-accept-request (args)
-  (decision-request/accept
-    (text->decision-id (clone (:id args)))
-    (->acceptance :option (text->option-choice (clone (:option args)))
-                  :justification (clone (:justification args))
-                  :consequences (clone (:consequences args)))))
+  (let-try (id (parse-decision-id (clone (:id args)))
+            option (text->option-choice (clone (:option args))))
+    (ok (decision-request/accept
+          id
+          (->acceptance :option option
+                        :justification (clone (:justification args))
+                        :consequences (clone (:consequences args)))))))
 
 (defn decision-reject-request (args)
-  (decision-request/reject (text->decision-id (clone (:id args)))
-                           (clone (:reason args))))
+  (map-ok (parse-decision-id (clone (:id args)))
+    (fn (id)
+      (decision-request/reject id (clone (:reason args))))))
 
 (defn decision-deprecate-request (args)
-  (decision-request/deprecate (text->decision-id (clone (:id args)))
-                              (clone (:reason args))))
+  (map-ok (parse-decision-id (clone (:id args)))
+    (fn (id)
+      (decision-request/deprecate id (clone (:reason args))))))
 
 (defn decision-block-request (args)
-  (decision-request/block (text->decision-id (clone (:id args)))
-                          (text->item-id (clone (:item args)))))
+  (let-try (id (parse-decision-id (clone (:id args)))
+            item (parse-item-id (clone (:item args))))
+    (ok (decision-request/block id item))))
 
 (defn decision-unblock-request (args)
-  (decision-request/unblock (text->decision-id (clone (:id args)))
-                            (text->item-id (clone (:item args)))))
-
-(defn text->decision-id (text) (->decision-id :value text))
+  (let-try (id (parse-decision-id (clone (:id args)))
+            item (parse-item-id (clone (:item args))))
+    (ok (decision-request/unblock id item))))
 
 (defn text->option-choice (text)
   (match (parse (as-str text))
-    ((ok number) (option-choice/by-number number))
-    ((err _) (option-choice/by-id (->option-id :value text)))))
+    ((ok number) (ok (option-choice/by-number number)))
+    ((err _)
+     (map-ok (parse-option-id text)
+       (fn (id) (option-choice/by-id id))))))

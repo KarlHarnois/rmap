@@ -1,80 +1,97 @@
 (module
   "Builds the ledger requests of the roadmap, planning and item flow commands from their typed command lines.")
 
-(use ledger/api ->session request)
+(use ledger/api request)
 
-(use ledger/api/item ->advancement ->claim-request ->item-id
+(use ledger/api/item ->advancement ->claim-request
                      ->log-query batch-size-of kind-change
                      status-names)
 
+(use ledger/api/identifiers parse-branch-name
+                            parse-decision-id parse-item-id
+                            parse-roadmap-name
+                            parse-session)
+
 (use cli/choices choice-of)
 (use cli/item-flags item-edit-of new-item-of)
-(use cli/decision-requests text->decision-id)
+(use cli/parsed-options parsed-option)
 (use cli/command-line/ledger-commands log-args)
+(use cli/command-line/planning-commands ready-args)
 
 (use cli/command-line/item-content-commands item-add-args
                                             item-edit-args)
 
 (export add-item-request advance-request claim-request
         drop-request edit-item-request log-request
-        new-roadmap-request ready-request text->id)
+        new-roadmap-request ready-request)
 
 (def build-kind "build")
 
 (defn new-roadmap-request (args)
-  (request/new-roadmap (clone (:name args))
-                       (->session :name (clone (:manager args)))))
+  (let-try (name (parse-roadmap-name (clone (:name args)))
+            manager (parse-session (clone (:manager args))))
+    (ok (request/new-roadmap name manager))))
+
+(type ready-request
+  (fn ((ref ready-args))
+    (result request string)))
 
 (defn ready-request (args)
-  (match (clone (:limit args))
-    ((some count) (batch-request (clone (:roadmap args)) count))
-    (none (ok (request/ready (clone (:roadmap args)))))))
+  (let-try (roadmap (parsed-option (clone (:roadmap args)) parse-roadmap-name))
+    (match (clone (:limit args))
+      ((some count) (batch-request roadmap count))
+      (none (ok (request/ready roadmap))))))
 
 (type log-request
-  (fn ((ref log-args)) request))
+  (fn ((ref log-args))
+    (result request string)))
 
 (defn log-request (args)
-  (request/log (->log-query :item (map-some (clone (:item args)) text->id)
-                            :decision (map-some (clone (:decision args))
-                                                text->decision-id)
-                            :after-id (unwrap-or (clone (:since args)) 0))))
+  (let-try (item (parsed-option (clone (:item args)) parse-item-id)
+            decision (parsed-option (clone (:decision args)) parse-decision-id))
+    (ok (request/log (->log-query :item item
+                                  :decision decision
+                                  :after-id (unwrap-or (clone (:since args))
+                                                       0))))))
 
 (type add-item-request
   (fn ((ref item-add-args))
     (result request string)))
 
 (defn add-item-request (args)
-  (let (roadmap (clone (:roadmap args)))
-    (map-ok (new-item-of args)
-      (fn (draft) (request/add-item roadmap draft)))))
+  (let-try (draft (new-item-of args)
+            roadmap (parse-roadmap-name (clone (:roadmap args))))
+    (ok (request/add-item roadmap draft))))
 
 (type edit-item-request
   (fn ((ref item-edit-args))
     (result request string)))
 
 (defn edit-item-request (args)
-  (let (id (text->id (clone (:id args))))
-    (map-ok (item-edit-of args)
-      (fn (edit) (request/edit-item id edit)))))
+  (let-try (edit (item-edit-of args)
+            id (parse-item-id (clone (:id args))))
+    (ok (request/edit-item id edit))))
 
 (defn claim-request (args)
-  (request/claim (text->id (clone (:id args)))
-                 (->claim-request :session (->session :name (clone (:session
-                                                                     args)))
-                                  :branch (clone (:branch args))
-                                  :base (clone (:base args)))))
+  (let-try (id (parse-item-id (clone (:id args)))
+            session (parse-session (clone (:session args)))
+            branch (parsed-option (clone (:branch args)) parse-branch-name)
+            base (parsed-option (clone (:base args)) parse-branch-name))
+    (ok (request/claim
+          id
+          (->claim-request :session session :branch branch :base base)))))
 
 (defn drop-request (args)
-  (request/drop (text->id (clone (:id args)))
-                (clone (:reason args))))
+  (map-ok (parse-item-id (clone (:id args)))
+    (fn (id)
+      (request/drop id (clone (:reason args))))))
 
 (defn advance-request (args)
   (let-try (target (choice-of status-names "status" (clone (:status args)))
-            change (kind-change-of (clone (:kind args))))
-    (ok (request/advance (text->id (clone (:id args)))
+            change (kind-change-of (clone (:kind args)))
+            id (parse-item-id (clone (:id args))))
+    (ok (request/advance id
                          (->advancement :to target :kind-change change)))))
-
-(defn text->id (text) (->item-id :value text))
 
 (defn batch-request (roadmap count)
   (let-try (size (ok-or (batch-size-of count)

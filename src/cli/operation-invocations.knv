@@ -2,16 +2,13 @@
   "Turns a parsed dep, proposal, report, review, pull request or session command into the invocation the CLI runs.")
 
 (use ledger/api pr-operation request)
-
-(use cli/invocation invocation on-ledger
-                    requested-on-ledger)
-
+(use cli/invocation invocation requested-on-ledger)
 (use cli/documents path->document-source)
 (use cli/findings-document findings-document-call-of)
 (use cli/ledger-calls call-context)
 (use cli/proposal-document proposal-add-document-call)
 (use cli/report-requests report-operation-of)
-(use cli/requests text->id)
+(use ledger/api/identifiers parse-item-id)
 (use cli/session-requests session-end-request)
 (use cli/notice-requests session-notice-request)
 
@@ -35,22 +32,25 @@
 (defn dep-invocation (context group)
   (match (:command group)
     ((dep-group-command/dep-add-args args)
-     (on-ledger context
-                (request/add-dep (text->id (clone (:item args)))
-                                 (text->id (clone (:on args))))))
+     (requested-on-ledger context
+                          (let-try (item (parse-item-id (clone (:item args)))
+                                    on (parse-item-id (clone (:on args))))
+                            (ok (request/add-dep item on)))))
     ((dep-group-command/dep-rm-args args)
-     (on-ledger context
-                (request/remove-dep (text->id (clone (:item args)))
-                                    (text->id (clone (:on args))))))))
+     (requested-on-ledger context
+                          (let-try (item (parse-item-id (clone (:item args)))
+                                    on (parse-item-id (clone (:on args))))
+                            (ok (request/remove-dep item on)))))))
 
 (defn proposal-invocation (context group)
   (match (:command group)
     ((proposal-group-command/proposal-add-args args)
-     (ok (invocation/on-proposal-document (proposal-add-document-call context
-                                                                      args))))
+     (map-ok (proposal-add-document-call context args)
+       (fn (call) (invocation/on-proposal-document call))))
     ((proposal-group-command/proposal-list-args args)
-     (on-ledger context
-                (request/proposal-list (text->id (clone (:source args))))))))
+     (requested-on-ledger context
+                          (map-ok (parse-item-id (clone (:source args)))
+                            (fn (id) (request/proposal-list id)))))))
 
 (defn report-invocation (context group)
   (requested-on-ledger context
@@ -67,21 +67,22 @@
     ((pr-group-command/pr-review-args args)
      (review-invocation-of context args))
     ((pr-group-command/pr-dismiss-args args)
-     (on-pr context (dismiss-operation args)))
+     (requested-on-pr context (dismiss-operation args)))
     ((pr-group-command/pr-head-args args)
-     (on-pr context (head-operation args)))
+     (requested-on-pr context (head-operation args)))
     ((pr-group-command/pr-carry-args args)
-     (on-pr context (carry-operation args)))
+     (requested-on-pr context (carry-operation args)))
     ((pr-group-command/pr-show-args args)
-     (on-pr context (show-operation args)))))
+     (requested-on-pr context (show-operation args)))))
 
 (defn session-invocation (context group)
   (match (:command group)
     ((session-group-command/session-end-args args)
      (requested-on-ledger context (session-end-request args)))
     ((session-group-command/session-notify-args args)
-     (on-ledger context
-                (request/notice (session-notice-request args))))))
+     (requested-on-ledger context
+                          (map-ok (session-notice-request args)
+                            (fn (notice) (request/notice notice)))))))
 
 (type review-invocation-of
   (fn ((ref call-context) (ref pr-review-args))
@@ -103,9 +104,6 @@
                                                                   (path->document-source
                                                                     path)
                                                                   review)))))
-
-(defn on-pr (context operation)
-  (on-ledger context (request/pull-request operation)))
 
 (defn requested-on-pr (context requested)
   (requested-on-ledger context

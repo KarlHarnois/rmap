@@ -1,13 +1,16 @@
 (module
   "Builds each fix request from the command line, and the invocation that runs it.")
 
-(use ledger/api ->session fix-operation request)
+(use ledger/api fix-operation request)
 
 (use ledger/api/delivery ->fix-read-request
                          ->fix-request-order)
 
-(use ledger/api/item ->item-id)
-(use cli/invocation invocation on-ledger)
+(use ledger/api/identifiers parse-commit-sha parse-item-id
+                            parse-session)
+
+(use cli/parsed-options parsed-option)
+(use cli/invocation invocation requested-on-ledger)
 (use cli/ledger-calls call-context)
 (use cli/report-requests body-source-of)
 
@@ -21,22 +24,28 @@
     (result invocation string)))
 
 (defn fix-invocation (context group)
-  (on-ledger context (request/fix (fix-operation-of group))))
+  (requested-on-ledger context
+                       (map-ok (fix-operation-of group)
+                         (fn (operation) (request/fix operation)))))
 
 (type fix-operation-of
-  (fn ((ref fix-group)) fix-operation))
+  (fn ((ref fix-group))
+    (result fix-operation string)))
 
 (defn fix-operation-of (group)
   (match (:command group)
     ((fix-group-command/fix-request-args args)
-     (fix-operation/request
-       (->fix-request-order :item (->item-id :value (clone (:item args)))
-                            :head (clone (:head args))
-                            :instructions (body-source-of (clone (:text args))
-                                                          (clone (:file args)))
-                            :requested-by (clone (:by args)))))
+     (let-try (item (parse-item-id (clone (:item args)))
+               head (parse-commit-sha (clone (:head args)))
+               by (parsed-option (clone (:by args)) parse-session))
+       (ok (fix-operation/request (->fix-request-order
+                                    :item item
+                                    :head head
+                                    :instructions (body-source-of (clone (:text args))
+                                                                  (clone (:file args)))
+                                    :requested-by by)))))
     ((fix-group-command/fix-read-args args)
-     (fix-operation/read (->fix-read-request :item (->item-id :value (clone (:item
-                                                                              args)))
-                                             :session (->session :name (clone (:session
-                                                                                args))))))))
+     (let-try (item (parse-item-id (clone (:item args)))
+               session (parse-session (clone (:session args))))
+       (ok (fix-operation/read (->fix-read-request :item item
+                                                   :session session)))))))
