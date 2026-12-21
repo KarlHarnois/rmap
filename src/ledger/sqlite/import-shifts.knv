@@ -1,0 +1,83 @@
+(module
+  "Works out how far each table's imported integer ids shift, past the highest id this ledger has ever given in that table, and keeps the shifts in the temporary table `import_shifts` for the copy.")
+
+(use ledger/model/imports ->table-shift table-shift)
+(use ledger/model/table-layouts table-layout)
+(use ledger/sqlite/values int->sql text->sql)
+
+(use ledger/sqlite/connection connection database-error
+                              execute query run-batch)
+
+(use ledger/sqlite/rows appended int-cell optional-int-cell
+                        single-row try-each)
+
+(export import-shifts)
+
+(type import-shifts
+  (fn ((ref connection)
+       (ref (vec table-layout)))
+    (result (vec table-shift) database-error)))
+
+(defn import-shifts (connection int-tables)
+  (let-try (_ (run-batch connection
+                         "CREATE TEMP TABLE import_shifts (name TEXT PRIMARY KEY, shift INTEGER NOT NULL)")
+            shifts (measured-shifts connection int-tables)
+            _ (try-each (ref shifts)
+                (fn (shift) (save-shift connection shift))))
+    (ok shifts)))
+
+(type measured-shifts
+  (fn ((ref connection)
+       (ref (vec table-layout)))
+    (result (vec table-shift) database-error)))
+
+(defn measured-shifts (connection int-tables)
+  (loop (index 0
+         shifts (vec))
+    (if (< index (len int-tables))
+      (let-try (measured (measured-shift connection (at int-tables index)))
+        (recur (inc index) (with-measured shifts measured)))
+      (ok shifts))))
+
+(defn with-measured (shifts measured)
+  (match measured
+    ((some shift) (appended shifts shift))
+    (none shifts)))
+
+(type measured-shift
+  (fn ((ref connection) (ref table-layout))
+    (result (option table-shift) database-error)))
+
+(defn measured-shift (connection layout)
+  (let-try (rows (query connection
+                        (as-str (measure-sql (as-str (:name layout))))
+                        (ref (vec)))
+            row (single-row (ref rows))
+            first (optional-int-cell row 0)
+            last (int-cell row 1)
+            highest (int-cell row 2))
+    (ok (map-some first
+          (fn (lowest)
+            (->table-shift :table (clone (:name layout))
+                           :first lowest
+                           :last last
+                           :shift highest))))))
+
+(defn measure-sql (table)
+  (str "SELECT (SELECT MIN(id) FROM imported.\"" table
+       "\"), " "COALESCE((SELECT MAX(id) FROM imported.\""
+       table "\"), 0), "
+       "MAX(COALESCE((SELECT MAX(id) FROM main.\"" table
+       "\"), 0), "
+       "COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name = '"
+       table "'), 0))"))
+
+(type save-shift
+  (fn ((ref connection) (ref table-shift))
+    (result int database-error)))
+
+(defn save-shift (connection shift)
+  (execute connection
+           "INSERT INTO temp.import_shifts (name, shift) VALUES (?1, ?2)"
+           (ref (vec (text->sql (as-str (:table shift)))
+                     (int->sql (:shift shift))))))

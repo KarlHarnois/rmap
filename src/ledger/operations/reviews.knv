@@ -1,12 +1,15 @@
 (module
   "Records a reviewer session's review of a build's pull request with its findings and its answers to the dismissals on its head while ending that session, in one transaction with its event. It never moves the item.")
 
+(use ledger/model/decisions decision-id-of)
+
 (use ledger/model/pull-requests ->recorded-review
                                 recorded-review
                                 review-request)
 
 (use ledger/model/sessions session-id)
 (use ledger/model/findings finding)
+(use ledger/model/criteria criterion-verdict)
 (use ledger/model/pull-requests head)
 (use ledger/core/findings approved-findings)
 (use ledger/core/rebuttals check-rebuttals)
@@ -24,30 +27,23 @@
 (use ledger/operations/stop-raising raised-stop)
 
 (use ledger/operations/transaction in-transaction now record
-                                   settings transaction)
+                                   transaction)
 
 (use ledger/sqlite/reviews insert-review next-review-id)
 (use ledger/sqlite/findings insert-findings next-finding-id)
 (use ledger/sqlite/accepted-dismissals insert-accepted-dismissals)
-
-(use ledger/sqlite/criterion-verdicts criterion-verdicts-for
-                                      session-criterion-verdicts)
-
+(use ledger/sqlite/criterion-verdicts session-criterion-verdicts)
 (use ledger/sqlite/live-sessions live-review-session-id)
 (use ledger/sqlite/review-sessions declared-review-kind)
 
 (use ledger/sqlite/sessions end-session-id
                             item-worker-sessions)
 
-(use ledger/sqlite/snapshot load-snapshot)
+(use ledger/operations/snapshot load-snapshot)
 (use ledger/sqlite/connection database-failure)
 (use ledger/failure failure)
 
 (export record-review)
-
-(type record-review
-  (fn ((ref settings) review-request)
-    (result recorded-review failure)))
 
 (defn record-review (settings request)
   (in-transaction settings
@@ -76,16 +72,17 @@
                                             (ref (:reviewer request)))
               started-kind (declared-review-kind connection (ref session-id))
               _ (check-review-kind (ref started-kind) request)
+              session-verdicts (session-criterion-verdicts connection
+                                                           session-id)
               findings (checked-findings transaction request
-                                         (ref session-id)
+                                         (ref session-verdicts)
                                          (ref head))
               _ (check-rebuttals request
                                  (ref findings)
                                  (ref (dismissals-of (ref before))))
-              verdicts (criterion-verdicts-for connection (ref (:id item)))
               _ (check-verified-approval (ref item)
                                          request
-                                         (ref verdicts)
+                                         (ref session-verdicts)
                                          (ref head))
               stamp (review-stamp-of transaction (ref session-id)))
       (let (review (stamped-review request head stamp findings)
@@ -113,28 +110,24 @@
                                            (ref end)
                                            (ref pull-request)
                                            (ref raised))))
-          (ok (->recorded-review
-                :review review
-                :pull-request pull-request
-                :raised-stop (map-some raised
-                               (fn (decision) (clone (:id decision)))))))))))
+          (ok (->recorded-review :review review
+                                 :pull-request pull-request
+                                 :raised-stop (map-some raised
+                                                (fn (decision)
+                                                  (clone (decision-id-of
+                                                           decision)))))))))))
 
 (type checked-findings
   (fn ((ref transaction)
        (ref review-request)
-       (ref session-id)
+       (ref (vec criterion-verdict))
        (ref head))
     (result (vec finding) failure)))
 
-(defn checked-findings (transaction request session-id head)
-  (let (connection (ref (:connection transaction)))
-    (let-try (first-id (next-finding-id connection)
-              session-verdicts (session-criterion-verdicts connection
-                                                           session-id)
-              findings (approved-findings request first-id
-                                          (ref session-verdicts)
-                                          head))
-      (ok findings))))
+(defn checked-findings (transaction request session-verdicts head)
+  (let-try (first-id (next-finding-id (ref (:connection transaction)))
+            findings (approved-findings request first-id session-verdicts head))
+    (ok findings)))
 
 (type review-stamp-of
   (fn ((ref transaction) (ref session-id))

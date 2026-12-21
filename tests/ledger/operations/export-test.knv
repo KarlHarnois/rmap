@@ -1,23 +1,28 @@
+(use ledger/model/decisions decision-id-of)
 (use json/value copy-of field null?)
 (use ledger/model/reports report-kind)
-
-(use ledger/api ->roadmap-change ->session cap-change
-                settings)
-
-(use ledger/api/item item-id)
+(use ledger/api ->roadmap-change ->session cap-change)
 (use ledger/decision-api propose-decision)
 (use ledger/delivery-api record-report)
 
-(use ledger/state add-dep add-external-blocker add-proposals
-                  change-roadmap drop-item export-ledger)
+(use ledger/state add-dep add-proposals change-roadmap
+                  drop-item export-ledger)
 
+(use ledger/operations/external-blockers add-external-blocker)
+(use support/blocker-drafts blocker-draft)
 (use ledger/model kind status)
 (use ledger/model/pull-requests verdict)
 (use ledger/sqlite/connection open run-batch)
 (use support/decisions follow-up-after proposal-with-skips)
-(use support/item-drafts added-id item-draft research)
+
+(use support/item-drafts added-id item-draft research
+                         research-in)
+
 (use support/item-moves claimed)
-(use support/ledger roadmap-name scratch-ledger)
+
+(use support/ledger ledger-in-road-repository
+                    other-roadmap-name roadmap-name
+                    scratch-ledger)
 
 (use support/export-json option-skip-key ordered-numbers?
                          proposal-key proposal-row-key
@@ -38,7 +43,7 @@
       (unwrap-ok (add-dep settings (clone open) (clone blocker)))
       (unwrap-ok (add-external-blocker settings
                                        (clone open)
-                                       (str "outside work")))
+                                       (blocker-draft "outside work")))
       (let (decision (unwrap-ok (propose-decision settings
                                                   (assoc (proposal-with-skips
                                                            roadmap-name)
@@ -79,11 +84,8 @@
                         (added-id settings (item-draft kind/design))
                         (str "not needed"))))
 
-(type insert-ruling
-  (fn ((ref settings) (ref item-id)) unit))
-
 (defn insert-ruling (settings item)
-  (let (connection (unwrap-ok (open (as-str (:database-path settings)))))
+  (let (connection (unwrap-ok (open (as-str (:path (:ledger settings))))))
     (unwrap-ok (run-batch (ref connection)
                           (as-str (str "INSERT INTO rulings (id,item_id,question,choice,reason,supersedes_id,ruled_by,created_at) VALUES ('rm-r001','"
                                        (:value item)
@@ -128,9 +130,24 @@
 (defn holds? (values id)
   (any? values (fn (value) (= value id))))
 
+(defn events-only-of? (document roadmap)
+  (every? (iter (:export-events document))
+    (fn (event)
+      (= (ref (:roadmap-id event))
+         (ref (some (clone (:id roadmap))))))))
+
+(defn exported-item-ids (document)
+  (collect (map (iter (:export-items document))
+             (fn (item)
+               (clone (:id (:exported-item item)))))))
+
+(defn exported-roadmap-names (document)
+  (collect (map (iter (:export-roadmaps document))
+             (fn (roadmap) (clone (:name roadmap))))))
+
 (deftest the-snapshot-holds-every-record-kind
   (let (settings (export-fixture "export-kinds")
-        document (unwrap-ok (export-ledger (ref settings))))
+        document (unwrap-ok (export-ledger (ref settings) none)))
     (assert (= (len (:export-roadmaps document)) 1))
     (assert (= (len (:export-items document)) 5))
     (assert (= (len (:export-criteria document)) 5))
@@ -153,7 +170,7 @@
 
 (deftest the-snapshot-keeps-finished-and-dropped-items
   (let (settings (export-fixture "export-statuses")
-        document (unwrap-ok (export-ledger (ref settings))))
+        document (unwrap-ok (export-ledger (ref settings) none)))
     (assert (holds? (collect (map (iter (:export-items document))
                                (fn (item)
                                  (:status (:exported-item item)))))
@@ -165,7 +182,7 @@
 
 (deftest the-snapshot-orders-every-list-by-id
   (let (settings (export-fixture "export-order")
-        document (unwrap-ok (export-ledger (ref settings))))
+        document (unwrap-ok (export-ledger (ref settings) none)))
     (assert (ordered? (:export-roadmaps document)
               (fn (roadmap)
                 (clone (:value (:id roadmap))))))
@@ -183,7 +200,7 @@
 
 (deftest every-reference-in-the-snapshot-resolves
   (let (settings (export-fixture "export-references")
-        document (unwrap-ok (export-ledger (ref settings)))
+        document (unwrap-ok (export-ledger (ref settings) none))
         items (collect (map (iter (:export-items document))
                          (fn (record)
                            (clone (:value (:id (:exported-item record)))))))
@@ -195,7 +212,7 @@
                               (clone (:value (:id session))))))
         decisions (collect (map (iter (:export-decisions document))
                              (fn (decision)
-                               (clone (:value (:id decision))))))
+                               (clone (:value (decision-id-of decision))))))
         option-numbers (collect (map (iter (:export-decision-options document))
                                   (fn (record) (:number (:option record)))))
         proposal-ids (collect (map (iter (:export-item-proposals document))
@@ -256,13 +273,13 @@
 (deftest the-snapshot-records-no-event
   (let (settings (export-fixture "export-no-event")
         before (len (unwrap-ok (all-events (ref settings)))))
-    (unwrap-ok (export-ledger (ref settings)))
+    (unwrap-ok (export-ledger (ref settings) none))
     (assert (= (len (unwrap-ok (all-events (ref settings))))
                before))))
 
 (deftest every-criterion-carries-its-id-item-and-text
   (let (settings (export-fixture "export-criteria")
-        document (unwrap-ok (export-ledger (ref settings)))
+        document (unwrap-ok (export-ledger (ref settings) none))
         item-ids (collect (map (iter (:export-items document))
                             (fn (record)
                               (clone (:value (:id (:exported-item record))))))))
@@ -277,7 +294,7 @@
 
 (deftest the-snapshot-carries-readiness-and-approval
   (let (settings (export-fixture "export-facts")
-        document (unwrap-ok (export-ledger (ref settings))))
+        document (unwrap-ok (export-ledger (ref settings) none)))
     (assert (any? (:export-items document)
               (fn (record) (:item-ready record))))
     (assert (any? (:export-items document)
@@ -295,10 +312,11 @@
 
 (deftest the-snapshot-orders-pull-requests-by-item
   (let (settings (scratch-ledger "export-pr-order")
-        connection (unwrap-ok (open (as-str (:database-path settings)))))
+        connection (unwrap-ok (open (as-str (:path (:ledger settings))))))
     (unwrap-ok (run-batch (ref connection)
-                          "INSERT INTO items (id, roadmap_id, title, kind, status, origin, priority, created_at) SELECT 'rm-0001', id, 'a', 'build', 'open', 'planned', 0, '2026-01-01T00:00:00Z' FROM roadmaps LIMIT 1; INSERT INTO items (id, roadmap_id, title, kind, status, origin, priority, created_at) SELECT 'rm-0002', id, 'b', 'build', 'open', 'planned', 0, '2026-01-01T00:00:00Z' FROM roadmaps LIMIT 1; INSERT INTO pull_requests (item_id, number, head_sha, opened_at) VALUES ('rm-0001', 2, '1111111111111111111111111111111111111111', '2026-01-01T00:00:00Z'), ('rm-0002', 1, '1111111111111111111111111111111111111111', '2026-01-01T00:00:00Z');"))
-    (let (records (:export-pull-requests (unwrap-ok (export-ledger (ref settings)))))
+                          "INSERT INTO items (id, roadmap_id, title, kind, status, origin, priority, created_at) SELECT 'rm-0001', id, 'a', 'build', 'open', 'planned', 0, '2026-01-01T00:00:00Z' FROM roadmaps LIMIT 1; INSERT INTO items (id, roadmap_id, title, kind, status, origin, priority, created_at) SELECT 'rm-0002', id, 'b', 'build', 'open', 'planned', 0, '2026-01-01T00:00:00Z' FROM roadmaps LIMIT 1; INSERT INTO pull_requests (item_id, roadmap_id, number, head_sha, opened_at) SELECT id, roadmap_id, CASE id WHEN 'rm-0001' THEN 2 ELSE 1 END, '1111111111111111111111111111111111111111', '2026-01-01T00:00:00Z' FROM items WHERE id IN ('rm-0001', 'rm-0002');"))
+    (let (records (:export-pull-requests
+                    (unwrap-ok (export-ledger (ref settings) none))))
       (assert (= (collect (map (iter records)
                             (fn (record)
                               (clone (:value (:item (:exported-pull-request
@@ -320,11 +338,12 @@
     (unwrap-ok (change-roadmap (ref settings)
                                (str roadmap-name)
                                (->roadmap-change
+                                 :repository none
                                  :max-active (cap-change/set-to (some 2))
                                  :manager none
                                  :design-gate none
                                  :max-design-rounds cap-change/keep)))
-    (let (document (unwrap-ok (export-ledger (ref settings)))
+    (let (document (unwrap-ok (export-ledger (ref settings) none))
           held (clone (unwrap (find (iter (:export-items document))
                                 (fn (record)
                                   (= (:id (:exported-item record)) open)))))
@@ -337,3 +356,26 @@
            (assert (= (:max-active capacity) 2))))
         (none (assert false)))
       (assert (= (:max-active roadmap) (some 2))))))
+
+(deftest inside-a-repository-only-its-roadmap-is-exported
+  (let (settings (ledger-in-road-repository "export-in-repository")
+        own (research (ref settings))
+        _elsewhere (research-in (ref settings) other-roadmap-name)
+        document (unwrap-ok (export-ledger (ref settings) none)))
+    (assert (= (exported-roadmap-names (ref document))
+               (vec (str roadmap-name))))
+    (assert (= (exported-item-ids (ref document))
+               (vec own)))
+    (assert (events-only-of? (ref document)
+                             (unwrap (first (:export-roadmaps document)))))))
+
+(deftest naming-a-roadmap-inside-a-repository-exports-that-roadmap
+  (let (settings (ledger-in-road-repository "export-named-in-repository")
+        _own (research (ref settings))
+        elsewhere (research-in (ref settings) other-roadmap-name)
+        document (unwrap-ok (export-ledger (ref settings)
+                                           (some (str other-roadmap-name)))))
+    (assert (= (exported-roadmap-names (ref document))
+               (vec (str other-roadmap-name))))
+    (assert (= (exported-item-ids (ref document))
+               (vec elsewhere)))))

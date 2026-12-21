@@ -1,0 +1,48 @@
+(use ledger/sqlite/connection open query)
+
+(use ledger/sqlite/rows int-cell rows->values single-row
+                        text-cell)
+
+(use support/ledger-sql run-sql)
+(use support/scratch scratch-database)
+
+(export file-bytes foreign-key-faults table-counts twin-of)
+
+(def file-bytes
+  (rust "std::fs::read({0}).unwrap_or_default()"
+    (fn ((ref str)) (vec u8))))
+
+(defn twin-of (database name)
+  (let (twin (scratch-database name))
+    (run-sql database (as-str (str "VACUUM INTO '" twin "'")))
+    (run-sql (clone twin)
+             "UPDATE roadmaps SET name = name || '-twin', repository = repository || '-twin'; UPDATE sessions SET name = name || '-twin';")
+    twin))
+
+(defn table-counts (database)
+  (let (connection (unwrap-ok (open (as-str database)))
+        names (unwrap-ok (texts (ref connection)
+                                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")))
+    (collect (map (iter names)
+               (fn (name)
+                 (pair (clone name)
+                       (row-count (ref connection) (as-str name))))))))
+
+(defn foreign-key-faults (database)
+  (let (connection (unwrap-ok (open (as-str database))))
+    (len (unwrap-ok (query (ref connection)
+                           "PRAGMA foreign_key_check"
+                           (ref (vec)))))))
+
+(defn row-count (connection table)
+  (let (rows (unwrap-ok (query connection
+                               (as-str (str "SELECT count(*) FROM \""
+                                            table "\""))
+                               (ref (vec))))
+        row (unwrap-ok (single-row (ref rows))))
+    (unwrap-ok (int-cell row 0))))
+
+(defn texts (connection sql)
+  (let-try (rows (query connection sql (ref (vec))))
+    (rows->values (ref rows)
+      (fn (row) (text-cell row 0)))))

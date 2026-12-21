@@ -1,10 +1,11 @@
 (use ledger/sqlite/worker-sessions last-ended-worker-session
+                                   last-worker-starts
                                    worker-kind-filter)
 
-(use ledger/api end-reason)
+(use ledger/api clock end-reason)
 (use ledger/state claim-item end-session)
-(use ledger/model ->session)
-(use ledger/model/sessions ->ended-worker)
+(use ledger/model ->session ->timestamp)
+(use ledger/model/sessions ->ended-worker ->worker-start)
 (use ledger/sqlite/connection open)
 
 (use support/build-moves claimed-build
@@ -16,8 +17,17 @@
 (use support/pull-requests review-start-as)
 
 (defn last-ended (settings id)
-  (let (connection (unwrap-ok (open (as-str (:database-path settings)))))
+  (let (connection (unwrap-ok (open (as-str (:path (:ledger settings))))))
     (unwrap-ok (last-ended-worker-session (ref connection) id))))
+
+(defn worker-starts (settings)
+  (let (connection (unwrap-ok (open (as-str (:path (:ledger settings))))))
+    (unwrap-ok (last-worker-starts (ref connection)))))
+
+(defn a-day-later (settings)
+  (assoc (clone settings)
+         :clock (clock/fixed (->timestamp :value (str
+                                                   "2026-03-04T00:00:00Z")))))
 
 (defn ended-on (name branch)
   (some (->ended-worker :session (->session :name (str name))
@@ -65,3 +75,24 @@
                               (session-named "r1")
                               end-reason/abandoned)))
     (assert (none? (last-ended (ref settings) (ref id))))))
+
+(deftest the-last-worker-start-is-the-latest-worker-on-the-item
+  (let (settings (scratch-ledger "worker-starts-latest")
+        id (abandoned (ref settings)
+                      (claimed-build (ref settings))))
+    (assert (ok? (claim-item (ref (a-day-later (ref settings)))
+                             (clone id)
+                             (claim-by "s2"))))
+    (assert (= (worker-starts (ref settings))
+               (vec (->worker-start :item (clone id)
+                                    :started-at (->timestamp :value (str "2026-03-04T00:00:00Z"))))))))
+
+(deftest a-later-review-session-does-not-move-the-last-worker-start
+  (let (settings (scratch-ledger "worker-starts-review")
+        id (in-review-claimed-build (ref settings)))
+    (review-start-as (ref (a-day-later (ref settings)))
+                     (ref id)
+                     "r1")
+    (assert (= (worker-starts (ref settings))
+               (vec (->worker-start :item (clone id)
+                                    :started-at (->timestamp :value (str "2026-03-03T00:00:00Z"))))))))

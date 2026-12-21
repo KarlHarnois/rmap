@@ -1,0 +1,99 @@
+(use ledger/core/import-references column-reference
+                                   reference-of shift-under)
+
+(use ledger/model/imports ->table-shift)
+
+(use ledger/model/table-layouts ->table-layout row-key
+                                table-layout)
+
+(use ledger/sqlite/connection open query)
+(use ledger/sqlite/rows rows->values text-cell)
+(use ledger/sqlite/table-layouts table-layouts)
+(use support/ledger initialized-settings)
+
+(def shifts
+  (vec (->table-shift :table (str "reviews")
+                      :first 1
+                      :last 5
+                      :shift 20)))
+
+(def id-referencing-foreign-keys
+  "SELECT DISTINCT m.name, f.\"from\" FROM sqlite_master m, pragma_foreign_key_list(m.name) f WHERE m.type = 'table' AND f.\"to\" IN ('id', 'item_id', 'decision_id', 'source_item_id', 'roadmap_id') ORDER BY 1, 2")
+
+(defn layout (name key)
+  (->table-layout :name (str name) :columns (vec) :key key))
+
+(type rewritten?
+  (fn ((ref (vec table-layout))
+       (ref (pair string string)))
+    bool))
+
+(defn rewritten? (layouts key)
+  (let (layout (unwrap (find (iter layouts)
+                         (fn (layout)
+                           (= (ref (:name layout))
+                              (ref (first key)))))))
+    (not (= (reference-of layout (as-str (second key)))
+            column-reference/plain))))
+
+(deftest the-id-of-a-text-keyed-table-is-a-text-id
+  (assert (= (reference-of (ref (layout "items" row-key/text-id)) "id")
+             column-reference/text-id)))
+
+(deftest the-id-of-an-integer-keyed-table-shifts-with-its-own-table
+  (assert (= (reference-of (ref (layout "reviews" row-key/int-id)) "id")
+             (column-reference/int-id (str "reviews")))))
+
+(deftest an-item-column-is-a-text-id
+  (assert (= (reference-of (ref (layout "deps" row-key/no-id)) "on_id")
+             column-reference/text-id)))
+
+(deftest a-session-column-shifts-with-the-sessions
+  (assert (= (reference-of (ref (layout "reports" row-key/int-id))
+                           "session_id")
+             (column-reference/int-id (str "sessions")))))
+
+(deftest a-column-that-names-no-row-is-plain
+  (assert (= (reference-of (ref (layout "items" row-key/text-id))
+                           "title")
+             column-reference/plain)))
+
+(deftest every-column-that-refers-to-a-row-by-its-id-is-rewritten
+  (let (settings (initialized-settings "import-references-schema")
+        connection (unwrap-ok (open (as-str (:path (:ledger settings)))))
+        layouts (unwrap-ok (table-layouts (ref connection)))
+        rows (unwrap-ok (query (ref connection)
+                               id-referencing-foreign-keys
+                               (ref (vec))))
+        keys (unwrap-ok (rows->values (ref rows)
+                          (fn (row)
+                            (let-try (table (text-cell row 0)
+                                      column (text-cell row 1))
+                              (ok (pair table column)))))))
+    (assert (not (empty? keys)))
+    (assert (every? (iter keys)
+              (fn (key)
+                (rewritten? (ref layouts) key))))))
+
+(deftest a-key-of-a-shifted-table-takes-its-shift
+  (assert (= (shift-under "review_ids" (ref shifts) 0) 20)))
+
+(deftest a-change-side-keeps-the-shift-of-its-key
+  (assert (= (shift-under "new" (ref shifts) 100) 100)))
+
+(deftest a-key-that-names-no-row-takes-no-shift
+  (assert (= (shift-under "pr_number" (ref shifts) 100) 0)))
+
+(deftest a-fix-request-read-session-shifts-with-the-sessions
+  (assert (= (reference-of (ref (layout "fix_requests" row-key/int-id))
+                           "read_session_id")
+             (column-reference/int-id (str "sessions")))))
+
+(deftest a-fix-request-key-shifts-with-the-fix-requests
+  (assert (= (shift-under "fix_request_id"
+                          (ref (vec (->table-shift :table (str "fix_requests")
+                                                   :first 1
+                                                   :last 3
+                                                   :shift 7)))
+                          0)
+             7)))

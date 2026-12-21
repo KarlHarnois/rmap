@@ -1,0 +1,142 @@
+(module
+  "Turns the next entries into the lines `rmap next` shows in text, one per action, each with the id and title of its item, decision or ruling, and its action with the notices of each kind sent to the manager.")
+
+(use ledger/api case-name)
+
+(use ledger/api/decision decision-next decision-notice
+                         decision-option
+                         option-effect-names)
+
+(use ledger/api/item item-notice next-entry)
+(use cli/next-action-fields actor-name)
+(use cli/next-action-text action-text)
+(use cli/cells cell->text)
+
+(use cli/notice-fields decision-count-cell
+                       decision-kind-cell
+                       decision-notified-cell
+                       item-count-cell item-kind-cell
+                       item-notified-cell)
+
+(export next-lines)
+
+(defstruct next-line
+  :action string
+  :actor (option string)
+  :session (option string)
+  :id string
+  :title string)
+
+(type next-lines
+  (fn ((ref (vec next-entry)))
+    (vec next-line)))
+
+(defn next-lines (entries)
+  (let (lines (vec))
+    (for-each entries
+      (fn (entry)
+        (for-each (entry-lines entry)
+          (fn (line) (push! lines (clone line))))))
+    lines))
+
+(defn entry-lines (entry)
+  (match entry
+    ((next-entry/listed-item item)
+     (lines-of (ref (:actions item))
+               (item-notices-suffix (ref (:notices item)))
+               (ref (:value (:id (:item item))))
+               (ref (:title (:item item)))))
+    ((next-entry/listed-decision decision)
+     (lines-of (ref (:actions decision))
+               (decision-notices-suffix (ref (:notices decision)))
+               (ref (:value (:decision decision)))
+               (ref (decision-title decision))))
+    ((next-entry/listed-ruling ruling)
+     (lines-of (ref (:actions ruling))
+               (str)
+               (ref (:ruling ruling))
+               (ref (:question ruling))))))
+
+(defn lines-of (actions suffix id title)
+  (collect (map (iter actions)
+             (fn (planned)
+               (->next-line :action (str (action-text planned) suffix)
+                            :actor (actor-name planned)
+                            :session (map-some (clone (:session planned))
+                                       (fn (session) (clone (:name session))))
+                            :id (clone id)
+                            :title (clone title))))))
+
+(type decision-title
+  (fn ((ref decision-next)) string))
+
+(defn decision-title (entry)
+  (str (:title entry)
+       (options-text (ref (:options entry)))))
+
+(type options-text
+  (fn ((ref (vec decision-option)))
+    string))
+
+(defn options-text (options)
+  (if (empty? options)
+    (str "")
+    (str " (options: "
+         (join (collect (map (iter options) option-text))
+               ", ")
+         ")")))
+
+(type option-text
+  (fn ((ref decision-option)) string))
+
+(defn option-text (option)
+  (match (:effect option)
+    ((some effect)
+     (str (:value (:id option))
+          " = "
+          (case-name option-effect-names effect)))
+    (none (clone (:value (:id option))))))
+
+(type item-notices-suffix
+  (fn ((ref (vec item-notice))) string))
+
+(defn item-notices-suffix (notices)
+  (notices-suffix (collect (map (iter notices) item-notice-summary))))
+
+(type decision-notices-suffix
+  (fn ((ref (vec decision-notice)))
+    string))
+
+(defn decision-notices-suffix (notices)
+  (notices-suffix (collect (map (iter notices) decision-notice-summary))))
+
+(type notices-suffix
+  (fn ((vec string)) string))
+
+(defn notices-suffix (summaries)
+  (if (empty? summaries)
+    (str "")
+    (str " (notices " (join summaries "; ") ")")))
+
+(type item-notice-summary
+  (fn ((ref item-notice)) string))
+
+(defn item-notice-summary (notice)
+  (notice-summary (item-kind-cell notice)
+                  (item-count-cell notice)
+                  (item-notified-cell notice)))
+
+(type decision-notice-summary
+  (fn ((ref decision-notice)) string))
+
+(defn decision-notice-summary (notice)
+  (notice-summary (decision-kind-cell notice)
+                  (decision-count-cell notice)
+                  (decision-notified-cell notice)))
+
+(defn notice-summary (kind count notified-at)
+  (str (cell->text kind)
+       ": "
+       (cell->text count)
+       ", last "
+       (cell->text notified-at)))

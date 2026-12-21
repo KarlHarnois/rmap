@@ -1,0 +1,47 @@
+(use ledger/import-payloads rewritten-payload)
+(use ledger/model/imports ->id-rename ->table-shift)
+(use json/value parse-json same?)
+
+(def renames
+  (vec (->id-rename :old (str "rm-52d7") :new (str "rm-9f3c"))))
+
+(def shifts
+  (vec (->table-shift :table (str "sessions")
+                      :first 1
+                      :last 5
+                      :shift 100)
+       (->table-shift :table (str "reviews")
+                      :first 1
+                      :last 5
+                      :shift 20)))
+
+(defn rewritten (source)
+  (rewritten-payload (ref (unwrap-ok (parse-json source)))
+                     (ref renames)
+                     (ref shifts)))
+
+(defn parsed (source)
+  (unwrap-ok (parse-json source)))
+
+(defn same-payload? (actual expected)
+  (same? (ref actual) (ref expected)))
+
+(deftest a-renumbered-id-in-a-payload-is-rewritten
+  (assert (same-payload? (rewritten "{\"on\":\"rm-52d7\",\"blocks\":[\"rm-52d7\",\"rm-0001\"]}")
+                         (parsed "{\"on\":\"rm-9f3c\",\"blocks\":[\"rm-9f3c\",\"rm-0001\"]}"))))
+
+(deftest a-changed-session-id-shifts-on-both-sides
+  (assert (same-payload? (rewritten "{\"changes\":{\"session_id\":{\"new\":3,\"old\":2}}}")
+                         (parsed "{\"changes\":{\"session_id\":{\"new\":103,\"old\":102}}}"))))
+
+(deftest a-list-of-review-ids-shifts
+  (assert (same-payload? (rewritten "{\"review_ids\":[1,2],\"pr_number\":12}")
+                         (parsed "{\"review_ids\":[21,22],\"pr_number\":12}"))))
+
+(deftest a-key-of-a-table-that-did-not-shift-keeps-its-number
+  (assert (same-payload? (rewritten "{\"report_id\":4,\"priority\":2}")
+                         (parsed "{\"report_id\":4,\"priority\":2}"))))
+
+(deftest a-null-reference-stays-null
+  (assert (same-payload? (rewritten "{\"changes\":{\"session_id\":{\"new\":null,\"old\":null}}}")
+                         (parsed "{\"changes\":{\"session_id\":{\"new\":null,\"old\":null}}}"))))

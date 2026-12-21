@@ -1,17 +1,15 @@
 (module
   "Counts the items merged or accepted in each local day of the last week and each clock hour of the last six hours, and averages the merges per hour over the hours of the last week in which an item was active or merged.")
 
-(use ledger/model instant item timestamp->instant)
-(use ledger/model/events status-change)
-(use ledger/model/periods day hour)
-(use ledger/model/zones zoned-instant)
+(use ledger/model timestamp->instant)
+(use ledger/model/instants hours-per-day)
 
 (use ledger/model/stats ->day-merges ->hour-merges
-                        ->merge-pace merge-pace)
+                        ->merge-pace)
 
 (use ledger/core/phases completed?)
-(use ledger/core/stats/medians int->float)
-(use ledger/core/stats/calendar days-back)
+(use ledger/core/stats/medians ratio)
+(use ledger/core/stats/recent-periods days-back)
 (use ledger/core/stats/local-hours hours-back)
 
 (use ledger/core/stats/active-spans active-during?
@@ -19,17 +17,11 @@
 
 (export merge-pace-of)
 
+(def hours-in-week (* days-shown hours-per-day))
+
 (def days-shown 7)
 
 (def hours-shown 6)
-
-(def hours-in-week 168)
-
-(type merge-pace-of
-  (fn ((ref (vec item))
-       (ref (vec status-change))
-       (ref zoned-instant))
-    merge-pace))
 
 (defn merge-pace-of (items changes now)
   (let (moments (merge-moments items))
@@ -49,13 +41,6 @@
                            (ref
                              (active-hours items changes now (ref moments)))))))
 
-(type active-hours
-  (fn ((ref (vec item))
-       (ref (vec status-change))
-       (ref zoned-instant)
-       (ref (vec instant)))
-    (vec hour)))
-
 (defn active-hours (items changes now moments)
   (let (spans (active-spans items changes (ref (:instant now))))
     (collect (map (filter (iter (hours-back now hours-in-week))
@@ -64,38 +49,23 @@
                           (> (hour-count moments hour) 0))))
                   clone))))
 
-(type hourly-average
-  (fn ((ref (vec instant)) (ref (vec hour)))
-    (option float)))
-
 (defn hourly-average (moments hours)
   (let (merges (-> hours iter
                    (map (fn (hour) (hour-count moments hour)))
                    sum))
     (cond
       ((empty? hours) none)
-      (else (some (/ (int->float merges)
-                     (int->float (len hours))))))))
-
-(type day-count
-  (fn ((ref (vec instant)) (ref day)) int))
+      (else (some (ratio merges (len hours)))))))
 
 (defn day-count (moments day)
   (count-between moments
                  (:epoch-seconds (:day-start day))
                  (:epoch-seconds (:day-end day))))
 
-(type hour-count
-  (fn ((ref (vec instant)) (ref hour))
-    int))
-
 (defn hour-count (moments hour)
   (count-between moments
                  (:epoch-seconds (:hour-start hour))
                  (:epoch-seconds (:hour-end hour))))
-
-(type merge-moments
-  (fn ((ref (vec item))) (vec instant)))
 
 (defn merge-moments (items)
   (let (moments (vec))
@@ -107,9 +77,6 @@
                   ((some moment) (push! moments moment))
                   (none (do)))))
     moments))
-
-(type count-between
-  (fn ((ref (vec instant)) int int) int))
 
 (defn count-between (moments from until)
   (-> moments iter

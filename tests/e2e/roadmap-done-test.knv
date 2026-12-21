@@ -1,0 +1,62 @@
+(use json/value field json->items json->text)
+
+(use support/rmap database-with-roadmap error-code
+                  research-id run-rmap text-at)
+
+(defn mark-done (database)
+  (run-rmap database (vec "roadmap" "done" "road")))
+
+(defn reopen (database)
+  (run-rmap database (vec "roadmap" "reopen" "road")))
+
+(defn listed-ids (reply key)
+  (collect (map (iter (unwrap (json->items (unwrap (field (unwrap
+                                                            (field (:json reply)
+                                                                   "error"))
+                                                          key)))))
+                (fn (id) (unwrap (json->text id))))))
+
+(deftest done-and-reopen-move-the-roadmap-status
+  (let (database (database-with-roadmap "done-reopen"))
+    (let (done (mark-done (clone database)))
+      (assert (= (:exit-code done) 0))
+      (assert (= (text-at (ref done) "roadmap" "status")
+                 (str "done"))))
+    (let (reopened (reopen (clone database)))
+      (assert (= (:exit-code reopened) 0))
+      (assert (= (text-at (ref reopened) "roadmap" "status")
+                 (str "active"))))))
+
+(deftest done-names-each-unfinished-item
+  (let (database (database-with-roadmap "done-unfinished")
+        item (research-id (clone database))
+        refused (mark-done (clone database)))
+    (assert (= (:exit-code refused) 1))
+    (assert (= (error-code (ref refused))
+               (str "roadmap-unfinished")))
+    (assert (= (listed-ids (ref refused) "items")
+               (vec (str item))))
+    (assert (empty? (listed-ids (ref refused) "decisions")))))
+
+(deftest a-done-roadmap-refuses-pause-and-resume
+  (let (database (database-with-roadmap "done-pause"))
+    (assert (= (:exit-code (mark-done (clone database)))
+               0))
+    (assert (= (error-code (ref (run-rmap (clone database)
+                                          (vec "pause" "road"))))
+               (str "roadmap-done")))
+    (assert (= (error-code (ref (run-rmap (clone database)
+                                          (vec "resume" "road"))))
+               (str "roadmap-done")))))
+
+(deftest a-paused-roadmap-refuses-done
+  (let (database (database-with-roadmap "done-paused"))
+    (assert (= (:exit-code (run-rmap (clone database) (vec "pause" "road")))
+               0))
+    (assert (= (error-code (ref (mark-done (clone database))))
+               (str "roadmap-paused")))))
+
+(deftest reopening-an-active-roadmap-is-refused
+  (let (database (database-with-roadmap "reopen-active"))
+    (assert (= (error-code (ref (reopen (clone database))))
+               (str "roadmap-not-done")))))

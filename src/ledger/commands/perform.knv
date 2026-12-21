@@ -1,25 +1,29 @@
 (module
   "Runs a request against the ledger and names the reply it gives.")
 
-(use ledger/state add-dep add-external-blocker add-item
-                  add-proposals advance-item change-roadmap
-                  claim-item clear-external-blocker
+(use ledger/state add-dep add-item add-proposals
+                  advance-item change-roadmap
+                  change-roadmap-status claim-item
                   close-item drop-item edit-item end-session
                   export-ledger init-ledger list-items
                   list-proposals list-roadmaps new-roadmap
-                  next-actions pause-roadmap read-log
-                  ready-batch ready-items remove-dep
-                  resume-roadmap show-item verify-criterion)
+                  next-actions read-log ready-batch
+                  ready-items remove-dep show-item
+                  verify-criterion)
 
 (use ledger/stats-api read-stats)
+(use ledger/ledger-api import-ledger)
 (use ledger/commands/decision perform-decision)
 (use ledger/commands/ruling perform-ruling)
 (use ledger/commands/read perform-read)
 (use ledger/commands/notice perform-notice)
+(use ledger/commands/external-blocker perform-blocker)
 (use ledger/commands/pull-request perform-pull-request)
 (use ledger/commands/replies reply)
 (use ledger/commands/report perform-report)
+(use ledger/commands/fix perform-fix)
 (use ledger/commands/requests request)
+(use ledger/model/roadmap-moves roadmap-move)
 
 (export perform)
 
@@ -33,11 +37,13 @@
     (list-roadmaps (map-ok (list-roadmaps settings)
                      (fn (roadmaps) (reply/roadmaps-listed roadmaps))))
     ((pause name)
-     (map-ok (pause-roadmap settings name)
-       (fn (roadmap) (reply/roadmap-status-changed roadmap))))
+     (roadmap-status-changed settings name roadmap-move/pause))
     ((resume name)
-     (map-ok (resume-roadmap settings name)
-       (fn (roadmap) (reply/roadmap-status-changed roadmap))))
+     (roadmap-status-changed settings name roadmap-move/resume))
+    ((mark-done name)
+     (roadmap-status-changed settings name roadmap-move/done))
+    ((reopen name)
+     (roadmap-status-changed settings name roadmap-move/reopen))
     ((change-roadmap name change)
      (map-ok (change-roadmap settings name change)
        (fn (update) (reply/roadmap-settings-changed update))))
@@ -68,15 +74,8 @@
     ((claim id request)
      (map-ok (claim-item settings id request)
        (fn (item) (reply/item-moved item))))
-    ((block-item id external)
-     (map-ok (add-external-blocker settings (clone id) (clone external))
-       (fn (blocker) (reply/external-blocker-changed blocker))))
-    ((unblock-item id external note)
-     (map-ok (clear-external-blocker settings
-                                     (clone id)
-                                     (clone external)
-                                     (clone note))
-             (fn (blocker) (reply/external-blocker-changed blocker))))
+    ((external-blocker request)
+     (perform-blocker settings request))
     ((verify request)
      (map-ok (verify-criterion settings request)
        (fn (verdict) (reply/criterion-verified verdict))))
@@ -98,8 +97,12 @@
     ((stats request)
      (map-ok (read-stats settings request)
        (fn (stats) (reply/stats-computed stats))))
-    (export (map-ok (export-ledger settings)
-              (fn (document) (reply/exported document))))
+    ((export roadmap)
+     (map-ok (export-ledger settings roadmap)
+       (fn (document) (reply/exported document))))
+    ((import-ledger path)
+     (map-ok (import-ledger settings (clone path))
+       (fn (report) (reply/ledger-imported report))))
     ((decision request) (perform-decision settings request))
     ((ruling request) (perform-ruling settings request))
     ((read request) (perform-read settings request))
@@ -113,8 +116,13 @@
        (fn (follow-ups)
          (reply/proposals-listed (clone id) follow-ups))))
     ((report operation) (perform-report settings operation))
+    ((fix operation) (perform-fix settings operation))
     ((pull-request operation)
      (perform-pull-request settings operation))
     ((end-session name reason)
      (map-ok (end-session settings name reason)
        (fn (ended) (reply/session-ended ended))))))
+
+(defn roadmap-status-changed (settings name change)
+  (map-ok (change-roadmap-status settings (as-str name) change)
+    (fn (moved) (reply/roadmap-status-changed moved))))

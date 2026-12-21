@@ -1,0 +1,57 @@
+(use ledger/model ->timestamp decision-status)
+(use ledger/model/decisions decision-id-of)
+(use ledger/operations/transaction connect)
+(use ledger/operations/decisions propose-decision)
+
+(use ledger/operations/decision-moves ask-decision
+                                      reject-decision)
+
+(use ledger/sqlite/raised-asks all-raised-asks)
+(use support/decisions proposal-in proposed-id)
+(use support/item-drafts research)
+(use support/ledger roadmap-name scratch-ledger)
+
+(defn raised-id (settings raiser)
+  (clone (decision-id-of (ref (unwrap-ok (propose-decision settings
+                                                           (assoc (proposal-in roadmap-name)
+                                                                  :item (some (clone
+                                                                                raiser)))))))))
+
+(defn asks-in (settings)
+  (unwrap-ok (all-raised-asks (ref (unwrap-ok (connect settings))))))
+
+(deftest an-asked-raised-decision-is-read-with-its-item-and-ask
+  (let (settings (scratch-ledger "raised-asks-asked")
+        item (research (ref settings))
+        decision (raised-id (ref settings) (ref item))
+        _ (unwrap-ok (ask-decision (ref settings) (clone decision)))
+        ask (clone (unwrap (first (asks-in (ref settings))))))
+    (assert (= (:decision ask) decision))
+    (assert (= (:item ask) item))
+    (assert (= (:status ask) decision-status/proposed))
+    (assert (= (:asked-at ask)
+               (->timestamp :value (str "2026-03-03T00:00:00Z"))))
+    (assert (= (:decided-at ask) none))))
+
+(deftest an-unasked-raised-decision-is-not-read
+  (let (settings (scratch-ledger "raised-asks-unasked")
+        item (research (ref settings))
+        _ (raised-id (ref settings) (ref item)))
+    (assert (empty? (asks-in (ref settings))))))
+
+(deftest an-asked-decision-no-item-raised-is-not-read
+  (let (settings (scratch-ledger "raised-asks-no-item")
+        decision (proposed-id (ref settings))
+        _ (unwrap-ok (ask-decision (ref settings) decision)))
+    (assert (empty? (asks-in (ref settings))))))
+
+(deftest a-settled-ask-carries-its-settle-time
+  (let (settings (scratch-ledger "raised-asks-settled")
+        item (research (ref settings))
+        decision (raised-id (ref settings) (ref item))
+        _ (unwrap-ok (ask-decision (ref settings) (clone decision)))
+        _ (unwrap-ok (reject-decision (ref settings) decision (str "Not now.")))
+        ask (clone (unwrap (first (asks-in (ref settings))))))
+    (assert (= (:status ask) decision-status/rejected))
+    (assert (= (:decided-at ask)
+               (some (->timestamp :value (str "2026-03-03T00:00:00Z")))))))

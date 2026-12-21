@@ -2,7 +2,7 @@
   "Reads and writes the `pull_requests` table, each pull request with its reviews and review sessions.")
 
 (use ledger/sqlite/values int->sql text->sql)
-(use ledger/model ->item-id ->timestamp)
+(use ledger/model ->item-id ->timestamp roadmap-id)
 
 (use ledger/model/pull-requests ->design-terms ->head
                                 ->pr-number ->pull-request
@@ -20,12 +20,46 @@
 (use ledger/sqlite/design-terms design-terms-for)
 
 (export all-pull-requests insert-pull-request
-        update-pull-request-head)
+        roadmap-pull-requests update-pull-request-head)
+
+(def pull-request-columns
+  "SELECT item_id, number, head_sha, opened_at FROM pull_requests")
 
 (defn all-pull-requests (connection)
-  (let-try (rows (query connection
-                        "SELECT item_id, number, head_sha, opened_at FROM pull_requests ORDER BY number"
-                        (ref (vec)))
+  (pull-requests-matching connection
+                          (str pull-request-columns " ORDER BY number")
+                          (vec)))
+
+(type roadmap-pull-requests
+  (fn ((ref connection) (ref roadmap-id))
+    (result (vec pull-request) database-error)))
+
+(defn roadmap-pull-requests (connection roadmap)
+  (pull-requests-matching connection
+                          (str pull-request-columns
+                               " WHERE roadmap_id = ?1 ORDER BY number")
+                          (vec (text->sql (as-str (:value roadmap))))))
+
+(type insert-pull-request
+  (fn ((ref connection) (ref pull-request))
+    (result int database-error)))
+
+(defn insert-pull-request (connection pull-request)
+  (execute connection
+           "INSERT INTO pull_requests (item_id, roadmap_id, number, head_sha, opened_at) SELECT id, roadmap_id, ?2, ?3, ?4 FROM items WHERE id = ?1"
+           (ref (vec (text->sql (as-str (:value (:item pull-request))))
+                     (int->sql (:value (:pr-number pull-request)))
+                     (text->sql (as-str (:sha (:head pull-request))))
+                     (text->sql (as-str (:value (:opened-at pull-request))))))))
+
+(defn update-pull-request-head (connection pull-request)
+  (execute connection
+           "UPDATE pull_requests SET head_sha = ?2 WHERE item_id = ?1"
+           (ref (vec (text->sql (as-str (:value (:item pull-request))))
+                     (text->sql (as-str (:sha (:head pull-request))))))))
+
+(defn pull-requests-matching (connection sql parameters)
+  (let-try (rows (query connection (as-str sql) (ref parameters))
             pull-requests (rows->values (ref rows) row->pull-request)
             reviews (all-reviews connection)
             sessions (all-review-sessions connection))
@@ -35,28 +69,6 @@
                                     (with-reviews pull-request
                                                   (ref reviews)
                                                   (ref sessions))))))))
-
-(type insert-pull-request
-  (fn ((ref connection) (ref pull-request))
-    (result int database-error)))
-
-(defn insert-pull-request (connection pull-request)
-  (execute connection
-           "INSERT INTO pull_requests (item_id, number, head_sha, opened_at) VALUES (?1, ?2, ?3, ?4)"
-           (ref (vec (text->sql (as-str (:value (:item pull-request))))
-                     (int->sql (:value (:pr-number pull-request)))
-                     (text->sql (as-str (:sha (:head pull-request))))
-                     (text->sql (as-str (:value (:opened-at pull-request))))))))
-
-(type update-pull-request-head
-  (fn ((ref connection) (ref pull-request))
-    (result int database-error)))
-
-(defn update-pull-request-head (connection pull-request)
-  (execute connection
-           "UPDATE pull_requests SET head_sha = ?2 WHERE item_id = ?1"
-           (ref (vec (text->sql (as-str (:value (:item pull-request))))
-                     (text->sql (as-str (:sha (:head pull-request))))))))
 
 (type with-design-terms
   (fn ((ref connection) (vec pull-request))

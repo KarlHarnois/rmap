@@ -2,7 +2,9 @@
   "Describes each change to a decision as an event to record.")
 
 (use json/value array json object text->json)
-(use ledger/model/decisions decision)
+
+(use ledger/model/decisions decision decision-id-of
+                            decision-status-of)
 
 (use ledger/model/events ->event-draft event-draft
                          event-type)
@@ -29,7 +31,7 @@
                                       (options->json (ref (:options decision))))
                          (old-and-new "blocks"
                                       (array (vec))
-                                      (ids->json (ref (:blocks decision))))))))
+                                      (ids->json (ref (:blocks (:reach decision)))))))))
 
 (defn decision-revised (before after)
   (decision-event after event-type/decision-revised
@@ -72,10 +74,6 @@
   (only-changed (updated-columns (ref (decision->columns before))
                                  (ref (decision->columns after)))))
 
-(type option-changes
-  (fn ((ref decision) (ref decision))
-    (vec (pair string json))))
-
 (defn option-changes (before after)
   (if (= (:options before) (:options after))
     (vec)
@@ -90,22 +88,18 @@
           (pair (str "superseded") (superseded-json target))))
     (none (vec))))
 
-(type blocks-change
-  (fn ((ref decision) (ref decision))
-    (pair string json)))
-
 (defn blocks-change (before after)
   (old-and-new "blocks"
-               (ids->json (ref (:blocks before)))
-               (ids->json (ref (:blocks after)))))
+               (ids->json (ref (:blocks (:reach before))))
+               (ids->json (ref (:blocks (:reach after))))))
 
 (type decision-event
   (fn ((ref decision) event-type json) event-draft))
 
 (defn decision-event (decision type payload)
   (->event-draft :roadmap-id (some (clone (:roadmap-id decision)))
-                 :item-id (clone (:item decision))
-                 :decision-id (some (clone (:id decision)))
+                 :item-id (clone (:raised-by (:reach decision)))
+                 :decision-id (some (clone (decision-id-of decision)))
                  :type type
                  :payload payload))
 
@@ -113,23 +107,21 @@
   (fn ((ref decision)) json))
 
 (defn superseded-json (before)
-  (object (vec (pair (str "decision")
-                     (text->json (as-str (:value (:id before)))))
-               (pair (str "changes")
-                     (object (vec (old-and-new "status"
-                                               (status-json before)
-                                               (text->json (str
-                                                             "superseded"))))))
-               (pair (str "blocks")
-                     (object (vec (pair (str "old")
-                                        (ids->json (ref (:blocks before))))
-                                  (pair (str "new") (array (vec)))))))))
-
-(type status-json
-  (fn ((ref decision)) json))
+  (object
+    (vec (pair (str "decision")
+               (text->json (as-str (:value (decision-id-of before)))))
+         (pair (str "changes")
+               (object (vec (old-and-new "status"
+                                         (status-json before)
+                                         (text->json (str "superseded"))))))
+         (pair (str "blocks")
+               (object (vec (pair (str "old")
+                                  (ids->json (ref (:blocks (:reach before)))))
+                            (pair (str "new") (array (vec)))))))))
 
 (defn status-json (decision)
-  (text->json (case-name decision-status-names (:status decision))))
+  (text->json (case-name decision-status-names
+                         (decision-status-of decision))))
 
 (defn old-and-new (key old new)
   (pair (str key)

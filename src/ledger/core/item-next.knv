@@ -1,5 +1,5 @@
 (module
-  "Works out the next action for a started item from its status, with the pull request a review or merge acts on.")
+  "Works out the next action for a started item from its status, with the pull request a review or merge acts on, and the manager's triage of undecided findings.")
 
 (use ledger/model item status)
 (use ledger/model/criteria criterion-verdict)
@@ -11,26 +11,27 @@
                          with-review-kind)
 
 (use ledger/core/claims claimant)
+(use ledger/core/triage with-triage)
 (use ledger/core/item-pull-requests pull-request-of)
 (use ledger/core/review-states review-step review-step-of)
-(use ledger/core/pull-request-links merge-link review-link)
+
+(use ledger/core/pull-request-links current-head-link
+                                    review-link)
 
 (export status-actions)
-
-(type status-actions
-  (fn ((ref (vec pull-request))
-       (ref (vec criterion-verdict))
-       (ref (vec live-session))
-       (ref item))
-    (vec next-action)))
 
 (defn status-actions (pull-requests verdicts live-reviews item)
   (match (:status item)
     (dispatched (claimed-actions action/work item))
     (reported (claimed-actions action/accept-report item))
-    (in-review (review-actions pull-requests verdicts live-reviews item))
-    (fixing (claimed-actions action/fix item))
-    (merging (review-actions pull-requests verdicts live-reviews item))
+    (in-review (with-triage
+                 (review-actions pull-requests verdicts live-reviews item)
+                 pull-requests item))
+    (fixing (with-triage (claimed-actions action/fix item)
+                         pull-requests item))
+    (merging (with-triage
+               (review-actions pull-requests verdicts live-reviews item)
+               pull-requests item))
     (_ (vec))))
 
 (type review-actions
@@ -56,12 +57,12 @@
 (defn step-actions (step pull-request item)
   (match step
     (merge (vec (with-pull-request-link (only-action action/merge item)
-                                        (merge-link pull-request))))
+                                        (current-head-link pull-request))))
     ((live-review reviewer)
      (vec (with-pull-request-link
             (planned-by actor/worker action/review (some reviewer) none)
             (review-link pull-request))))
-    (send-fixes (claimed-actions action/send-fixes item))
+    (request-fixes (claimed-actions action/request-fixes item))
     ((start-review kind)
      (vec (with-pull-request-link
             (with-review-kind (planned action/review none none) kind)

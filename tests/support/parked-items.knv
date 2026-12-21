@@ -1,0 +1,111 @@
+(use json/value copy-of field json json->int json->items)
+
+(use support/rmap database-with-roadmap reported-done
+                  research-id run-rmap)
+
+(use support/pr-commands build-id report-build review-build)
+(use support/decision-commands added-build raised-decision)
+(use support/shas first-sha)
+
+(export ->parked-ledger accepted active-count asked-ledger
+        item-parked ledger-succeeds parked-ledger
+        ready-count rejected started-status)
+
+(defenum started-status
+  dispatched
+  reported
+  in-review
+  fixing)
+
+(defstruct parked-ledger
+  :database string
+  :item string
+  :decision string
+  :open string)
+
+(defn asked-ledger (name status)
+  (let (database (database-with-roadmap name))
+    (ledger-succeeds (ref database)
+                     (vec "roadmap" "set" "road" "--max-active" "1"))
+    (let (item (started-in (ref database) status)
+          open (added-build (clone database))
+          decision (raised-decision (clone database)
+                                    (as-str (str name "-question"))
+                                    (ref item)))
+      (ledger-succeeds (ref database)
+                       (vec "decision" "ask" (as-str decision)))
+      (->parked-ledger :database database
+                       :item item
+                       :decision decision
+                       :open open))))
+
+(defn ledger-succeeds (database args)
+  (assert (= (:exit-code (run-rmap (clone database) args))
+             0)))
+
+(type item-parked
+  (fn ((ref parked-ledger)) json))
+
+(defn item-parked (ledger)
+  (let (shown (run-rmap (clone (:database ledger))
+                        (vec "item" "show" (as-str (:item ledger)))))
+    (copy-of (unwrap (field (ref (unwrap (field (ref (:json shown)) "item")))
+                            "parked")))))
+
+(defn ready-count (database)
+  (len (unwrap (json->items (ref (unwrap (field (ref (:json (run-rmap (clone database)
+                                                                      (vec "ready"))))
+                                                "ready")))))))
+
+(defn accepted (ledger)
+  (ledger-succeeds (ref (:database ledger))
+                   (vec "decision" "accept"
+                        (as-str (:decision ledger))
+                        "--option" "1" "--justification"
+                        "why" "--consequences" "what")))
+
+(defn rejected (ledger)
+  (ledger-succeeds (ref (:database ledger))
+                   (vec "decision" "reject"
+                        (as-str (:decision ledger))
+                        "--reason" "ask again")))
+
+(defn active-count (database)
+  (let (blocked (unwrap (json->items (ref (unwrap (field (ref (:json (run-rmap
+                                                                       (clone database)
+                                                                       (vec "ready"))))
+                                                         "blocked")))))
+        capacity (unwrap (field (unwrap (first blocked)) "capacity")))
+    (unwrap (json->int (ref (unwrap (field (ref capacity) "active")))))))
+
+(defn started-in (database status)
+  (match status
+    (dispatched (build-id database))
+    (reported (reported-research database))
+    (in-review (in-review-build database))
+    (fixing (fixing-build database))))
+
+(defn reported-research (database)
+  (let (id (research-id (clone database)))
+    (ledger-succeeds database
+                     (vec "item" "claim" (as-str id) "--session" "s1"))
+    (reported-done database (ref id))
+    id))
+
+(defn in-review-build (database)
+  (let (id (build-id database))
+    (assert (= (:exit-code (report-build database
+                                         (ref id)
+                                         "done"
+                                         (vec "--pr" "1" "--head" first-sha)))
+               0))
+    id))
+
+(defn fixing-build (database)
+  (let (id (in-review-build database))
+    (assert (= (:exit-code
+                 (review-build database (ref id) "r1" "changes" first-sha))
+               0))
+    (ledger-succeeds database
+                     (vec "item" "advance" (as-str id) "fixing"))
+    id))

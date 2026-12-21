@@ -1,0 +1,115 @@
+(module
+  "Reads and writes the `fix_requests` table.")
+
+(use ledger/model ->item-id ->session ->timestamp item-id)
+(use ledger/model/pull-requests ->head)
+(use ledger/model/sessions ->session-id)
+
+(use ledger/model/fix-requests ->fix-read ->fix-request
+                               ->fix-request-id fix-read
+                               fix-request fix-request-id
+                               read-state)
+
+(use ledger/sqlite/values int->sql sql-value text->sql)
+
+(use ledger/sqlite/connection connection database-error
+                              execute query)
+
+(use ledger/sqlite/rows int-cell optional-int-cell
+                        rows->values single-row text-cell)
+
+(export all-fix-requests insert-fix-request
+        item-fix-requests mark-fix-request-read
+        next-fix-request-id)
+
+(def selected-columns
+  "SELECT f.id, f.item_id, f.head_sha, f.instructions, f.requested_by, f.created_at, f.read_session_id, s.name, f.read_at FROM fix_requests f LEFT JOIN sessions s ON s.id = f.read_session_id")
+
+(defn all-fix-requests (connection)
+  (requests-where connection "" (vec)))
+
+(type item-fix-requests
+  (fn ((ref connection) (ref item-id))
+    (result (vec fix-request) database-error)))
+
+(defn item-fix-requests (connection item)
+  (requests-where connection " WHERE f.item_id = ?1"
+                  (vec (text->sql (as-str (:value item))))))
+
+(defn next-fix-request-id (connection)
+  (let-try (rows (query connection
+                        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'fix_requests'), 0) + 1"
+                        (ref (vec)))
+            row (single-row (ref rows))
+            id (int-cell row 0))
+    (ok (->fix-request-id :value id))))
+
+(type insert-fix-request
+  (fn ((ref connection) (ref fix-request))
+    (result int database-error)))
+
+(defn insert-fix-request (connection request)
+  (execute connection
+           "INSERT INTO fix_requests (id, item_id, head_sha, instructions, requested_by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+           (ref (vec (int->sql (:value (:id request)))
+                     (text->sql (as-str (:value (:item request))))
+                     (text->sql (as-str (:sha (:head request))))
+                     (text->sql (as-str (:instructions request)))
+                     (text->sql (as-str (:requested-by request)))
+                     (text->sql (as-str (:value (:created-at request))))))))
+
+(type mark-fix-request-read
+  (fn ((ref connection)
+       (ref fix-request-id)
+       (ref fix-read))
+    (result int database-error)))
+
+(defn mark-fix-request-read (connection id read)
+  (execute
+    connection
+    "UPDATE fix_requests SET read_session_id = ?2, read_at = ?3 WHERE id = ?1"
+    (ref (vec (int->sql (:value id))
+              (int->sql (:value (:session-id read)))
+              (text->sql (as-str (:value (:at read))))))))
+
+(type requests-where
+  (fn ((ref connection)
+       (ref str)
+       (vec sql-value))
+    (result (vec fix-request) database-error)))
+
+(defn requests-where (connection condition values)
+  (let-try (rows (query connection
+                        (as-str
+                          (str selected-columns condition " ORDER BY f.id"))
+                        (ref values)))
+    (rows->values (ref rows) row->fix-request)))
+
+(defn row->fix-request (row)
+  (let-try (id (int-cell row 0)
+            item (text-cell row 1)
+            head (text-cell row 2)
+            instructions (text-cell row 3)
+            requested-by (text-cell row 4)
+            created-at (text-cell row 5)
+            read (read-cells row))
+    (ok (->fix-request :id (->fix-request-id :value id)
+                       :item (->item-id :value item)
+                       :head (->head :sha head)
+                       :instructions instructions
+                       :requested-by requested-by
+                       :created-at (->timestamp :value created-at)
+                       :read read))))
+
+(defn read-cells (row)
+  (let-try (session-id (optional-int-cell row 6))
+    (match session-id
+      ((some id) (read-by-cells row id))
+      (none (ok read-state/unread)))))
+
+(defn read-by-cells (row id)
+  (let-try (name (text-cell row 7)
+            at (text-cell row 8))
+    (ok (read-state/read-by (->fix-read :session-id (->session-id :value id)
+                                        :session (->session :name name)
+                                        :at (->timestamp :value at))))))

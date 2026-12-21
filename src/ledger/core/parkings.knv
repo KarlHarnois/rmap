@@ -1,0 +1,80 @@
+(module
+  "Parks a started item while a decision it raised is proposed and asked of the owner, and says since when. A parked item keeps its status and leaves the active count.")
+
+(use ledger/model ->park decision-status item item-id
+                  parking timestamp)
+
+(use ledger/model/raised-asks raised-ask)
+(use ledger/core/phases active?)
+(use ledger/core/decision-ids sorted-ids)
+
+(export parked? raised-asks-of with-parkings)
+
+(type with-parkings
+  (fn ((vec item) (ref (vec raised-ask)))
+    (vec item)))
+
+(defn with-parkings (items asks)
+  (collect (map (iter items)
+             (fn (item)
+               (assoc (clone item) :parking (parking-of asks item))))))
+
+(type parked? (fn ((ref item)) bool))
+
+(defn parked? (item)
+  (match (:parking item)
+    ((parked _) true)
+    (unparked false)))
+
+(type raised-asks-of
+  (fn ((ref (vec raised-ask)) (ref item-id))
+    (vec raised-ask)))
+
+(defn raised-asks-of (asks id)
+  (collect (map (filter (iter asks)
+                  (fn (ask) (= (ref (:item ask)) id)))
+                clone)))
+
+(type parking-of
+  (fn ((ref (vec raised-ask)) (ref item))
+    parking))
+
+(defn parking-of (asks item)
+  (if (active? (:status item))
+    (parking-on (waiting-asks asks (ref (:id item))))
+    parking/unparked))
+
+(type waiting-asks
+  (fn ((ref (vec raised-ask)) (ref item-id))
+    (vec raised-ask)))
+
+(defn waiting-asks (asks id)
+  (let (raised (raised-asks-of asks id))
+    (collect (map (filter (iter raised)
+                    (fn (ask)
+                      (= (:status ask) decision-status/proposed)))
+                  clone))))
+
+(type parking-on
+  (fn ((vec raised-ask)) parking))
+
+(defn parking-on (waiting)
+  (match (earliest-ask (ref waiting))
+    ((some since)
+     (parking/parked (->park :decisions (sorted-ids (collect (map (iter waiting)
+                                                               (fn (ask)
+                                                                 (clone (:decision
+                                                                          ask))))))
+                             :since since)))
+    (none parking/unparked)))
+
+(type earliest-ask
+  (fn ((ref (vec raised-ask)))
+    (option timestamp)))
+
+(defn earliest-ask (waiting)
+  (let (instants (collect (map (iter waiting)
+                            (fn (ask) (clone (:asked-at ask))))))
+    (sort-by! instants
+      (fn (at) (clone (:value at))))
+    (map-some (first instants) clone)))

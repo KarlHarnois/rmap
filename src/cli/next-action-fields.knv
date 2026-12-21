@@ -1,5 +1,5 @@
 (module
-  "Lists what one next action shows in JSON in `rmap next`: its action and actor, and, when it has them, its session, the reasons it is held, its report with whether the manager read it, its review kind, its pull request and its last notice.")
+  "Lists what one next action shows in JSON in `rmap next`: its action and actor, and, when it has them, its session, the reasons it is held, its report with whether the manager read it, its review kind, its pull request, the fix request it delivers, the external blocker it checks, its last notice and the decision it resumes after.")
 
 (use json/value bool->json int->json optional->json
                 text->json)
@@ -7,13 +7,15 @@
 (use ledger/api case-name)
 (use ledger/api/decision notice->json shown-notice)
 (use ledger/api/delivery review-kind-names)
-(use ledger/api/item action-names actor-names)
+(use ledger/api/decision decision-id)
+(use ledger/api/item action-names actor-names park-mark)
 (use cli/output-fields record->json)
 (use cli/field-kinds json-cell json-if-field)
-(use cli/cells text-cell-of)
+(use cli/cells cell optional-text-cell text-cell-of)
 (use cli/blockage-fields blockage-fields)
+(use cli/external-blocker-fields checked-blocker-fields)
 
-(export next-action-fields)
+(export actor-name next-action-fields)
 
 (def next-action-fields
   (vec (json-cell "action" action-cell)
@@ -25,13 +27,24 @@
        (json-if-field "review_kind" review-kind->json)
        (json-if-field "pr" pr->json)
        (json-if-field "reviewed_head" reviewed-head->json)
-       (json-if-field "notified_at" notified-at->json)))
+       (json-if-field "fix_request" fix-request->json)
+       (json-if-field "blocker" blocker->json)
+       (json-if-field "notified_at" notified-at->json)
+       (json-if-field "resume" resume->json)))
+
+(def resume-fields
+  (vec (json-cell "decision" decision-cell)))
+
+(defn actor-name (planned)
+  (map-some (:actor planned)
+    (fn (actor)
+      (str (case-name actor-names actor)))))
 
 (defn action-cell (planned)
   (text-cell-of (case-name action-names (:action planned))))
 
 (defn actor-cell (planned)
-  (text-cell-of (case-name actor-names (:actor planned))))
+  (optional-text-cell (ref (actor-name planned))))
 
 (defn session->json (planned)
   (map-some (clone (:session planned))
@@ -43,6 +56,11 @@
     (fn (blockage)
       (record->json (ref blockage-fields)
                     (ref (some blockage))))))
+
+(defn blocker->json (planned)
+  (map-some (clone (:blocker planned))
+    (fn (blocker)
+      (record->json (ref checked-blocker-fields) (ref blocker)))))
 
 (defn report->json (planned)
   (map-some (clone (:report planned))
@@ -69,6 +87,11 @@
     (fn (linked)
       (optional->json (ref (:reviewed-head linked)) sha->json))))
 
+(defn fix-request->json (planned)
+  (map-some (clone (:fix-request planned))
+    (fn (request)
+      (int->json (:value request)))))
+
 (defn sha->json (head)
   (text->json (as-str (:sha head))))
 
@@ -76,3 +99,15 @@
   (map-some (shown-notice planned)
     (fn (notice)
       (notice->json (ref notice)))))
+
+(defn resume->json (planned)
+  (match (ref (:park-mark planned))
+    ((park-mark/resumed-after decision)
+     (some (record->json (ref resume-fields) decision)))
+    (_ none)))
+
+(type decision-cell
+  (fn ((ref decision-id)) cell))
+
+(defn decision-cell (decision)
+  (text-cell-of (:value decision)))

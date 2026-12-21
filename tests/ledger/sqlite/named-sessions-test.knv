@@ -1,0 +1,64 @@
+(use ledger/model ->session ->timestamp kind)
+(use ledger/sqlite/connection execute open)
+(use ledger/sqlite/named-sessions latest-session-named)
+(use ledger/sqlite/values sql-value text->sql)
+(use support/item-drafts added-id item-draft)
+(use support/ledger scratch-ledger)
+
+(defn ledger-with-item (name)
+  (let (settings (scratch-ledger name)
+        id (added-id (ref settings) (item-draft kind/research))
+        connection (unwrap-ok (open (as-str (:path (:ledger settings))))))
+    (pair connection (clone (:value id)))))
+
+(defn insert-session (connection item name ended-at)
+  (unwrap-ok (execute connection
+                      "INSERT INTO sessions (name, item_id, kind, started_at, ended_at) VALUES (?1, ?2, 'work', 't0', ?3)"
+                      (ref (vec (text->sql name) item ended-at)))))
+
+(defn item-value (item)
+  (text->sql (as-str item)))
+
+(defn latest (connection name)
+  (unwrap-ok (latest-session-named connection
+                                   (ref (->session :name (str name))))))
+
+(deftest the-latest-session-with-the-name-is-read
+  (let (ledger (ledger-with-item "named-session-latest")
+        connection (ref (first ledger)))
+    (insert-session connection
+                    (item-value (second ledger))
+                    "s1"
+                    (text->sql "t1"))
+    (insert-session connection
+                    (item-value (second ledger))
+                    "s1"
+                    (text->sql "t2"))
+    (let (found (unwrap (latest connection "s1")))
+      (assert (= (:value (:id found)) 2))
+      (assert (= (:ended-at found)
+                 (some (->timestamp :value (str "t2"))))))))
+
+(deftest a-live-session-is-read-with-no-end
+  (let (ledger (ledger-with-item "named-session-live")
+        connection (ref (first ledger)))
+    (insert-session connection
+                    (item-value (second ledger))
+                    "s1" sql-value/null)
+    (assert (none? (:ended-at (unwrap (latest connection "s1")))))))
+
+(deftest a-session-of-no-item-is-not-read
+  (let (ledger (ledger-with-item "named-session-no-item")
+        connection (ref (first ledger)))
+    (insert-session connection sql-value/null "s1"
+                    (text->sql "t1"))
+    (assert (none? (latest connection "s1")))))
+
+(deftest a-name-no-session-carries-reads-nothing
+  (let (ledger (ledger-with-item "named-session-unknown")
+        connection (ref (first ledger)))
+    (insert-session connection
+                    (item-value (second ledger))
+                    "s1"
+                    (text->sql "t1"))
+    (assert (none? (latest connection "nobody")))))
