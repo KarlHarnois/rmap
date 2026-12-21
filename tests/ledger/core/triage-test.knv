@@ -1,0 +1,63 @@
+(use support/shas first-sha second-sha)
+(use support/factories/findings a-finding an-outcome)
+
+(use support/factories/pull-requests a-pull-request
+                                     a-review)
+
+(use ledger/model kind status)
+(use ledger/model/pull-requests ->head verdict)
+(use ledger/core/actions action planned)
+(use ledger/core/triage with-triage)
+(use support/items claimed work-item)
+
+(def undecided (vec (a-finding)))
+
+(defn actions-with (reviews)
+  (collect (map (iter (with-triage (vec (planned action/merge none none))
+                                   (ref (vec (pull-request-with reviews)))
+                                   (ref (build))))
+                (fn (planned) (:action planned)))))
+
+(defn build ()
+  (claimed (work-item "rm-0001" kind/build status/in-review)))
+
+(defn reviewed (sha verdict findings)
+  (assoc (a-review)
+         :head (->head :sha (str sha))
+         :verdict verdict
+         :findings findings))
+
+(defn pull-request-with (reviews)
+  (assoc (a-pull-request)
+         :head (->head :sha (str second-sha))
+         :reviews reviews))
+
+(defn decided ()
+  (vec (assoc (a-finding)
+              :outcome (some (an-outcome)))))
+
+(deftest an-undecided-finding-of-an-earlier-head-adds-triage-after-the-other-action
+  (assert (= (actions-with
+               (vec (reviewed first-sha verdict/changes (clone undecided))))
+             (vec action/merge action/triage))))
+
+(deftest an-undecided-finding-of-an-approving-review-adds-triage
+  (assert (= (actions-with
+               (vec (reviewed second-sha verdict/approve (clone undecided))))
+             (vec action/merge action/triage))))
+
+(deftest a-changes-review-on-the-current-head-adds-no-triage
+  (assert (= (actions-with
+               (vec (reviewed second-sha verdict/changes (clone undecided))))
+             (vec action/merge))))
+
+(deftest decided-findings-add-no-triage
+  (assert (= (actions-with (vec (reviewed first-sha verdict/changes (decided))))
+             (vec action/merge))))
+
+(deftest a-build-without-a-pull-request-adds-no-triage
+  (assert (= (collect (map (iter (with-triage (vec)
+                                              (ref (vec))
+                                              (ref (build))))
+                           (fn (planned) (:action planned))))
+             (vec))))

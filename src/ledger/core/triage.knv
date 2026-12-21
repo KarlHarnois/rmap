@@ -1,0 +1,53 @@
+(module
+  "Adds the manager's triage to a started build's actions while a finding on its pull request has no outcome and comes from a review of an earlier head or from an approving review. A changes review on the current head is left to the fixes it asks for.")
+
+(use ledger/model item)
+
+(use ledger/model/pull-requests head pull-request review
+                                verdict)
+
+(use ledger/core/actions action next-action planned
+                         with-pull-request-link)
+
+(use ledger/core/item-pull-requests pull-request-of)
+(use ledger/core/pull-request-links merge-link)
+
+(export with-triage)
+
+(type with-triage
+  (fn ((vec next-action)
+       (ref (vec pull-request))
+       (ref item))
+    (vec next-action)))
+
+(defn with-triage (actions pull-requests item)
+  (let (pull-request (pull-request-of pull-requests (ref (:id item)))
+        listed actions)
+    (when (triage-due? (ref pull-request))
+      (push! listed (triage-action (ref pull-request))))
+    listed))
+
+(type triage-due?
+  (fn ((ref (option pull-request))) bool))
+
+(defn triage-due? (pull-request)
+  (match pull-request
+    ((some present)
+     (any? (iter (:reviews present))
+       (fn (review)
+         (open-for-triage? review (ref (:head present))))))
+    (none false)))
+
+(type open-for-triage?
+  (fn ((ref review) (ref head)) bool))
+
+(defn open-for-triage? (review current-head)
+  (and (or (not= (ref (:head review)) current-head)
+           (= (:verdict review) verdict/approve))
+       (any? (iter (:findings review))
+         (fn (finding)
+           (none? (:outcome finding))))))
+
+(defn triage-action (pull-request)
+  (with-pull-request-link (planned action/triage none none)
+                          (merge-link pull-request)))
