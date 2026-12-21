@@ -1,0 +1,61 @@
+(module
+  "Checks that another ledger can be imported whole before an import writes: the file exists, both ledgers share a schema version, and no roadmap name or live session name is in both.")
+
+(use ledger/failure failure)
+(use ledger/refusal import-refusal refusal)
+(use ledger/sqlite/connection connection database-failure)
+(use ledger/sqlite/migrations schema-version)
+
+(use ledger/sqlite/import-source imported-schema-version
+                                 shared-live-session-names
+                                 shared-roadmap-names)
+
+(use files/presence file-presence file-presence-at)
+
+(export check-importable check-present)
+
+(type check-present
+  (fn ((ref string))
+    (result unit failure)))
+
+(defn check-present (path)
+  (let-try (presence (map-err (file-presence-at (as-str path))
+                              database-failure))
+    (match presence
+      (file-presence/present (ok (do)))
+      (file-presence/absent (refused (import-refusal/import-ledger-not-found (clone
+                                                                               path)))))))
+
+(type check-importable
+  (fn ((ref connection))
+    (result unit failure)))
+
+(defn check-importable (connection)
+  (let-try (imported (imported-schema-version connection)
+            current (schema-version connection)
+            _ (check-same-version imported current)
+            roadmaps (shared-roadmap-names connection)
+            _ (check-none (ref roadmaps)
+                (fn (name) (import-refusal/import-roadmap-name-taken name)))
+            sessions (shared-live-session-names connection)
+            _ (check-none (ref sessions)
+                (fn (name) (import-refusal/import-live-session-taken name))))
+    (ok (do))))
+
+(defn check-same-version (imported current)
+  (if (= imported current)
+    (ok (do))
+    (refused (import-refusal/import-schema-mismatch imported current))))
+
+(type check-none
+  (fn ((ref (vec string))
+       (fn (string) import-refusal))
+    (result unit failure)))
+
+(defn check-none (names refusal-of)
+  (match (first names)
+    ((some name) (refused (refusal-of (clone name))))
+    (none (ok (do)))))
+
+(defn refused (refusal)
+  (err (failure/refused (refusal/import refusal))))

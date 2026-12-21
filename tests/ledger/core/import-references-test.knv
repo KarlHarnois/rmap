@@ -1,0 +1,68 @@
+(use ledger/core/import-references column-reference
+                                   reference-of)
+
+(use ledger/model/table-layouts ->table-layout row-key
+                                table-layout)
+
+(use ledger/sqlite/connection open query)
+(use ledger/sqlite/rows rows->values text-cell)
+(use ledger/sqlite/table-layouts table-layouts)
+(use support/ledger initialized-settings)
+
+(def id-referencing-foreign-keys
+  "SELECT DISTINCT m.name, f.\"from\" FROM sqlite_master m, pragma_foreign_key_list(m.name) f WHERE m.type = 'table' AND f.\"to\" IN ('id', 'item_id', 'decision_id', 'source_item_id', 'roadmap_id') ORDER BY 1, 2")
+
+(defn layout (name key)
+  (->table-layout :name (str name) :columns (vec) :key key))
+
+(type rewritten?
+  (fn ((ref (vec table-layout))
+       (ref (pair string string)))
+    bool))
+
+(defn rewritten? (layouts key)
+  (let (layout (unwrap (find (iter layouts)
+                         (fn (layout)
+                           (= (ref (:name layout))
+                              (ref (first key)))))))
+    (not (= (reference-of layout (as-str (second key)))
+            column-reference/plain))))
+
+(deftest the-id-of-a-text-keyed-table-is-a-text-id
+  (assert (= (reference-of (ref (layout "items" row-key/text-id)) "id")
+             column-reference/text-id)))
+
+(deftest the-id-of-an-integer-keyed-table-shifts-with-its-own-table
+  (assert (= (reference-of (ref (layout "reviews" row-key/int-id)) "id")
+             (column-reference/int-id (str "reviews")))))
+
+(deftest an-item-column-is-a-text-id
+  (assert (= (reference-of (ref (layout "deps" row-key/no-id)) "on_id")
+             column-reference/text-id)))
+
+(deftest a-session-column-shifts-with-the-sessions
+  (assert (= (reference-of (ref (layout "reports" row-key/int-id))
+                           "session_id")
+             (column-reference/int-id (str "sessions")))))
+
+(deftest a-column-that-names-no-row-is-plain
+  (assert (= (reference-of (ref (layout "items" row-key/text-id))
+                           "title")
+             column-reference/plain)))
+
+(deftest every-column-that-refers-to-a-row-by-its-id-is-rewritten
+  (let (settings (initialized-settings "import-references-schema")
+        connection (unwrap-ok (open (as-str (:path (:ledger settings)))))
+        layouts (unwrap-ok (table-layouts (ref connection)))
+        rows (unwrap-ok (query (ref connection)
+                               id-referencing-foreign-keys
+                               (ref (vec))))
+        keys (unwrap-ok (rows->values (ref rows)
+                          (fn (row)
+                            (let-try (table (text-cell row 0)
+                                      column (text-cell row 1))
+                              (ok (pair table column)))))))
+    (assert (not (empty? keys)))
+    (assert (every? (iter keys)
+              (fn (key)
+                (rewritten? (ref layouts) key))))))

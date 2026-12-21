@@ -1,0 +1,95 @@
+(module
+  "Rewrites the JSON payload of an imported event: each string through the renumbered ids, and each integer under a key that names a row of a shifted table by that table's shift.")
+
+(use json/value copy-of int->json json json->entries
+                json->int object)
+
+(use ledger/model/imports id-rename table-shift)
+(use ledger/core/import-text renamed-text)
+(use ledger/core/import-references int-reference-tables)
+
+(export rewritten-payload)
+
+(def change-sides (vec "new" "old"))
+
+(defstruct payload-rewrite
+  :renames (vec id-rename)
+  :shifts (vec table-shift))
+
+(type rewritten-payload
+  (fn ((ref json)
+       (ref (vec id-rename))
+       (ref (vec table-shift)))
+    json))
+
+(defn rewritten-payload (payload renames shifts)
+  (rewritten-value payload
+                   (ref (->payload-rewrite :renames (clone renames)
+                                           :shifts (clone shifts)))
+                   0))
+
+(type rewritten-value
+  (fn ((ref json) (ref payload-rewrite) int)
+    json))
+
+(defn rewritten-value (value rewrite shift)
+  (match value
+    ((string text)
+     (json/string (renamed-text (as-str text)
+                                (ref (:renames rewrite)))))
+    ((number _) (shifted-number value shift))
+    ((array items)
+     (json/array (collect (map (iter items)
+                            (fn (item) (rewritten-value item rewrite shift))))))
+    ((object _) (rewritten-object value rewrite shift))
+    (_ (copy-of value))))
+
+(type rewritten-object
+  (fn ((ref json) (ref payload-rewrite) int)
+    json))
+
+(defn rewritten-object (value rewrite shift)
+  (object (collect (map (iter (json->entries value))
+                     (fn (entry)
+                       (let-match ((pair key inner) entry)
+                         (pair
+                           (clone key)
+                           (rewritten-value
+                             inner rewrite
+                             (shift-under (as-str key) rewrite shift)))))))))
+
+(type shift-under
+  (fn ((ref str) (ref payload-rewrite) int)
+    int))
+
+(defn shift-under (key rewrite enclosing)
+  (if (contains? change-sides key)
+    enclosing
+    (key-shift key (ref (:shifts rewrite)))))
+
+(type key-shift
+  (fn ((ref str) (ref (vec table-shift)))
+    int))
+
+(defn key-shift (key shifts)
+  (-> (find (iter int-reference-tables)
+        (fn (reference)
+          (= (first reference) key)))
+      (then-some (fn (reference)
+                   (table-shift-of (second reference) shifts)))
+      (unwrap-or 0)))
+
+(type table-shift-of
+  (fn ((ref str) (ref (vec table-shift)))
+    (option int)))
+
+(defn table-shift-of (table shifts)
+  (map-some (find (iter shifts)
+              (fn (shift)
+                (= (as-str (:table shift)) table)))
+            (fn (shift) (:shift shift))))
+
+(defn shifted-number (value shift)
+  (match (json->int value)
+    ((some number) (int->json (+ number shift)))
+    (none (copy-of value))))

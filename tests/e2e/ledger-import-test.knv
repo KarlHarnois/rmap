@@ -1,0 +1,147 @@
+(use json/value copy-of field json->items json->text)
+(use support/export-ledger export-database)
+(use support/ledger-sql run-sql)
+(use support/rmap error-code run-rmap)
+
+(use support/import-ledgers file-bytes foreign-key-faults
+                            table-counts twin-of)
+
+(defn imported (database source)
+  (run-rmap (clone database)
+            (vec "ledger" "import" (as-str source))))
+
+(defn renamed-pairs (reply)
+  (collect (map (iter (unwrap (json->items (ref (unwrap (field (copy-of (:json reply))
+                                                               "renamed"))))))
+                (fn (entry)
+                  (pair (unwrap (json->text (ref (unwrap (field (copy-of entry)
+                                                                "old")))))
+                        (unwrap (json->text (ref (unwrap (field (copy-of entry)
+                                                                "new"))))))))))
+
+(type summed-counts
+  (fn ((vec (pair string int))
+       (vec (pair string int)))
+    (vec (pair string int))))
+
+(defn summed-counts (before twin)
+  (collect (map (zip (iter before) (iter twin))
+             (fn (counts)
+               (pair (clone (first (first counts)))
+                     (+ (second (first counts))
+                        (second (second counts))))))))
+
+(type with-import-event
+  (fn ((vec (pair string int)))
+    (vec (pair string int))))
+
+(defn with-import-event (counts)
+  (collect (map (iter counts)
+             (fn (count)
+               (pair (clone (first count))
+                     (+ (second count)
+                        (import-events-in (as-str (first count)))))))))
+
+(defn import-events-in (table)
+  (if (= table "events") 1 0))
+
+(defn item-ids (database roadmap)
+  (let (listed (run-rmap database (vec "item" "list" "--roadmap" roadmap)))
+    (collect (map (iter (unwrap (json->items (ref (unwrap (field (copy-of (:json
+                                                                            listed))
+                                                                 "items"))))))
+                  (fn (item)
+                    (unwrap (json->text (ref (unwrap (field (copy-of item)
+                                                            "id"))))))))))
+
+(deftest an-import-copies-every-row-of-the-other-ledger
+  (let (database (export-database "e2e-import-every-row")
+        twin (twin-of (clone database) "e2e-import-every-row-twin")
+        expected (with-import-event (summed-counts
+                                      (table-counts (clone database))
+                                      (table-counts (clone twin)))))
+    (assert (= (:exit-code (imported (clone database) (clone twin)))
+               0))
+    (assert (= (table-counts (clone database)) expected))))
+
+(deftest an-import-leaves-every-reference-pointing-at-a-row
+  (let (database (export-database "e2e-import-references")
+        twin (twin-of (clone database) "e2e-import-references-twin"))
+    (assert (= (:exit-code (imported (clone database) (clone twin)))
+               0))
+    (assert (= (foreign-key-faults (clone database)) 0))))
+
+(deftest this-ledger-keeps-its-item-ids
+  (let (database (export-database "e2e-import-kept")
+        twin (twin-of (clone database) "e2e-import-kept-twin")
+        before (item-ids (clone database) "road"))
+    (assert (= (:exit-code (imported (clone database) (clone twin)))
+               0))
+    (assert (= (item-ids (clone database) "road") before))))
+
+(deftest each-clashing-imported-item-gets-a-new-id
+  (let (database (export-database "e2e-import-clash")
+        twin (twin-of (clone database) "e2e-import-clash-twin")
+        held (item-ids (clone database) "road")
+        reply (imported (clone database) (clone twin))
+        imported-ids (item-ids (clone database) "road-twin"))
+    (assert (= (len imported-ids) (len held)))
+    (assert (not (any? (iter imported-ids)
+                   (fn (id) (contains? held (clone id))))))
+    (assert (every? (iter held)
+              (fn (id)
+                (any? (iter (renamed-pairs (ref reply)))
+                  (fn (rename)
+                    (= (ref (first rename)) id))))))))
+
+(deftest an-import-leaves-the-imported-file-unchanged
+  (let (database (export-database "e2e-import-unchanged")
+        twin (twin-of (clone database) "e2e-import-unchanged-twin")
+        before (file-bytes (as-str twin)))
+    (assert (= (:exit-code (imported (clone database) (clone twin)))
+               0))
+    (assert (= (file-bytes (as-str twin)) before))))
+
+(deftest an-import-refuses-a-roadmap-name-both-ledgers-hold
+  (let (database (export-database "e2e-import-same-roadmap")
+        twin (twin-of (clone database) "e2e-import-same-roadmap-twin")
+        before (table-counts (clone database)))
+    (run-sql (clone twin) "UPDATE roadmaps SET name = 'road'")
+    (assert (= (error-code (ref (imported (clone database) (clone twin))))
+               (str "import-roadmap-name-taken")))
+    (assert (= (table-counts (clone database)) before))))
+
+(deftest an-import-refuses-a-live-session-name-both-ledgers-hold
+  (let (database (export-database "e2e-import-same-session")
+        twin (twin-of (clone database) "e2e-import-same-session-twin")
+        before (table-counts (clone database)))
+    (run-sql (clone twin)
+             "UPDATE sessions SET name = substr(name, 1, length(name) - 5)")
+    (assert (= (error-code (ref (imported (clone database) (clone twin))))
+               (str "import-live-session-taken")))
+    (assert (= (table-counts (clone database)) before))))
+
+(deftest an-import-refuses-a-ledger-at-another-schema-version
+  (let (database (export-database "e2e-import-other-version")
+        twin (twin-of (clone database) "e2e-import-other-version-twin")
+        before (table-counts (clone database)))
+    (run-sql (clone twin) "PRAGMA user_version = 1")
+    (assert (= (error-code (ref (imported (clone database) (clone twin))))
+               (str "import-schema-mismatch")))
+    (assert (= (table-counts (clone database)) before))))
+
+(deftest an-import-refuses-a-missing-file
+  (let (database (export-database "e2e-import-missing"))
+    (assert (= (error-code (ref (imported (clone database)
+                                          (str database ".missing"))))
+               (str "import-ledger-not-found")))))
+
+(deftest an-import-that-fails-midway-writes-nothing
+  (let (database (export-database "e2e-import-rollback")
+        twin (twin-of (clone database) "e2e-import-rollback-twin")
+        before (table-counts (clone database)))
+    (run-sql (clone twin)
+             "PRAGMA foreign_keys = OFF; INSERT INTO deps (item_id, on_id, type) VALUES ('rm-zzzz', 'rm-yyyy', 'blocks');")
+    (assert (not (= (:exit-code (imported (clone database) (clone twin)))
+                    0)))
+    (assert (= (table-counts (clone database)) before))))

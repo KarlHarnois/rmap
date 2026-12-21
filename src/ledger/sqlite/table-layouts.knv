@@ -1,0 +1,59 @@
+(module
+  "Reads the layout of each table of this ledger from SQLite's own catalog: its columns, and whether a text id, an integer id or no id keys its rows.")
+
+(use ledger/model/table-layouts ->table-layout row-key)
+(use ledger/sqlite/connection query)
+(use ledger/sqlite/rows int-cell rows->values text-cell)
+
+(export table-layouts)
+
+(defstruct column
+  :name string
+  :sql-type string
+  :primary bool)
+
+(defn table-layouts (connection)
+  (let-try (rows (query connection
+                        "SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+                        (ref (vec))))
+    (rows->values (ref rows)
+      (fn (row)
+        (let-try (name (text-cell row 0))
+          (table-layout connection (ref name)))))))
+
+(defn table-layout (connection name)
+  (let-try (rows (query connection
+                        (as-str (str "SELECT name, type, pk FROM pragma_table_info('"
+                                     name
+                                     "', 'main') ORDER BY cid"))
+                        (ref (vec)))
+            columns (rows->values (ref rows) row->column))
+    (ok (->table-layout :name (clone name)
+                        :columns (collect (map (iter columns)
+                                            (fn (column)
+                                              (clone (:name column)))))
+                        :key (key-of (ref columns))))))
+
+(defn row->column (row)
+  (let-try (name (text-cell row 0)
+            sql-type (text-cell row 1)
+            position (int-cell row 2))
+    (ok (->column :name name
+                  :sql-type sql-type
+                  :primary (= position 1)))))
+
+(type key-of
+  (fn ((ref (vec column))) row-key))
+
+(defn key-of (columns)
+  (match (find (iter columns) id-key?)
+    ((some key) (id-kind (ref (:sql-type key))))
+    (none row-key/no-id)))
+
+(defn id-key? (column)
+  (and (:primary column)
+       (= (as-str (:name column)) "id")))
+
+(defn id-kind (sql-type)
+  (if (= (as-str sql-type) "INTEGER")
+    row-key/int-id row-key/text-id))

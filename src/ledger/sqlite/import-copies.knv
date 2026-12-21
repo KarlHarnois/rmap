@@ -1,0 +1,51 @@
+(module
+  "Copies every row of the imported ledger into this one: it stages each table in a temporary table, rewrites the staged free text and event payloads, then inserts the staged rows with their ids rewritten.")
+
+(use ledger/model/imports id-rename table-shift)
+(use ledger/model/table-layouts table-layout)
+
+(use ledger/core/import-statements copy-statement
+                                   drop-statement
+                                   stage-statement)
+
+(use ledger/sqlite/connection connection database-error
+                              run-batch)
+
+(use ledger/sqlite/import-rewrites rewrite-staged-prose)
+(use ledger/sqlite/import-payload-rewrites rewrite-staged-payloads)
+(use ledger/sqlite/rows try-each)
+
+(export ->import-plan copy-imported import-plan)
+
+(defstruct import-plan
+  :layouts (vec table-layout)
+  :renames (vec id-rename)
+  :shifts (vec table-shift)
+  :note (option string))
+
+(type copy-imported
+  (fn ((ref connection) (ref import-plan))
+    (result unit database-error)))
+
+(defn copy-imported (connection plan)
+  (let-try (_ (each-table connection plan stage-statement)
+            _ (rewrite-staged-prose connection
+                                    (ref (:renames plan))
+                                    (ref (:note plan)))
+            _ (rewrite-staged-payloads connection
+                                       (ref (:renames plan))
+                                       (ref (:shifts plan)))
+            _ (each-table connection plan copy-statement)
+            _ (each-table connection plan drop-statement))
+    (ok (do))))
+
+(type each-table
+  (fn ((ref connection)
+       (ref import-plan)
+       (fn ((ref table-layout)) string))
+    (result unit database-error)))
+
+(defn each-table (connection plan statement)
+  (try-each (ref (:layouts plan))
+    (fn (layout)
+      (run-batch connection (as-str (statement layout))))))

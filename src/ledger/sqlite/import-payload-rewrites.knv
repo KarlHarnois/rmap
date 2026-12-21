@@ -1,0 +1,44 @@
+(module
+  "Rewrites the payload of each staged event of an import in place, through the renumbered text ids and the shifted integer ids.")
+
+(use json/value json->source parse-json)
+(use ledger/model/imports id-rename table-shift)
+(use ledger/core/import-payloads rewritten-payload)
+(use ledger/sqlite/values int->sql text->sql)
+
+(use ledger/sqlite/connection connection database-error
+                              database-failure execute
+                              query)
+
+(use ledger/sqlite/rows int-cell text-cell try-each)
+
+(export rewrite-staged-payloads)
+
+(type rewrite-staged-payloads
+  (fn ((ref connection)
+       (ref (vec id-rename))
+       (ref (vec table-shift)))
+    (result unit database-error)))
+
+(defn rewrite-staged-payloads (connection renames shifts)
+  (let-try (rows (query
+                   connection
+                   "SELECT import_row, payload_json FROM temp.import_events"
+                   (ref (vec))))
+    (try-each (ref rows)
+      (fn (row)
+        (let-try (import-row (int-cell row 0)
+                  payload (rewritten-source row renames shifts))
+          (execute connection
+                   "UPDATE temp.import_events SET payload_json = ?2 WHERE import_row = ?1"
+                   (ref (vec (int->sql import-row)
+                             (text->sql (as-str payload))))))))))
+
+(defn rewritten-source (row renames shifts)
+  (let-try (source (text-cell row 1)
+            payload (map-err (parse-json (as-str source)) payload-failure))
+    (ok (json->source (ref (rewritten-payload (ref payload) renames shifts))))))
+
+(defn payload-failure (failure)
+  (database-failure (str "an imported event payload is not JSON: "
+                         (:cause failure))))

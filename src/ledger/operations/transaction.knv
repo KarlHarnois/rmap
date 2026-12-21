@@ -27,7 +27,8 @@
                                    opened-ledger)
 
 (export ->settings clock connect in-read-transaction
-        in-transaction now record settings transaction)
+        in-transaction now record run-transaction settings
+        transaction)
 
 (defstruct settings
   :ledger ledger-location
@@ -43,6 +44,38 @@
   :connection connection
   :stamp event-stamp)
 
+(defn in-transaction (settings work)
+  (run-transaction settings begin
+    (fn (transaction)
+      (with-write-effects (ref (:connection transaction))
+                          (ref (:at (:stamp transaction)))
+                          (fn () (work transaction))))))
+
+(defn in-read-transaction (settings work)
+  (run-transaction settings begin-read work))
+
+(type run-transaction
+  (where (a)
+    (fn ((ref settings)
+         (fn ((ref connection))
+           (result unit database-error))
+         (fn ((ref transaction))
+           (result a failure)))
+      (result a failure))))
+
+(defn run-transaction (settings start work)
+  (let-try (connection (connect settings)
+            _ (start (ref connection))
+            at (moment (ref connection)
+                       (ref (:clock settings))))
+    (let (transaction (->transaction :connection connection
+                                     :stamp (->event-stamp :at at
+                                                           :actor (clone (:actor
+                                                                           settings)))))
+      (let-try (outcome (finish (ref (:connection transaction))
+                                (work (ref transaction))))
+        outcome))))
+
 (type connect
   (fn ((ref settings))
     (result connection failure)))
@@ -54,16 +87,6 @@
     (match presence
       (file-presence/present (open-ledger settings))
       (file-presence/absent (absent-ledger settings)))))
-
-(defn in-transaction (settings work)
-  (run-transaction settings begin
-    (fn (transaction)
-      (with-write-effects (ref (:connection transaction))
-                          (ref (:at (:stamp transaction)))
-                          (fn () (work transaction))))))
-
-(defn in-read-transaction (settings work)
-  (run-transaction settings begin-read work))
 
 (defn now (transaction)
   (clone (:at (:stamp transaction))))
@@ -106,28 +129,6 @@
                 (fn ()
                   (main-checkout-holding (as-str (:path (:ledger settings)))))))
     (ok connection)))
-
-(type run-transaction
-  (where (a)
-    (fn ((ref settings)
-         (fn ((ref connection))
-           (result unit database-error))
-         (fn ((ref transaction))
-           (result a failure)))
-      (result a failure))))
-
-(defn run-transaction (settings start work)
-  (let-try (connection (connect settings)
-            _ (start (ref connection))
-            at (moment (ref connection)
-                       (ref (:clock settings))))
-    (let (transaction (->transaction :connection connection
-                                     :stamp (->event-stamp :at at
-                                                           :actor (clone (:actor
-                                                                           settings)))))
-      (let-try (outcome (finish (ref (:connection transaction))
-                                (work (ref transaction))))
-        outcome))))
 
 (defn moment (connection clock)
   (match clock

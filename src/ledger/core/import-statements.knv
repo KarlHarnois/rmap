@@ -1,0 +1,63 @@
+(module
+  "Writes the SQL that stages a table of the imported ledger in a temporary table, copies the staged rows into this ledger with their ids rewritten, and drops the stage.")
+
+(use ledger/model/table-layouts table-layout)
+
+(use ledger/core/import-references column-reference
+                                   reference-of)
+
+(export copy-statement drop-statement stage-statement
+        staged-table)
+
+(defn stage-statement (layout)
+  (str "CREATE TEMP TABLE \"import_"
+       (:name layout)
+       "\" AS SELECT rowid AS import_row, * FROM imported.\""
+       (:name layout)
+       "\""))
+
+(defn drop-statement (layout)
+  (str "DROP TABLE " (staged-table layout)))
+
+(type copy-statement
+  (fn ((ref table-layout)) string))
+
+(defn copy-statement (layout)
+  (str "INSERT INTO main.\""
+       (:name layout)
+       "\" ("
+       (join (collect (map (iter (:columns layout)) quoted))
+             ", ")
+       ") SELECT "
+       (join (collect (map (iter (:columns layout))
+                        (fn (column) (copied-column layout column))))
+             ", ")
+       " FROM "
+       (staged-table layout)
+       " AS staged ORDER BY staged.import_row"))
+
+(defn staged-table (layout)
+  (str "temp.\"import_" (:name layout) "\""))
+
+(type copied-column
+  (fn ((ref table-layout) (ref string))
+    string))
+
+(defn copied-column (layout column)
+  (let (staged (str "staged." (quoted column)))
+    (match (reference-of layout (as-str column))
+      (plain staged)
+      (text-id (renamed-column (as-str staged)))
+      ((int-id table)
+       (shifted-column (as-str staged) (as-str table))))))
+
+(defn quoted (column) (str "\"" column "\""))
+
+(defn renamed-column (staged)
+  (str "COALESCE((SELECT new FROM temp.import_renames WHERE old = "
+       staged "), " staged ")"))
+
+(defn shifted-column (staged table)
+  (str staged
+       " + COALESCE((SELECT shift FROM temp.import_shifts WHERE name = '"
+       table "'), 0)"))

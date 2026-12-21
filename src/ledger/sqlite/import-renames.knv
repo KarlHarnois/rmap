@@ -1,0 +1,93 @@
+(module
+  "Gives each text id of the imported ledger that this ledger already holds a fresh id, and keeps the pairs in the temporary table `import_renames` for the copy.")
+
+(use ledger/model/imports ->id-rename id-rename)
+(use ledger/model/table-layouts table-layout)
+(use ledger/sqlite/values text->sql)
+
+(use ledger/sqlite/connection connection database-error
+                              execute query run-batch)
+
+(use ledger/sqlite/generated fresh-id)
+(use ledger/sqlite/rows rows->values text-cell try-each)
+
+(export import-renames)
+
+(type import-renames
+  (fn ((ref connection)
+       (ref (vec table-layout)))
+    (result (vec id-rename) database-error)))
+
+(defn import-renames (connection text-tables)
+  (let-try (clashing (ids connection (as-str (clashing-ids-sql text-tables)))
+            imported (ids connection (as-str (imported-ids-sql text-tables)))
+            renames (fresh-renames connection (ref clashing) (ref imported))
+            _ (save-renames connection (ref renames)))
+    (ok renames)))
+
+(defn clashing-ids-sql (text-tables)
+  (let (held (join (collect (map (iter text-tables)
+                              (fn (layout) (ids-in "main" layout))))
+                   " UNION "))
+    (str "SELECT id FROM ("
+         (imported-ids-sql text-tables)
+         ") WHERE id IN (" held ") ORDER BY id")))
+
+(defn imported-ids-sql (text-tables)
+  (join (collect (map (iter text-tables)
+                   (fn (layout) (ids-in "imported" layout))))
+        " UNION "))
+
+(defn ids-in (schema layout)
+  (str "SELECT id FROM " schema ".\"" (:name layout) "\""))
+
+(defn ids (connection sql)
+  (let-try (rows (query connection sql (ref (vec))))
+    (rows->values (ref rows)
+      (fn (row) (text-cell row 0)))))
+
+(type fresh-renames
+  (fn ((ref connection)
+       (ref (vec string))
+       (ref (vec string)))
+    (result (vec id-rename) database-error)))
+
+(defn fresh-renames (connection clashing imported)
+  (loop (index 0
+         renames (vec))
+    (if (< index (len clashing))
+      (let-try (new (unused-id connection imported (ref renames)))
+        (recur (inc index)
+               (appended renames
+                         (->id-rename :old (clone (at clashing index))
+                                      :new new))))
+      (ok renames))))
+
+(type unused-id
+  (fn ((ref connection)
+       (ref (vec string))
+       (ref (vec id-rename)))
+    (result string database-error)))
+
+(defn unused-id (connection imported chosen)
+  (loop ()
+    (let-try (candidate (fresh-id connection))
+      (if (or (contains? imported (clone candidate))
+              (any? (iter chosen)
+                (fn (rename)
+                  (= (ref (:new rename)) (ref candidate)))))
+        (recur)
+        (ok candidate)))))
+
+(defn save-renames (connection renames)
+  (let-try (_ (run-batch connection
+                         "CREATE TEMP TABLE import_renames (old TEXT PRIMARY KEY, new TEXT NOT NULL)"))
+    (try-each renames
+      (fn (rename)
+        (execute connection
+                 "INSERT INTO temp.import_renames (old, new) VALUES (?1, ?2)"
+                 (ref (vec (text->sql (as-str (:old rename)))
+                           (text->sql (as-str (:new rename))))))))))
+
+(defn appended (items extra)
+  (let (all items) (push! all extra) all))
