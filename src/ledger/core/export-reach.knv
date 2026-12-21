@@ -1,19 +1,17 @@
 (module
-  "Answers which records an export keeps: every record, or only those of one roadmap, its items and its decisions.")
+  "Answers which records an export keeps: those of the roadmaps its scope covers, with the ids of their items and decisions.")
 
-(use ledger/model decision-id item item-id roadmap-id)
+(use ledger/model decision-id item item-id roadmap)
 (use ledger/model/decisions decision decision-id-of)
-(use ledger/core/snapshot scope)
+(use ledger/core/snapshot in-scope? roadmap-in-scope? scope)
+(use ledger/core/selection in-roadmap-scope?)
 
-(export covers-decision? covers-item? covers-roadmap?
-        export-reach reach-of roadmap-members)
+(export covers-decision-id? covers-decision? covers-item?
+        covers-roadmap? covers-unowned? export-reach
+        reach-of)
 
-(defenum export-reach
-  every-record
-  (roadmap-records roadmap-members))
-
-(defstruct roadmap-members
-  :roadmap roadmap-id
+(defstruct export-reach
+  :scope scope
   :items (vec item-id)
   :decisions (vec decision-id))
 
@@ -24,55 +22,62 @@
     export-reach))
 
 (defn reach-of (scope items decisions)
-  (match scope
-    (every-roadmap export-reach/every-record)
-    ((one-roadmap id)
-     (export-reach/roadmap-records (members-of id items decisions)))))
+  (->export-reach :scope (clone scope)
+                  :items (item-ids-in scope items)
+                  :decisions (decision-ids-in scope decisions)))
 
 (type covers-roadmap?
-  (fn ((ref export-reach) (ref roadmap-id))
+  (fn ((ref export-reach) (ref roadmap))
     bool))
 
-(defn covers-roadmap? (reach id)
-  (match reach
-    (every-record true)
-    ((roadmap-records members) (= (ref (:roadmap members)) id))))
+(defn covers-roadmap? (reach roadmap)
+  (in-roadmap-scope? roadmap (ref (:scope reach))))
 
 (type covers-item?
   (fn ((ref export-reach) (ref item-id))
     bool))
 
 (defn covers-item? (reach id)
-  (match reach
-    (every-record true)
-    ((roadmap-records members)
-     (contains? (:items members) (clone id)))))
+  (contains? (:items reach) (clone id)))
 
 (type covers-decision?
+  (fn ((ref export-reach) (ref decision))
+    bool))
+
+(defn covers-decision? (reach decision)
+  (decision-in-scope? decision (ref (:scope reach))))
+
+(type covers-decision-id?
   (fn ((ref export-reach) (ref decision-id))
     bool))
 
-(defn covers-decision? (reach id)
-  (match reach
-    (every-record true)
-    ((roadmap-records members)
-     (contains? (:decisions members) (clone id)))))
+(defn covers-decision-id? (reach id)
+  (contains? (:decisions reach) (clone id)))
 
-(type members-of
-  (fn ((ref roadmap-id)
-       (ref (vec item))
-       (ref (vec decision)))
-    roadmap-members))
+(defn covers-unowned? (reach)
+  (= (:scope reach) scope/every-roadmap))
 
-(defn members-of (id items decisions)
-  (->roadmap-members :roadmap (clone id)
-                     :items (collect (map (filter (iter items)
-                                            (fn (item)
-                                              (= (ref (:roadmap-id item)) id)))
-                                          (fn (item) (clone (:id item)))))
-                     :decisions (collect
-                                  (map (filter (iter decisions)
-                                         (fn (decision)
-                                           (= (ref (:roadmap-id decision)) id)))
-                                       (fn (decision)
-                                         (clone (decision-id-of decision)))))))
+(type item-ids-in
+  (fn ((ref scope) (ref (vec item)))
+    (vec item-id)))
+
+(defn item-ids-in (scope items)
+  (collect (map (filter (iter items)
+                  (fn (item) (in-scope? item scope)))
+                (fn (item) (clone (:id item))))))
+
+(type decision-ids-in
+  (fn ((ref scope) (ref (vec decision)))
+    (vec decision-id)))
+
+(defn decision-ids-in (scope decisions)
+  (collect (map (filter (iter decisions)
+                  (fn (decision) (decision-in-scope? decision scope)))
+                (fn (decision)
+                  (clone (decision-id-of decision))))))
+
+(type decision-in-scope?
+  (fn ((ref decision) (ref scope)) bool))
+
+(defn decision-in-scope? (decision scope)
+  (roadmap-in-scope? (ref (:roadmap-id decision)) scope))
