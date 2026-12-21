@@ -41,6 +41,14 @@ An epic's status comes from its children. Once every child is closed, the epic s
 
 `rmap next` lists one line per action on each started item and pending decision, with the role that takes it: `controller`, `manager`, `worker` or `user`. A held item shows `wait`, which is a state and not an action. `wait` names no role: its actor is `-` in text and `null` in JSON. `rmap next --taken-by <role>` never lists `wait`.
 
+## External blockers
+
+`rmap item block <item> --external <text>` records what an item waits on outside the ledger. Each blocker has a checker, `user` or `manager`, and a check time. `--checked-by` sets the checker, `manager` by default. `--check-after` sets the check time, the time the blocker is recorded by default.
+
+Once the check time of an uncleared blocker on a started item has passed, `rmap next` lists `check-blocker` for its checker. The line names the blocker and its text. If the blocker still holds, run `rmap item recheck <item> <blocker> --until <time>` to move the check time later. rmap refuses a time that is not later than now with `recheck-not-later`. If the blocker no longer holds, run `rmap item unblock <item> --external <blocker>`.
+
+A time is in UTC, as `YYYY-MM-DDTHH:MM:SSZ` or `YYYY-MM-DDTHH:MM:SS.sssZ`.
+
 ## Ledger
 
 rmap keeps every roadmap on the machine in one ledger at `~/.local/share/rmap/ledger.db`. When `XDG_DATA_HOME` is set to an absolute path, the ledger is `rmap/ledger.db` under it instead. The first command creates that ledger and its directory. When neither variable is an absolute path, rmap refuses with `no-data-directory`.

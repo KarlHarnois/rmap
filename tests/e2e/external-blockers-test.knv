@@ -6,6 +6,29 @@
 (use support/ready-replies blocked-entry external-blockers
                            listed-entries)
 
+(use support/next-entries action-named actions-listed
+                          text-of)
+
+(defn claimed-research (database)
+  (let (item (research (clone database)))
+    (assert (= (:exit-code
+                 (run-rmap (clone database)
+                           (vec "item" "claim" (as-str item) "--session" "w1")))
+               0))
+    item))
+
+(defn checked-actions (database item)
+  (collect (map (iter (actions-listed (clone database) (clone item)))
+             (fn (action)
+               (text-of (copy-of action) "action")))))
+
+(defn recheck (database item blocker until)
+  (run-rmap (clone database)
+            (vec "item" "recheck"
+                 (as-str item)
+                 (as-str blocker)
+                 "--until" until)))
+
 (defn research (database)
   (added-id (clone database)
             (vec "item" "add" "--roadmap" "road" "--title"
@@ -197,3 +220,89 @@
         _blocked (block (clone database) item (str "outside work"))
         next (run-rmap (clone database) (vec "next")))
     (assert (empty? (listed-entries (ref next) "next")))))
+
+(deftest next-lists-a-check-of-a-due-blocker-for-the-manager-in-json
+  (let (database (database-with-roadmap "e2e-external-check-json")
+        item (claimed-research (clone database))
+        blocker (blocker-id (ref (block (clone database)
+                                        item
+                                        (str "the vendor release"))))
+        check (action-named (copy-of (unwrap (first (listed-entries
+                                                      (run-rmap (clone database)
+                                                                (vec "next"))
+                                                      "next"))))
+                            "check-blocker")
+        checked (copy-of (unwrap (field (copy-of check) "blocker"))))
+    (assert (= (text-of (copy-of check) "actor")
+               (str "manager")))
+    (assert (= (text-of (copy-of checked) "id") blocker))
+    (assert (= (text-of (copy-of checked) "item_id") item))
+    (assert (= (text-of (copy-of checked) "text")
+               (str "the vendor release")))))
+
+(deftest next-lists-a-check-of-a-due-blocker-in-text
+  (let (database (database-with-roadmap "e2e-external-check-text")
+        item (claimed-research (clone database))
+        blocker (blocker-id (ref (block (clone database)
+                                        item
+                                        (str "the vendor release"))))
+        text (:stdout (run-rmap-text
+                        (vec "--db" (as-str (clone database)) "next"))))
+    (assert (contains? (as-str text)
+                       (as-str (str "check-blocker (external "
+                                    blocker
+                                    ": the vendor release)"))))))
+
+(deftest a-blocker-checked-by-the-user-after-a-future-time-lists-no-check
+  (let (database (database-with-roadmap "e2e-external-check-later")
+        item (claimed-research (clone database))
+        added (run-rmap (clone database)
+                        (vec "item" "block"
+                             (as-str item)
+                             "--external" "later"
+                             "--checked-by" "user"
+                             "--check-after"
+                             "2999-01-01T00:00:00Z")))
+    (assert (= (:exit-code added) 0))
+    (assert (= (text-at (ref added) "external_blocker" "checked_by")
+               (str "user")))
+    (assert (= (text-at (ref added) "external_blocker" "check_after")
+               (str "2999-01-01T00:00:00.000Z")))
+    (assert (= (checked-actions (clone database) (clone item))
+               (vec (str "wait"))))))
+
+(deftest a-recheck-to-a-later-time-hides-the-check-until-then
+  (let (database (database-with-roadmap "e2e-external-recheck")
+        item (claimed-research (clone database))
+        blocker (blocker-id (ref (block (clone database) item (str "waiting"))))
+        rechecked (recheck (clone database)
+                           (ref item)
+                           (ref blocker)
+                           "2999-01-01T00:00:00Z"))
+    (assert (= (:exit-code rechecked) 0))
+    (assert (= (text-at (ref rechecked) "external_blocker" "check_after")
+               (str "2999-01-01T00:00:00.000Z")))
+    (assert (= (checked-actions (clone database) (clone item))
+               (vec (str "wait"))))))
+
+(deftest a-recheck-to-an-earlier-time-is-refused
+  (let (database (database-with-roadmap "e2e-external-recheck-earlier")
+        item (claimed-research (clone database))
+        blocker (blocker-id (ref (block (clone database) item (str "waiting"))))
+        rechecked (recheck (clone database)
+                           (ref item)
+                           (ref blocker)
+                           "2000-01-01T00:00:00Z"))
+    (assert (= (:exit-code rechecked) 1))
+    (assert (= (error-code (ref rechecked))
+               (str "recheck-not-later")))))
+
+(deftest a-check-time-that-is-not-a-time-is-a-usage-error
+  (let (database (database-with-roadmap "e2e-external-bad-time")
+        item (research (clone database))
+        added (run-rmap (clone database)
+                        (vec "item" "block"
+                             (as-str item)
+                             "--external" "x"
+                             "--check-after" "tomorrow")))
+    (assert (= (:exit-code added) 2))))
