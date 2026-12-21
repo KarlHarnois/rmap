@@ -41,6 +41,12 @@ An epic's status comes from its children. Once every child is closed, the epic s
 
 `rmap next` lists one line per action on each started item and pending decision, with the role that takes it: `controller`, `manager`, `worker` or `user`. A held item shows `wait`, which is a state and not an action. `wait` names no role: its actor is `-` in text and `null` in JSON. `rmap next --taken-by <role>` never lists `wait`.
 
+## Ledger
+
+rmap keeps every roadmap on the machine in one ledger at `~/.local/share/rmap/ledger.db`. When `XDG_DATA_HOME` is set to an absolute path, the ledger is `rmap/ledger.db` under it instead. The first command creates that ledger and its directory. When neither variable is an absolute path, rmap refuses with `no-data-directory`.
+
+To use another ledger, pass `--db <PATH>` or set `RMAP_DB`. `--db` wins over `RMAP_DB`. rmap refuses with `no-ledger` when that path holds no ledger. Run `rmap init` to create it.
+
 ## Usage
 
 ```text
@@ -49,7 +55,7 @@ Track roadmap items, decisions and reviews for agent sessions
 Usage: rmap [OPTIONS] <COMMAND>
 
 Commands:
-  init                Create the ledger for this repository
+  init                Create the machine-wide ledger
   new                 Create a roadmap
   list                List the roadmaps
   ready               List the items that can start
@@ -79,7 +85,9 @@ Topics:
   refusals            Every refusal code and what it means
 
 Options:
-      --db <PATH>     The ledger file; ledger.db in the git directory by default
+      --db <PATH>     The ledger file; ~/.local/share/rmap/ledger.db, or
+                      rmap/ledger.db under XDG_DATA_HOME, by default [env:
+                      RMAP_DB]
       --actor <NAME>  Who runs the command; RMAP_ACTOR, then USER, by default
       --json          Print JSON [env: RMAP_JSON]
   -h, --help          Print help
