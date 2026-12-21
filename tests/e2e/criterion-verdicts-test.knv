@@ -67,19 +67,29 @@
     (failed (failed-and-reviewed database id reviewer))))
 
 (defn failed-and-reviewed (database id reviewer)
-  (assert (= (:exit-code (review-start (clone database) id reviewer))
-             0))
-  (assert (= (:exit-code (verify-failed (ref database)
-                                        (ref id)
-                                        reviewer
-                                        (first-criterion-id (clone database) id)
-                                        first-sha))
-             0))
-  (let (reply (review-existing-session (clone database)
-                                       id reviewer "approve"
-                                       first-sha))
-    (assert (= (:exit-code reply) 0))
+  (let (reply (verify-and-review-build database id reviewer
+                                       "approve" first-sha))
+    (fail-after-approve database id reviewer)
     reply))
+
+(defn fail-after-approve (database id reviewer)
+  (let (rechecker (str reviewer "-recheck"))
+    (assert (= (:exit-code
+                 (review-start (clone database) id (as-str rechecker)))
+               0))
+    (assert (= (:exit-code (verify-failed database id
+                                          (as-str rechecker)
+                                          (first-criterion-id (clone database)
+                                                              id)
+                                          first-sha))
+               0))
+    (abandon database (as-str rechecker))))
+
+(defn abandon (database session)
+  (assert (= (:exit-code
+               (run-rmap (clone database)
+                         (vec "session" "end" session "--reason" "abandoned")))
+             0)))
 
 (defn build-claimed-by (database session)
   (let (added (run-rmap (clone database)
@@ -150,15 +160,7 @@
   (let (database (database-with-roadmap "verdict-failed")
         id (reported-build (ref database)
                            (build-id (ref database))))
-    (assert (= (:exit-code (review-start (ref database) (ref id) "r1"))
-               0))
-    (assert (= (:exit-code
-                 (verify-failed (ref database) (ref id) "r1" 1 first-sha))
-               0))
-    (assert (= (:exit-code (review-existing-session
-                             (ref database)
-                             (ref id)
-                             "r1" "approve" first-sha))
+    (assert (= (:exit-code (failed-and-reviewed (ref database) (ref id) "r1"))
                0))
     (let (reply (advance (ref database) (ref id) "merging")
           gaps (error-criteria (ref reply)))
@@ -166,6 +168,62 @@
                  (str "criteria-unmet")))
       (assert (= (criterion-field (at gaps 0) "verdict")
                  (some (str "failed")))))))
+
+(deftest an-approve-after-a-failed-verdict-is-refused-until-the-reviewer-records-met
+  (let (database (database-with-roadmap "verdict-approve-failed")
+        id (reported-build (ref database)
+                           (build-id (ref database))))
+    (assert (= (:exit-code (review-start (ref database) (ref id) "r1"))
+               0))
+    (assert (= (:exit-code
+                 (verify-failed (ref database) (ref id) "r1" 1 first-sha))
+               0))
+    (let (refused (review-existing-session (ref database)
+                                           (ref id)
+                                           "r1" "approve"
+                                           first-sha))
+      (assert (= (error-code (ref refused))
+                 (str "approve-with-unmet-criteria")))
+      (assert (= (criterion-field (at (error-criteria (ref refused)) 0)
+                                  "verdict")
+                 (some (str "failed")))))
+    (assert (= (:exit-code
+                 (verify-criterion (ref database) (ref id) "r1" 1 first-sha))
+               0))
+    (assert (= (:exit-code (review-existing-session
+                             (ref database)
+                             (ref id)
+                             "r1" "approve" first-sha))
+               0))))
+
+(deftest an-approve-is-refused-when-only-another-session-recorded-met
+  (let (database (database-with-roadmap "verdict-approve-other")
+        id (reported-build (ref database)
+                           (build-id (ref database))))
+    (assert (= (:exit-code (review-start (ref database) (ref id) "r1"))
+               0))
+    (assert (= (:exit-code
+                 (verify-criterion (ref database) (ref id) "r1" 1 first-sha))
+               0))
+    (abandon (ref database) "r1")
+    (assert (= (:exit-code (review-start (ref database) (ref id) "r2"))
+               0))
+    (assert (= (error-code (ref (review-existing-session (ref database)
+                                                         (ref id)
+                                                         "r2"
+                                                         "approve"
+                                                         first-sha)))
+               (str "approve-with-unmet-criteria")))))
+
+(deftest a-changes-verdict-is-recorded-when-every-criterion-is-met
+  (let (database (database-with-roadmap "verdict-changes-met")
+        id (reported-build (ref database)
+                           (build-id (ref database))))
+    (assert (= (:exit-code (verify-and-review-build
+                             (ref database)
+                             (ref id)
+                             "r1" "changes" first-sha))
+               0))))
 
 (deftest a-verdict-on-an-old-head-stops-counting
   (let (database (database-with-roadmap "verdict-stale")
@@ -185,7 +243,7 @@
                                               (ref id)
                                               "r2" "approve"
                                               second-sha)))
-               (str "approve-with-unverified-criteria")))
+               (str "approve-with-unmet-criteria")))
     (assert (= (:exit-code
                  (verify-criterion (ref database) (ref id) "r2" 1 second-sha))
                0))

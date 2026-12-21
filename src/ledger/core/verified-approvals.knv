@@ -1,11 +1,12 @@
 (module
-  "Decides whether a behavior review may approve, which needs its reviewer's verdict on the head for every current acceptance criterion.")
+  "Decides whether a behavior review may approve, which needs a met verdict from its review session on the head for every current acceptance criterion.")
 
 (use ledger/model item session)
-(use ledger/model/criteria criterion criterion-verdict)
+(use ledger/model/criteria criterion-verdict)
 (use ledger/model/items review-kind)
 (use ledger/model/pull-requests head review-request verdict)
 (use ledger/refusal criterion-refusal refusal)
+(use ledger/core/criterion-merge criterion-gaps)
 
 (export check-verified-approval)
 
@@ -16,11 +17,11 @@
        (ref head))
     (result unit refusal)))
 
-(defn check-verified-approval (item request verdicts head)
+(defn check-verified-approval (item request session-verdicts head)
   (if (behavior-approval? request)
-    (check-every-criterion-verified item
-                                    (ref (:reviewer request))
-                                    verdicts head)
+    (check-every-criterion-met item
+                               (ref (:reviewer request))
+                               session-verdicts head)
     (ok (do))))
 
 (type behavior-approval?
@@ -30,48 +31,32 @@
   (and (= (:verdict request) verdict/approve)
        (= (:kind request) review-kind/behavior)))
 
-(type check-every-criterion-verified
+(type check-every-criterion-met
   (fn ((ref item)
        (ref session)
        (ref (vec criterion-verdict))
        (ref head))
     (result unit refusal)))
 
-(defn check-every-criterion-verified (item reviewer verdicts head)
-  (let (unverified (unverified-criteria item reviewer verdicts head))
-    (if (empty? unverified)
+(defn check-every-criterion-met (item reviewer session-verdicts head)
+  (let (gaps (criterion-gaps item
+                             (ref (verdicts-on session-verdicts head))
+                             (ref (some (clone head)))))
+    (if (empty? gaps)
       (ok (do))
-      (err (refusal/criterion (criterion-refusal/approve-with-unverified-criteria
+      (err (refusal/criterion (criterion-refusal/approve-with-unmet-criteria
                                 (clone reviewer)
                                 (clone head)
-                                unverified))))))
+                                gaps))))))
 
-(type unverified-criteria
-  (fn ((ref item)
-       (ref session)
-       (ref (vec criterion-verdict))
+(type verdicts-on
+  (fn ((ref (vec criterion-verdict))
        (ref head))
-    (vec criterion)))
+    (vec criterion-verdict)))
 
-(defn unverified-criteria (item reviewer verdicts head)
-  (collect (map (filter (iter (:criteria item))
-                  (fn (criterion)
-                    (not
-                      (verified-by? (deref criterion) reviewer verdicts head))))
+(defn verdicts-on (verdicts head)
+  (collect (map (filter (iter verdicts)
+                  (fn (verdict)
+                    (= (ref (:head verdict))
+                       (ref (some (clone head))))))
                 clone)))
-
-(type verified-by?
-  (fn ((ref criterion)
-       (ref session)
-       (ref (vec criterion-verdict))
-       (ref head))
-    bool))
-
-(defn verified-by? (criterion reviewer verdicts head)
-  (any? (iter verdicts)
-    (fn (verdict)
-      (and (= (ref (:criterion verdict))
-              (ref (:id criterion)))
-           (= (ref (:reviewer verdict)) reviewer)
-           (= (ref (:head verdict))
-              (ref (some (clone head))))))))
