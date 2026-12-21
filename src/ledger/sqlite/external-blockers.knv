@@ -16,6 +16,8 @@
                         rows->values text-cell
                         timestamp-cell)
 
+(use ledger/model/references ->command-actor)
+
 (export all-external-blockers clear-external-blocker-row
         external-blocker-with-id insert-external-blocker
         recheck-external-blocker-row)
@@ -28,21 +30,22 @@
     (result int database-error)))
 
 (defn insert-external-blocker (connection blocker)
-  (execute connection
-           (as-str (str "INSERT INTO external_blockers ("
-                        columns
-                        ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"))
-           (ref (vec (text->sql (as-str (:value (:id blocker))))
-                     (text->sql (as-str (:value (:item blocker))))
-                     (text->sql (as-str (:text blocker)))
-                     (text->sql (as-str (:value (:created-at blocker))))
-                     (text->sql (as-str (:created-by blocker)))
-                     (optional-timestamp->sql (ref (:cleared-at blocker)))
-                     (optional-text->sql (ref (:cleared-by blocker)))
-                     (optional-text->sql (ref (:clear-note blocker)))
-                     (text->sql (case-name blocker-checker-names
-                                           (:checked-by blocker)))
-                     (text->sql (as-str (:value (:check-after blocker))))))))
+  (execute
+    connection
+    (as-str (str "INSERT INTO external_blockers (" columns
+                 ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"))
+    (ref (vec (text->sql (as-str (:value (:id blocker))))
+              (text->sql (as-str (:value (:item blocker))))
+              (text->sql (as-str (:text blocker)))
+              (text->sql (as-str (:value (:created-at blocker))))
+              (text->sql (as-str (:name (:created-by blocker))))
+              (optional-timestamp->sql (ref (:cleared-at blocker)))
+              (optional-text->sql (ref (map-some (clone (:cleared-by blocker))
+                                         (fn (actor) (clone (:name actor))))))
+              (optional-text->sql (ref (:clear-note blocker)))
+              (text->sql (case-name blocker-checker-names
+                                    (:checked-by blocker)))
+              (text->sql (as-str (:value (:check-after blocker))))))))
 
 (defn all-external-blockers (connection)
   (let-try (rows (query connection
@@ -69,7 +72,9 @@
            "UPDATE external_blockers SET cleared_at = ?2, cleared_by = ?3, clear_note = ?4 WHERE id = ?1"
            (ref (vec (text->sql (as-str (:value (:id blocker))))
                      (optional-timestamp->sql (ref (:cleared-at blocker)))
-                     (optional-text->sql (ref (:cleared-by blocker)))
+                     (optional-text->sql
+                       (ref (map-some (clone (:cleared-by blocker))
+                              (fn (actor) (clone (:name actor))))))
                      (optional-text->sql (ref (:clear-note blocker)))))))
 
 (type recheck-external-blocker-row
@@ -93,18 +98,19 @@
             clear-note (optional-text-cell row 7)
             checked-by (named-cell row 8 (ref blocker-checker-names))
             check-after (timestamp-cell row 9))
-    (ok (->external-blocker :id (->external-blocker-id :value id)
-                            :item (->item-id :value item)
-                            :text text
-                            :created-at (->timestamp :value created-at)
-                            :created-by created-by
-                            :cleared-at (map-some cleared-at
-                                          (fn (value)
-                                            (->timestamp :value value)))
-                            :cleared-by cleared-by
-                            :clear-note clear-note
-                            :checked-by checked-by
-                            :check-after check-after))))
+    (ok (->external-blocker
+          :id (->external-blocker-id :value id)
+          :item (->item-id :value item)
+          :text text
+          :created-at (->timestamp :value created-at)
+          :created-by (->command-actor :name created-by)
+          :cleared-at (map-some cleared-at
+                        (fn (value) (->timestamp :value value)))
+          :cleared-by (map-some cleared-by
+                        (fn (name) (->command-actor :name name)))
+          :clear-note clear-note
+          :checked-by checked-by
+          :check-after check-after))))
 
 (defn optional-timestamp->sql (at)
   (match at
