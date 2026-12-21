@@ -12,18 +12,14 @@
                              exclusive-hold-for)
 
 (use ledger/core/order ordered)
+(use ledger/core/item-views item-view item-view-of)
 
-(export ->blocked-item ->readiness blockage-in blockage-of
-        blocked-item readiness readiness-of ready-in?
-        unblocked?)
+(export ->readiness blockage-in blockage-of readiness
+        readiness-of ready-in? unblocked?)
 
 (defstruct readiness
   :ready (vec item)
-  :blocked (vec blocked-item))
-
-(defstruct blocked-item
-  :item item
-  :blockage blockage)
+  :blocked (vec item-view))
 
 (defn readiness-of (snapshot scope)
   (let (index (index-of snapshot)
@@ -33,12 +29,11 @@
                                    (and (candidate? item)
                                         (in-scope? item scope))))
                                (fn (item)
-                                 (->blocked-item :item (clone item)
-                                                 :blockage (blockage-under
-                                                             (clone context)
-                                                             snapshot
-                                                             (ref index)
-                                                             item))))))
+                                 (standing-of item
+                                              (blockage-under (clone context)
+                                                              snapshot
+                                                              (ref index)
+                                                              item))))))
     (->readiness :ready (ordered (startable-items (ref assessed)))
                  :blocked (waiting-items assessed))))
 
@@ -59,11 +54,11 @@
     (option blockage)))
 
 (defn blockage-in (readiness id)
-  (-> (:blocked readiness)
-      iter
-      (find (fn (held)
-              (= (ref (:id (:item held))) id)))
-      (map-some (fn (held) (clone (:blockage held))))))
+  (match (find (iter (:blocked readiness))
+           (fn (held)
+             (= (ref (:id (:item held))) id)))
+    ((some held) (clone (:blockage held)))
+    (none none)))
 
 (defn blockage-under (context snapshot index item)
   (with-exclusive (base-blockage-of snapshot index item)
@@ -71,13 +66,16 @@
 
 (defn startable-items (assessed)
   (collect (map (filter (iter assessed)
-                  (fn (entry) (startable? entry)))
-                (fn (entry) (clone (:item entry))))))
+                  (fn (standing) (:ready standing)))
+                (fn (standing) (clone (:item standing))))))
 
 (defn waiting-items (assessed)
   (collect (map (filter (iter assessed)
-                  (fn (entry) (not (startable? entry))))
+                  (fn (standing) (not (:ready standing))))
                 clone)))
 
-(defn startable? (entry)
-  (unblocked? (ref (:blockage entry))))
+(defn standing-of (item blockage)
+  (if (unblocked? (ref blockage))
+    (assoc (item-view-of (clone item)) :ready true)
+    (assoc (item-view-of (clone item))
+           :blockage (some blockage))))

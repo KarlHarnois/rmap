@@ -1,12 +1,12 @@
 (use support/factories/item-notices an-item-notice)
 
 (use ledger/model ->blockage ->decision-id ->item-id
-                  ->timestamp decision-status kind status)
+                  ->session ->timestamp decision-status kind
+                  status)
 
 (use ledger/model/deliveries ->awaited-read notice)
 (use ledger/model/notices ->decision-notice ->notice-kind)
 (use ledger/model/roadmap-pauses roadmap-pause)
-(use ledger/model ->session)
 
 (use ledger/core/actions ->cited-report action planned
                          planned-delivery
@@ -14,13 +14,14 @@
 
 (use ledger/core/decision-next ->decision-next)
 (use ledger/core/ruling-next ->ruling-next)
-(use ledger/core/next ->next-item next-entry)
+(use ledger/core/next next-entry)
 (use cli/next-line-fields next-line-fields)
 (use cli/next-lines next-lines)
 (use cli/record-sections records-lines)
 (use support/items external-blocker-on roadmap-of work-item)
 (use ledger/model/reports ->report-id)
 (use support/rulings ruling-id-of)
+(use ledger/core/item-views item-view-of)
 
 (defn next-text (items)
   (records-lines (ref next-line-fields)
@@ -44,9 +45,8 @@
                                        :read (some read)))))
 
 (deftest each-action-gets-its-own-line
-  (let (entry (->next-item
-                :item (work-item "rm-0001" kind/build status/in-review)
-                :roadmap (roadmap-of "rm-road" "manager")
+  (let (entry (assoc
+                (item-view-of (work-item "rm-0001" kind/build status/in-review))
                 :actions (vec (planned action/review
                                        (some (->session :name (str "s1")))
                                        none)
@@ -58,16 +58,14 @@
                                                :decisions (vec)
                                                :capacity none
                                                :external-blockers (vec)
-                                               :exclusive none))))
-                :notices (vec)))
+                                               :exclusive none))))))
     (assert (= (next-text (ref (vec (next-entry/listed-item entry))))
                (str "review  controller  s1  rm-0001  work\n"
                     "wait    -           -   rm-0001  work")))))
 
 (deftest a-wait-names-the-decisions-that-hold-the-item
-  (let (entry (->next-item
-                :item (work-item "rm-0001" kind/design status/reported)
-                :roadmap (roadmap-of "rm-road" "manager")
+  (let (entry (assoc
+                (item-view-of (work-item "rm-0001" kind/design status/reported))
                 :actions (vec (planned action/wait none
                                        (some (->blockage
                                                :pause roadmap-pause/not-paused
@@ -79,49 +77,44 @@
                                                                  :value (str "rm-d2")))
                                                :capacity none
                                                :external-blockers (vec)
-                                               :exclusive none))))
-                :notices (vec)))
+                                               :exclusive none))))))
     (assert (= (next-text (ref (vec (next-entry/listed-item entry))))
                (str "wait (decision rm-d1, rm-d2)  -  -  rm-0001  work")))))
 
 (deftest a-wait-names-the-items-it-comes-after-before-its-decisions
-  (let (entry (->next-item
-                :item (work-item "rm-0001" kind/build status/dispatched)
-                :roadmap (roadmap-of "rm-road" "manager")
-                :actions (vec (planned action/wait none
-                                       (some (->blockage
-                                               :pause roadmap-pause/not-paused
-                                               :blockers (vec (->item-id
-                                                                :value (str "rm-0002")))
-                                               :dropped-blockers (vec)
-                                               :decisions (vec (->decision-id
-                                                                 :value (str "rm-d1")))
-                                               :capacity none
-                                               :external-blockers (vec)
-                                               :exclusive none))))
-                :notices (vec)))
+  (let (entry (assoc (item-view-of
+                       (work-item "rm-0001" kind/build status/dispatched))
+                     :actions (vec (planned action/wait none
+                                            (some
+                                              (->blockage
+                                                :pause roadmap-pause/not-paused
+                                                :blockers (vec (->item-id
+                                                                 :value (str "rm-0002")))
+                                                :dropped-blockers (vec)
+                                                :decisions (vec (->decision-id
+                                                                  :value (str "rm-d1")))
+                                                :capacity none
+                                                :external-blockers (vec)
+                                                :exclusive none))))))
     (assert (= (next-text (ref (vec (next-entry/listed-item entry))))
                (str "wait (after rm-0002) (decision rm-d1)  -  -  rm-0001  work")))))
 
 (deftest an-action-on-a-report-names-the-report
-  (let (entry (->next-item
-                :item (work-item "rm-0001" kind/research status/reported)
-                :roadmap (roadmap-of "rm-road" "manager")
-                :actions (vec (accepting 3 false)
-                              (planned-for-report action/answer
-                                                  (some (->session :name (str "s1")))
-                                                  (->report-id :value 4)))
-                :notices (vec)))
+  (let (entry (assoc (item-view-of
+                       (work-item "rm-0001" kind/research status/reported))
+                     :actions (vec (accepting 3 false)
+                                   (planned-for-report
+                                     action/answer
+                                     (some (->session :name (str "s1")))
+                                     (->report-id :value 4)))))
     (assert (= (next-text (ref (vec (next-entry/listed-item entry))))
                (str "accept-report (report 3, unread)  manager  -   rm-0001  work\n"
                     "answer (report 4)                 manager  s1  rm-0001  work")))))
 
 (deftest accept-report-says-its-done-report-was-read
-  (let (entry (->next-item
-                :item (work-item "rm-0001" kind/research status/reported)
-                :roadmap (roadmap-of "rm-road" "manager")
-                :actions (vec (accepting 3 true))
-                :notices (vec)))
+  (let (entry (assoc (item-view-of
+                       (work-item "rm-0001" kind/research status/reported))
+                     :actions (vec (accepting 3 true))))
     (assert (= (next-text (ref (vec (next-entry/listed-item entry))))
                (str "accept-report (report 3, read)  manager  -  rm-0001  work")))))
 
@@ -161,21 +154,19 @@
                (str "deliver-ruling (notified 2026-01-01T00:00:00Z)  controller  manager  rm-r1  Which store?")))))
 
 (deftest each-action-of-an-item-names-its-notices
-  (let (entry (->next-item
-                :item (work-item "rm-0001" kind/build status/merging)
-                :roadmap (roadmap-of "rm-road" "manager")
-                :actions (vec (planned action/merge none none))
-                :notices (vec (assoc (an-item-notice)
-                                     :kind (->notice-kind :value (str "merge-failure"))
-                                     :count 2
-                                     :notified-at (->timestamp :value (str "t2"))))))
+  (let (entry (assoc (item-view-of
+                       (work-item "rm-0001" kind/build status/merging))
+                     :actions (vec (planned action/merge none none))
+                     :notices (vec (assoc (an-item-notice)
+                                          :kind (->notice-kind :value (str "merge-failure"))
+                                          :count 2
+                                          :notified-at (->timestamp :value (str "t2"))))))
     (assert (= (next-text (ref (vec (next-entry/listed-item entry))))
                (str "merge (notices merge-failure: 2, last t2)  controller  -  rm-0001  work")))))
 
 (deftest a-wait-names-the-external-blockers-that-hold-the-item
-  (let (entry (->next-item
-                :item (work-item "rm-0001" kind/build status/fixing)
-                :roadmap (roadmap-of "rm-road" "manager")
+  (let (entry (assoc
+                (item-view-of (work-item "rm-0001" kind/build status/fixing))
                 :actions (vec (planned action/wait none
                                        (some (->blockage
                                                :pause roadmap-pause/not-paused
@@ -188,8 +179,7 @@
                                                                          "rm-0001"
                                                                          (str "the release")
                                                                          none))
-                                               :exclusive none))))
-                :notices (vec)))
+                                               :exclusive none))))))
     (assert (= (next-text (ref (vec (next-entry/listed-item entry))))
                (str "wait (external rm-x1)  -  -  rm-0001  work")))))
 
