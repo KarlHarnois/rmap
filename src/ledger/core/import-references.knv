@@ -1,0 +1,108 @@
+(module
+  "Names each column and payload key that refers to a row by its id, tells how an import rewrites a column: through the renumbered text ids, by the shift of a table's integer ids, or not at all, and gives the shift of a payload key.")
+
+(use ledger/model/table-layouts row-key table-layout)
+(use ledger/model/imports table-shift)
+
+(export column-reference reference-of shift-under)
+
+(def text-reference-columns
+  (vec "roadmap_id" "item_id" "parent_id" "on_id"
+       "decision_id" "supersedes_id" "source_item_id"
+       "created_item_id"))
+
+(def int-reference-keys
+  (vec (pair "session_id" "sessions")
+       (pair "reviewer_session_id" "sessions")
+       (pair "report_id" "reports")
+       (pair "review_id" "reviews")
+       (pair "review_ids" "reviews")
+       (pair "rebuts_review_id" "reviews")
+       (pair "carried_from_review_id" "reviews")
+       (pair "dismissed_review_id" "reviews")
+       (pair "accepted_dismissals" "reviews")
+       (pair "finding_id" "review_findings")
+       (pair "findings" "review_findings")
+       (pair "carry_id" "verdict_carries")
+       (pair "criterion_id" "item_criteria")
+       (pair "criterion_verdict_ids" "criterion_verdicts")
+       (pair "carried_from_verdict_id" "criterion_verdicts")
+       (pair "held_start_id" "held_starts")
+       (pair "fix_request_id" "fix_requests")
+       (pair "read_session_id" "sessions")))
+
+(def change-sides (vec "new" "old"))
+
+(defenum column-reference
+  plain
+  text-id
+  (int-id string))
+
+(type reference-of
+  (fn ((ref table-layout) (ref str))
+    column-reference))
+
+(defn reference-of (layout column)
+  (if (= column "id")
+    (own-key-reference layout)
+    (named-reference column)))
+
+(type shift-under
+  (fn ((ref str) (ref (vec table-shift)) int)
+    int))
+
+(defn shift-under (key shifts enclosing)
+  (if (contains? change-sides key)
+    enclosing
+    (key-shift key shifts)))
+
+(defn own-key-reference (layout)
+  (match (:key layout)
+    (text-id column-reference/text-id)
+    (int-id (column-reference/int-id (clone (:name layout))))
+    (no-id column-reference/plain)))
+
+(type named-reference
+  (fn ((ref str)) column-reference))
+
+(defn named-reference (column)
+  (cond
+    ((contains? text-reference-columns column)
+     column-reference/text-id)
+    (else (int-reference column))))
+
+(type int-reference
+  (fn ((ref str)) column-reference))
+
+(defn int-reference (column)
+  (match (referenced-table column)
+    ((some table) (column-reference/int-id (str table)))
+    (none column-reference/plain)))
+
+(type referenced-table
+  (fn ((ref str)) (option (ref str))))
+
+(defn referenced-table (key)
+  (map-some (find (iter int-reference-keys)
+              (fn (reference)
+                (= (first reference) key)))
+            (fn (reference) (second reference))))
+
+(type key-shift
+  (fn ((ref str) (ref (vec table-shift)))
+    int))
+
+(defn key-shift (key shifts)
+  (-> (referenced-table key)
+      (then-some (fn (table) (table-shift-of table shifts)))
+      (unwrap-or 0)))
+
+(type table-shift-of
+  (fn ((ref str) (ref (vec table-shift)))
+    (option int)))
+
+(defn table-shift-of (table shifts)
+  (map-some (find (iter shifts)
+              (fn (shift)
+                (= (as-str (:table shift)) table)))
+            (fn (shift) (:shift shift))))
