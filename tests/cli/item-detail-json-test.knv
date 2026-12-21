@@ -1,0 +1,74 @@
+(use json/value field json->int json->items json->text
+                null?)
+
+(use ledger/api ->repository)
+
+(use ledger/model ->item-id ->session ->timestamp kind
+                  status)
+
+(use ledger/model/sessions ->session-id ->session-notice)
+(use ledger/model/notices ->notice-kind)
+(use ledger/operations/items ->item-detail)
+(use cli/item-detail-json detail-envelope)
+(use support/items work-item)
+
+(defn detail-with-session-notices (notices)
+  (->item-detail :repository none
+                 :item (work-item "rm-0001" kind/build status/merged)
+                 :deps (vec)
+                 :children (vec)
+                 :criterion-statuses (vec)
+                 :proposals (vec)
+                 :pull-request none
+                 :fix-requests (vec)
+                 :external-blockers (vec)
+                 :decisions (vec)
+                 :notices (vec)
+                 :session-notices notices))
+
+(defn a-session-notice ()
+  (->session-notice :session-id (->session-id :value 1)
+                    :session (->session :name (str "build-a"))
+                    :item (->item-id :value (str "rm-0001"))
+                    :kind (->notice-kind :value (str "unpushed-commits"))
+                    :manager (->session :name (str "mgr"))
+                    :count 1
+                    :notified-at (->timestamp :value (str "t1"))))
+
+(deftest the-object-holds-the-item-and-its-lists
+  (let (document (detail-envelope (detail-with-session-notices (vec))))
+    (assert (every? (vec "item" "deps" "children"
+                         "criterion_verdicts" "proposals"
+                         "pull_request" "external_blockers"
+                         "decisions" "notices"
+                         "session_notices")
+                    (fn (key)
+                      (some? (field (ref document) key)))))))
+
+(deftest each-session-notice-shows-its-session-kind-count-and-manager
+  (let (document (detail-envelope (detail-with-session-notices (vec (a-session-notice))))
+        notices (unwrap (json->items (ref (unwrap (field (ref document)
+                                                         "session_notices")))))
+        notice (ref (unwrap (first notices))))
+    (assert (= (len notices) 1))
+    (assert (= (json->text (ref (unwrap (field notice "session"))))
+               (some (str "build-a"))))
+    (assert (= (json->text (ref (unwrap (field notice "kind"))))
+               (some (str "unpushed-commits"))))
+    (assert (= (json->int (ref (unwrap (field notice "count"))))
+               (some 1)))
+    (assert (= (json->text (ref (unwrap (field notice "manager"))))
+               (some (str "mgr"))))
+    (assert (= (json->text (ref (unwrap (field notice "notified_at"))))
+               (some (str "t1"))))))
+
+(deftest the-object-names-the-repository-of-the-item-roadmap
+  (let (document (detail-envelope (assoc (detail-with-session-notices (vec))
+                                         :repository (some (->repository
+                                                             :path (str "/src/kiln"))))))
+    (assert (= (json->text (ref (unwrap (field (ref document) "repository"))))
+               (some (str "/src/kiln"))))))
+
+(deftest the-object-names-no-repository-as-null
+  (let (document (detail-envelope (detail-with-session-notices (vec))))
+    (assert (null? (ref (unwrap (field (ref document) "repository")))))))

@@ -1,8 +1,7 @@
 (module
-  "Changes a roadmap's max active cap and manager session in one transaction with their events. A new manager takes the unread deliveries, and the notices about items and proposed decisions sent to the former manager are cleared.")
+  "Changes a roadmap's max active cap, manager session, repository and design review settings in one transaction with their events. A repository is recorded as its main checkout and refused while another roadmap holds it. A new manager takes the unread deliveries, and the notices about items and proposed decisions sent to the former manager are cleared.")
 
 (use ledger/model roadmap timestamp)
-(use ledger/model/events event-draft)
 
 (use ledger/model/roadmap-changes ->manager-handover
                                   manager-handover
@@ -16,9 +15,11 @@
 (use ledger/sqlite/decision-notices clear-roadmap-decision-notices)
 (use ledger/sqlite/connection connection database-error)
 (use ledger/operations/lookups roadmap-required)
+(use ledger/operations/repository-holders check-repository-free)
+(use ledger/operations/repository-locations requested-main-checkout)
 
 (use ledger/operations/transaction in-transaction now record
-                                   transaction)
+                                   settings transaction)
 
 (use ledger/failure failure)
 
@@ -29,20 +30,23 @@
   :roadmap roadmap
   :changed-at (option timestamp))
 
-(defn change-roadmap (settings name change)
-  (in-transaction settings
-    (fn (transaction)
-      (apply-change transaction (as-str name) (ref change)))))
-
-(type apply-change
-  (fn ((ref transaction)
-       (ref str)
-       (ref roadmap-change))
+(type change-roadmap
+  (fn ((ref settings) string roadmap-change)
     (result roadmap-update failure)))
+
+(defn change-roadmap (settings name change)
+  (let-try (repository (requested-main-checkout (clone (:repository change))))
+    (let (located (assoc change :repository repository))
+      (in-transaction settings
+        (fn (transaction)
+          (apply-change transaction (as-str name) (ref located)))))))
 
 (defn apply-change (transaction name change)
   (let-try (before (roadmap-required (ref (:connection transaction)) name)
-            after (changed-roadmap (ref before) change))
+            after (changed-roadmap (ref before) change)
+            _ (check-repository-free (ref (:connection transaction))
+                                     (ref (:repository after))
+                                     (some (clone (:id after)))))
     (if (= before after)
       (ok (->roadmap-update :earlier before
                             :roadmap after
@@ -88,10 +92,6 @@
       (ok (->manager-handover :redelivered redelivered
                               :cleared-notices items
                               :cleared-decision-notices decisions)))))
-
-(type record-all
-  (fn ((ref transaction) (vec event-draft))
-    (result unit failure)))
 
 (defn record-all (transaction drafts)
   (loop (pending drafts)

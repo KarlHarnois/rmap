@@ -1,13 +1,15 @@
 (module
-  "Adds and clears an item's external blockers, each in one transaction with its event.")
+  "Adds and clears an item's external blockers, each in one transaction with its event, and reads a blocker that must exist.")
 
 (use ledger/model ->external-blocker ->external-blocker-id
-                  external-blocker external-blocker-id
-                  item-id)
+                  blocker-checker external-blocker
+                  external-blocker-id item-id)
+
+(use ledger/model/blocker-checks blocker-draft)
 
 (use ledger/core/external-blockers check-external-blocker-add
-                                   check-external-blocker-clear
-                                   check-external-blocker-text)
+                                   check-external-blocker-text
+                                   check-uncleared-blocker-of)
 
 (use ledger/core/snapshot existing)
 (use ledger/refusal external-blocker-refusal refusal)
@@ -17,30 +19,23 @@
                                      insert-external-blocker)
 
 (use ledger/sqlite/generated fresh-id)
-(use ledger/sqlite/snapshot load-snapshot)
+(use ledger/operations/snapshot load-snapshot)
 
 (use ledger/operations/transaction in-transaction now record
-                                   settings transaction)
+                                   transaction)
 
 (use ledger/failure failure)
 
 (use ledger/external-blocker-events external-blocker-added
                                     external-blocker-cleared)
 
-(export add-external-blocker clear-external-blocker)
+(export add-external-blocker clear-external-blocker
+        existing-blocker)
 
-(type add-external-blocker
-  (fn ((ref settings) item-id string)
-    (result external-blocker failure)))
-
-(defn add-external-blocker (settings item text)
+(defn add-external-blocker (settings item draft)
   (in-transaction settings
     (fn (transaction)
-      (add-within transaction (ref item) (clone text)))))
-
-(type clear-external-blocker
-  (fn ((ref settings) item-id string (option string))
-    (result external-blocker failure)))
+      (add-within transaction (ref item) (ref draft)))))
 
 (defn clear-external-blocker (settings item blocker text-note)
   (in-transaction settings
@@ -50,32 +45,50 @@
                     blocker
                     (ref text-note)))))
 
-(type add-within
-  (fn ((ref transaction) (ref item-id) string)
+(type existing-blocker
+  (fn ((ref transaction) (ref external-blocker-id))
     (result external-blocker failure)))
 
-(defn add-within (transaction item text)
+(defn existing-blocker (transaction id)
+  (let-try (found (external-blocker-with-id (ref (:connection transaction))
+                                            id))
+    (match found
+      ((some blocker) (ok blocker))
+      (none (err (failure/refused (refusal/external-blocker (external-blocker-refusal/external-blocker-not-found
+                                                              (clone id)))))))))
+
+(type add-within
+  (fn ((ref transaction)
+       (ref item-id)
+       (ref blocker-draft))
+    (result external-blocker failure)))
+
+(defn add-within (transaction item draft)
   (let-try (snapshot (load-snapshot (ref (:connection transaction)))
             owner (existing (ref snapshot) item)
             _ (check-external-blocker-add (ref snapshot) item)
-            _ (check-external-blocker-text (as-str text))
+            _ (check-external-blocker-text (as-str (:text draft)))
             id (fresh-id (ref (:connection transaction))))
-    (let (blocker (new-blocker transaction item text id))
+    (let (blocker (new-blocker transaction item draft id))
       (let-try (_ (insert-external-blocker (ref (:connection transaction))
                                            (ref blocker))
                 _ (record transaction
                           (external-blocker-added (ref owner) (ref blocker))))
         (ok blocker)))))
 
-(defn new-blocker (transaction item text id)
+(defn new-blocker (transaction item draft id)
   (->external-blocker :id (->external-blocker-id :value id)
                       :item (clone item)
-                      :text text
+                      :text (clone (:text draft))
                       :created-at (now transaction)
                       :created-by (actor-of transaction)
                       :cleared-at none
                       :cleared-by none
-                      :clear-note none))
+                      :clear-note none
+                      :checked-by (unwrap-or (:checked-by draft)
+                                             blocker-checker/manager)
+                      :check-after (unwrap-or (clone (:check-after draft))
+                                              (now transaction))))
 
 (defn actor-of (transaction)
   (clone (:actor (:stamp transaction))))
@@ -92,7 +105,7 @@
     (let-try (snapshot (load-snapshot (ref (:connection transaction)))
               owner (existing (ref snapshot) item)
               found (existing-blocker transaction (ref id))
-              _ (check-external-blocker-clear (ref found) item))
+              _ (check-uncleared-blocker-of (ref found) item))
       (let (after (cleared-blocker transaction (ref found) note))
         (let-try (_ (clear-external-blocker-row (ref (:connection transaction))
                                                 (ref after))
@@ -101,18 +114,6 @@
                                                       (ref found)
                                                       (ref after))))
           (ok after))))))
-
-(type existing-blocker
-  (fn ((ref transaction) (ref external-blocker-id))
-    (result external-blocker failure)))
-
-(defn existing-blocker (transaction id)
-  (let-try (found (external-blocker-with-id (ref (:connection transaction))
-                                            id))
-    (match found
-      ((some blocker) (ok blocker))
-      (none (err (failure/refused (refusal/external-blocker (external-blocker-refusal/external-blocker-not-found
-                                                              (clone id)))))))))
 
 (defn cleared-blocker (transaction blocker note)
   (assoc (clone blocker)

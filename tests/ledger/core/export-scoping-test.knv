@@ -1,0 +1,122 @@
+(use ledger/model ->dep ->roadmap-id dep-type kind runtime
+                  status)
+
+(use ledger/model/sessions ->session-id ->session-record)
+(use ledger/model/export-sources ->export-sources)
+(use ledger/core/snapshot scope)
+(use ledger/core/export-reach reach-of)
+(use ledger/core/export-scoping scoped-sources)
+(use support/items id-of in-roadmap roadmap-of work-item)
+(use support/factories/decisions a-decision)
+(use support/factories/item-notices an-item-notice)
+(use support/factories/pull-requests a-pull-request)
+(use support/factories/fix-requests a-fix-request)
+
+(defn road-sources ()
+  (scoped-to (scope/one-roadmap (->roadmap-id :value (str "rm-road")))))
+
+(defn scoped-to (scope)
+  (let (sources (two-roadmap-sources)
+        reach (reach-of (ref scope)
+                        (ref (:stored-items sources))
+                        (ref (:stored-decisions sources))))
+    (scoped-sources (ref sources) (ref reach))))
+
+(defn two-roadmap-sources ()
+  (->export-sources
+    :stored-roadmaps (vec (roadmap-of "rm-road" "m")
+                          (roadmap-of "rm-other" "m"))
+    :stored-items (vec (road-item) (other-item))
+    :stored-criteria (vec)
+    :stored-criterion-verdicts (vec)
+    :stored-deps (vec (dep-between "rm-0001" "rm-0002")
+                      (dep-between "rm-0002" "rm-0001"))
+    :stored-sessions (vec (session-on (some (id-of "rm-0002")))
+                          (session-on none))
+    :stored-reports (vec)
+    :stored-fix-requests (vec (a-fix-request)
+                              (assoc (a-fix-request) :item (id-of "rm-0002")))
+    :stored-pull-requests (vec (a-pull-request)
+                               (assoc (a-pull-request) :item (id-of "rm-0002")))
+    :stored-reviews (vec)
+    :stored-carries (vec)
+    :stored-decisions (vec (a-decision)
+                           (assoc (a-decision)
+                                  :roadmap-id (->roadmap-id :value (str "rm-other"))))
+    :stored-option-points (vec)
+    :stored-external-blockers (vec)
+    :stored-item-notices (vec (an-item-notice)
+                              (assoc (an-item-notice) :item (id-of "rm-0002")))
+    :stored-decision-notices (vec)
+    :stored-session-notices (vec)
+    :stored-rulings (vec)
+    :stored-item-proposals (vec)
+    :stored-proposal-criteria (vec)
+    :stored-proposal-deps (vec)
+    :stored-option-skips (vec)
+    :stored-held-starts (vec)))
+
+(defn dep-between (waiting blocking)
+  (->dep :item (id-of waiting)
+         :on (id-of blocking)
+         :type dep-type/blocks))
+
+(defn session-on (item)
+  (->session-record :id (->session-id :value 1)
+                    :name (str "worker")
+                    :item item
+                    :kind none
+                    :runtime runtime/ringleader
+                    :branch none
+                    :base none
+                    :started-at (clone (:created-at (road-item)))
+                    :ended-at none
+                    :end-reason none
+                    :review-kind none))
+
+(defn road-item ()
+  (work-item "rm-0001" kind/research status/open))
+
+(defn other-item ()
+  (in-roadmap (work-item "rm-0002" kind/research status/open)
+              "rm-other"))
+
+(deftest every-roadmap-keeps-every-record
+  (let (sources (scoped-to scope/every-roadmap))
+    (assert (= (len (:stored-roadmaps sources)) 2))
+    (assert (= (len (:stored-items sources)) 2))
+    (assert (= (len (:stored-sessions sources)) 2))
+    (assert (= (len (:stored-decisions sources)) 2))))
+
+(deftest one-roadmap-keeps-its-roadmap-and-items
+  (let (sources (road-sources))
+    (assert (= (len (:stored-roadmaps sources)) 1))
+    (assert (= (:id (unwrap (first (:stored-items sources))))
+               (id-of "rm-0001")))
+    (assert (= (len (:stored-items sources)) 1))))
+
+(deftest one-roadmap-keeps-the-records-of-its-items
+  (let (sources (road-sources))
+    (assert (= (len (:stored-pull-requests sources)) 1))
+    (assert (= (:item (unwrap (first (:stored-item-notices sources))))
+               (id-of "rm-0001")))))
+
+(deftest one-roadmap-keeps-its-decisions
+  (let (sources (road-sources))
+    (assert (= (len (:stored-decisions sources)) 1))
+    (assert (= (:value (:roadmap-id (unwrap (first (:stored-decisions
+                                                     sources)))))
+               (str "rm-road")))))
+
+(deftest one-roadmap-drops-sessions-of-no-item-and-of-other-items
+  (assert (= (len (:stored-sessions (road-sources)))
+             0)))
+
+(deftest one-roadmap-keeps-each-dep-of-its-items-on-another-roadmap
+  (assert (= (:stored-deps (road-sources))
+             (vec (dep-between "rm-0001" "rm-0002")))))
+
+(deftest one-roadmap-keeps-the-fix-requests-of-its-items
+  (assert (= (collect (map (iter (:stored-fix-requests (road-sources)))
+                        (fn (request) (clone (:item request)))))
+             (vec (id-of "rm-0001")))))

@@ -1,0 +1,125 @@
+(use json/value copy-of field json->items json->text)
+
+(use support/rmap database-with-roadmap error-code run-rmap
+                  run-rmap-with-stdin)
+
+(use support/pr-commands build-id report-build review-start)
+(use support/shas first-sha)
+
+(def two-findings-document
+  "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"the loop never ends\"}, {\"kind\": \"non-blocking\", \"text\": \"rename x\"}]}")
+
+(defn reviewed-with-findings (name)
+  (let (database (database-with-roadmap name)
+        id (build-id (ref database)))
+    (assert (= (:exit-code (report-build (ref database)
+                                         (ref id)
+                                         "done"
+                                         (vec "--pr" "1" "--head" first-sha)))
+               0))
+    (assert (= (:exit-code (review-start (ref database) (ref id) "r1"))
+               0))
+    (assert (= (:exit-code
+                 (run-rmap-with-stdin
+                   (clone database)
+                   (owned (vec "pr" "review"
+                               (as-str id)
+                               "--verdict" "changes"
+                               "--kind" "behavior" "--head"
+                               first-sha "--reviewer" "r1"
+                               "--findings" "-"))
+                   (str two-findings-document)))
+               0))
+    (pair database id)))
+
+(defn owned (words)
+  (collect (map (iter words)
+             (fn (word) (str word)))))
+
+(defn decide (database finding outcome by)
+  (run-rmap (clone database)
+            (vec "finding" "decide" finding outcome
+                 "--reason" "style only" "--by" by)))
+
+(defn finding-shown (database id index)
+  (let (shown (run-rmap (clone database)
+                        (vec "pr" "show" (as-str id)))
+        pull-request (copy-of (unwrap (field (ref (:json shown))
+                                             "pull_request")))
+        reviews (unwrap (json->items (ref (unwrap (field (ref pull-request)
+                                                         "reviews")))))
+        findings (unwrap (json->items (ref (unwrap (field (at reviews 0)
+                                                          "findings"))))))
+    (copy-of (at findings index))))
+
+(defn decided-event-count (database id)
+  (let (reply (run-rmap (clone database)
+                        (vec "log" "--item" (as-str id))))
+    (-> (unwrap (json->items (unwrap (field (:json reply) "events"))))
+        iter
+        (filter (fn (event)
+                  (= (json->text (ref (unwrap (field event "type"))))
+                     (some (str "finding-decided")))))
+        count)))
+
+(defn text-of (value key)
+  (json->text (ref (unwrap (field value key)))))
+
+(deftest the-manager-decides-a-non-blocking-finding-with-one-event
+  (let (setup (reviewed-with-findings "e2e-finding-decide")
+        database (first setup)
+        id (second setup))
+    (assert (= (:exit-code (decide (ref database) "2" "--waived" "m1"))
+               0))
+    (let (finding (finding-shown (ref database) (ref id) 1))
+      (assert (= (text-of (ref finding) "outcome")
+                 (some (str "waived"))))
+      (assert (= (text-of (ref finding) "outcome_reason")
+                 (some (str "style only"))))
+      (assert (= (text-of (ref finding) "decided_by")
+                 (some (str "m1"))))
+      (assert (some? (text-of (ref finding) "decided_at"))))
+    (assert (= (decided-event-count (ref database) (ref id))
+               1))))
+
+(deftest a-blocking-waiver-by-the-manager-is-refused-and-writes-nothing
+  (let (setup (reviewed-with-findings "e2e-finding-waive")
+        database (first setup)
+        id (second setup)
+        refused (decide (ref database) "1" "--waived" "m1"))
+    (assert (= (error-code (ref refused))
+               (str "blocking-waived-by-manager")))
+    (assert (= (text-of (ref (finding-shown (ref database) (ref id) 0))
+                        "outcome")
+               none))
+    (assert (= (decided-event-count (ref database) (ref id))
+               0))))
+
+(deftest another-session-is-refused-and-writes-nothing
+  (let (setup (reviewed-with-findings "e2e-finding-other")
+        database (first setup)
+        id (second setup)
+        refused (decide (ref database) "2" "--waived" "s1"))
+    (assert (= (error-code (ref refused))
+               (str "decider-not-manager")))
+    (assert (= (decided-event-count (ref database) (ref id))
+               0))))
+
+(deftest a-fold-on-the-head-of-the-review-is-refused
+  (let (setup (reviewed-with-findings "e2e-finding-fold")
+        database (first setup))
+    (assert (= (error-code (ref (decide (ref database) "2" "--folded" "m1")))
+               (str "folded-on-review-head")))))
+
+(deftest the-user-waives-a-blocking-finding
+  (let (setup (reviewed-with-findings "e2e-finding-user")
+        database (first setup)
+        id (second setup)
+        decided (run-rmap (clone database)
+                          (vec "--actor" "user" "finding"
+                               "decide" "1" "--waived"
+                               "--reason" "risk taken")))
+    (assert (= (:exit-code decided) 0))
+    (assert (= (text-of (ref (finding-shown (ref database) (ref id) 0))
+                        "decided_by")
+               (some (str "user"))))))

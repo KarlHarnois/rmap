@@ -1,31 +1,35 @@
 (module
-  "Lists items and shows one item with its dependencies, children, pull request, the decisions it raised or waits on and the notices about it sent to the roadmap's manager.")
+  "Lists items and shows one item with its roadmap's repository, its dependencies, children, pull request, fix requests, the decisions it raised or waits on, and the notices about it and about its ended sessions sent to the roadmap's manager.")
 
 (use ledger/model dep external-blocker item item-id
-                  snapshot)
+                  repository snapshot)
 
 (use ledger/model/criteria criterion-status)
 (use ledger/model/follow-ups follow-up)
 (use ledger/model/notices item-notice)
+(use ledger/model/fix-requests fix-request)
 
 (use ledger/core/index index-of ledger-index
                        with-shown-state)
 
 (use ledger/core/external-blockers external-blockers-of)
-(use ledger/core/snapshot deps-of existing in-scope?)
+
+(use ledger/core/snapshot deps-of existing in-scope?
+                          roadmap-of)
+
 (use ledger/core/epics children-of)
 (use ledger/sqlite/events ->event-filter)
-(use ledger/sqlite/snapshot load-snapshot)
+(use ledger/operations/snapshot load-snapshot)
 (use ledger/sqlite/criterion-verdicts criterion-verdicts-for)
 (use ledger/sqlite/follow-ups follow-ups-of)
 (use ledger/sqlite/item-notices item-notices-of)
+(use ledger/sqlite/session-notices item-session-notices)
+(use ledger/sqlite/fix-requests item-fix-requests)
+(use ledger/model/sessions session-notice)
 (use ledger/core/criterion-statuses criterion-statuses)
-
-(use ledger/operations/transaction in-read-transaction
-                                   settings)
-
+(use ledger/operations/transaction in-read-transaction)
 (use ledger/failure failure)
-(use ledger/operations/lookups scope-named)
+(use ledger/operations/roadmap-scopes requested-scope)
 (use ledger/sqlite/connection connection)
 (use ledger/model/pull-requests pull-request)
 (use ledger/operations/pull-requests pull-request-for)
@@ -40,28 +44,24 @@
 
 (defstruct item-detail
   :item item
+  :repository (option repository)
   :deps (vec dep)
   :children (vec item)
   :criterion-statuses (vec criterion-status)
   :proposals (vec follow-up)
   :pull-request (option pull-request)
+  :fix-requests (vec fix-request)
   :external-blockers (vec external-blocker)
   :decisions (vec linked-decision)
-  :notices (vec item-notice))
-
-(type list-items
-  (fn ((ref settings) (option string))
-    (result (vec item) failure)))
+  :notices (vec item-notice)
+  :session-notices (vec session-notice))
 
 (defn list-items (settings roadmap)
   (in-read-transaction settings
     (fn (transaction)
       (items-within (ref (:connection transaction))
+                    settings
                     (ref roadmap)))))
-
-(type show-item
-  (fn ((ref settings) item-id)
-    (result item-detail failure)))
 
 (defn show-item (settings id)
   (in-read-transaction settings
@@ -77,26 +77,36 @@
   (let-try (snapshot (load-snapshot connection)
             item (existing (ref snapshot) id)
             pull-request (pull-request-for connection id)
+            fix-requests (item-fix-requests connection id)
             verdicts (criterion-verdicts-for connection id)
             proposals (follow-ups-of connection id)
             raised (decisions-raised-by connection id)
             blocking (decisions-blocking connection id)
-            notices (item-notices-of connection id))
+            notices (item-notices-of connection id)
+            session-notices (item-session-notices connection id))
     (let (index (index-of (ref snapshot))
           statuses (criterion-statuses (ref item) (ref verdicts)))
       (ok (->item-detail
             :item (with-shown-state (ref index) (ref item))
+            :repository (repository-of (ref snapshot) (ref item))
             :deps (deps-of (ref snapshot) id)
             :children (shown-children-of (ref snapshot) (ref index) id)
             :criterion-statuses statuses
             :proposals proposals
             :pull-request pull-request
+            :fix-requests fix-requests
             :external-blockers (external-blockers-of (ref snapshot) id)
             :decisions (linked-decisions (ref raised) (ref blocking))
-            :notices notices)))))
+            :notices notices
+            :session-notices session-notices)))))
 
-(defn items-within (connection roadmap)
-  (let-try (scope (scope-named connection roadmap)
+(defn repository-of (snapshot item)
+  (match (roadmap-of snapshot item)
+    ((some roadmap) (clone (:repository roadmap)))
+    (none none)))
+
+(defn items-within (connection settings roadmap)
+  (let-try (scope (requested-scope connection settings roadmap)
             snapshot (load-snapshot connection))
     (ok (shown-items (ref snapshot) (ref scope)))))
 

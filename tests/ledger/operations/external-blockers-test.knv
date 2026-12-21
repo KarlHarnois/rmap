@@ -1,9 +1,12 @@
 (use ledger/model claim kind)
 (use ledger/model/events event-type)
+(use ledger/state show-item)
 
-(use ledger/state add-external-blocker
-                  clear-external-blocker show-item)
+(use ledger/operations/external-blockers add-external-blocker
+                                         clear-external-blocker)
 
+(use ledger/model ->timestamp blocker-checker)
+(use support/blocker-drafts blocker-draft)
 (use support/item-drafts added-id item-draft)
 (use support/item-moves claimed reported-research)
 (use support/ledger scratch-ledger)
@@ -15,13 +18,21 @@
 (defn blockers-of (settings id)
   (clone (:external-blockers (unwrap-ok (show-item settings id)))))
 
+(defn future-time ()
+  (->timestamp :value (str "2999-01-01T00:00:00.000Z")))
+
+(defn added-blocker (settings item)
+  (unwrap-ok (add-external-blocker settings
+                                   (clone item)
+                                   (blocker-draft "the release"))))
+
 (deftest adding-a-blocker-stores-it-and-records-one-event
   (let (settings (scratch-ledger "external-blocker-added")
         item (research (ref settings))
         before (len (unwrap-ok (all-events (ref settings))))
         blocker (unwrap-ok (add-external-blocker (ref settings)
                                                  (clone item)
-                                                 (str "the release")))
+                                                 (blocker-draft "the release")))
         events (unwrap-ok (all-events (ref settings)))
         event (unwrap (last events)))
     (assert (= (:text blocker) (str "the release")))
@@ -39,7 +50,7 @@
         before (len (unwrap-ok (all-events (ref settings)))))
     (assert (= (refusal-code-of (add-external-blocker (ref settings)
                                                       (clone item)
-                                                      (str "  ")))
+                                                      (blocker-draft "  ")))
                (some (str "blank-external-blocker"))))
     (assert (= (len (unwrap-ok (all-events (ref settings))))
                before))))
@@ -50,7 +61,7 @@
                       (research (ref settings))))
     (assert (ok? (add-external-blocker (ref settings)
                                        (clone item)
-                                       (str "the release"))))
+                                       (blocker-draft "the release"))))
     (assert (not= (:claim (:item (unwrap-ok (show-item (ref settings)
                                                        (clone item)))))
                   claim/unclaimed))))
@@ -60,7 +71,8 @@
         item (reported-research (ref settings)))
     (assert (= (refusal-code-of (add-external-blocker (ref settings)
                                                       (clone item)
-                                                      (str "the release")))
+                                                      (blocker-draft
+                                                        "the release")))
                (some (str "not-blockable"))))))
 
 (deftest clearing-a-blocker-records-one-event-and-keeps-the-row
@@ -68,7 +80,7 @@
         item (research (ref settings))
         blocker (unwrap-ok (add-external-blocker (ref settings)
                                                  (clone item)
-                                                 (str "the release")))
+                                                 (blocker-draft "the release")))
         before (len (unwrap-ok (all-events (ref settings))))
         cleared (unwrap-ok (clear-external-blocker (ref settings)
                                                    (clone item)
@@ -92,7 +104,8 @@
         item (research (ref settings))
         blocker (unwrap-ok (add-external-blocker (ref settings)
                                                  (clone item)
-                                                 (str "the release"))))
+                                                 (blocker-draft
+                                                   "the release"))))
     (unwrap-ok (clear-external-blocker (ref settings)
                                        (clone item)
                                        (clone (:value (:id blocker)))
@@ -118,7 +131,8 @@
         other (research (ref settings))
         blocker (unwrap-ok (add-external-blocker (ref settings)
                                                  (clone other)
-                                                 (str "the release"))))
+                                                 (blocker-draft
+                                                   "the release"))))
     (assert (= (refusal-code-of (clear-external-blocker (ref settings)
                                                         (clone item)
                                                         (clone (:value (:id blocker)))
@@ -130,10 +144,32 @@
         item (research (ref settings))
         blocker (unwrap-ok (add-external-blocker (ref settings)
                                                  (clone item)
-                                                 (str "the release"))))
+                                                 (blocker-draft
+                                                   "the release"))))
     (unwrap-ok (clear-external-blocker (ref settings)
                                        (clone item)
                                        (clone (:value (:id blocker)))
                                        none))
     (assert (= (len (blockers-of (ref settings) item))
                1))))
+
+(deftest a-blocker-without-a-checker-is-checked-by-the-manager-from-when-it-was-recorded
+  (let (settings (scratch-ledger "external-blocker-default-check")
+        item (research (ref settings))
+        blocker (added-blocker (ref settings) (ref item)))
+    (assert (= (:checked-by blocker) blocker-checker/manager))
+    (assert (= (:check-after blocker) (:created-at blocker)))))
+
+(deftest a-blocker-keeps-the-checker-and-check-time-it-was-given
+  (let (settings (scratch-ledger "external-blocker-given-check")
+        item (research (ref settings))
+        blocker (unwrap-ok (add-external-blocker (ref settings)
+                                                 (clone item)
+                                                 (assoc (blocker-draft
+                                                          "the release")
+                                                        :checked-by (some blocker-checker/user)
+                                                        :check-after (some (future-time)))))
+        stored (unwrap (first (blockers-of (ref settings) item))))
+    (assert (= (:checked-by stored) blocker-checker/user))
+    (assert (= (:check-after stored) (future-time)))
+    (assert (= (:checked-by blocker) blocker-checker/user))))

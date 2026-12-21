@@ -1,5 +1,10 @@
 (use ledger/model ->session kind status)
 (use ledger/model/pull-requests ->head review-kind verdict)
+
+(use ledger/model/criteria ->criterion-gap
+                           ->criterion-verdict-id
+                           criterion-result)
+
 (use ledger/refusal criterion-refusal refusal)
 (use ledger/core/verified-approvals check-verified-approval)
 
@@ -10,27 +15,41 @@
 (use support/pull-requests review-as)
 (use support/shas first-sha second-sha)
 
+(defn approve-check (verdicts)
+  (check-verified-approval (ref (two-criteria-build))
+                           (ref (approve-by-r1))
+                           (ref verdicts)
+                           (ref (first-head))))
+
 (defn approve-by-r1 ()
   (review-as (ref (:id (two-criteria-build)))
              "r1" verdict/approve first-sha))
 
-(defn unverified-refusal (ids)
-  (refusal/criterion (criterion-refusal/approve-with-unverified-criteria
+(defn unmet-refusal (gaps)
+  (refusal/criterion (criterion-refusal/approve-with-unmet-criteria
                        (->session :name (str "r1"))
                        (first-head)
-                       (only-criteria ids))))
+                       gaps)))
+
+(defn gap-without-verdict (index) (gap-of index none))
+
+(defn failed-gap (index)
+  (gap-of index (some criterion-result/failed)))
+
+(defn gap-of (index verdict)
+  (let (criterion (at (:criteria (two-criteria-build)) index))
+    (->criterion-gap :id (clone (:id criterion))
+                     :text (clone (:text criterion))
+                     :verdict verdict)))
+
+(defn failed-first-criterion ()
+  (assoc (a-criterion-verdict)
+         :id (->criterion-verdict-id :value 2)
+         :verdict criterion-result/failed))
 
 (defn verdict-on-second-criterion ()
   (assoc (a-criterion-verdict)
          :criterion (clone (:id (at (:criteria (two-criteria-build)) 1)))))
-
-(defn only-criteria (ids)
-  (collect (map (filter (iter (:criteria (two-criteria-build)))
-                  (fn (criterion)
-                    (any? (iter ids)
-                      (fn (id)
-                        (= (:value (:id criterion)) id)))))
-                clone)))
 
 (defn first-head ()
   (->head :sha (str first-sha)))
@@ -40,46 +59,47 @@
          :criteria (criteria-from (vec (str "one") (str "two")))))
 
 (deftest a-behavior-approve-without-verdicts-lists-every-criterion
-  (assert (= (unwrap-err (check-verified-approval (ref (two-criteria-build))
-                                                  (ref (approve-by-r1))
-                                                  (ref (vec))
-                                                  (ref (first-head))))
-             (unverified-refusal (vec 1 2)))))
+  (assert (= (unwrap-err (approve-check (vec)))
+             (unmet-refusal (vec (gap-without-verdict 0)
+                                 (gap-without-verdict 1))))))
 
-(deftest a-behavior-approve-lists-only-the-criteria-without-a-verdict
-  (assert (= (unwrap-err (check-verified-approval (ref (two-criteria-build))
-                                                  (ref (approve-by-r1))
-                                                  (ref (vec (a-criterion-verdict)))
-                                                  (ref (first-head))))
-             (unverified-refusal (vec 2)))))
+(deftest a-behavior-approve-lists-only-the-criteria-without-a-met-verdict
+  (assert (= (unwrap-err (approve-check (vec (a-criterion-verdict))))
+             (unmet-refusal (vec (gap-without-verdict 1))))))
 
-(deftest a-behavior-approve-with-a-verdict-on-every-criterion-passes
-  (assert (ok? (check-verified-approval (ref (two-criteria-build))
-                                        (ref (approve-by-r1))
-                                        (ref (vec (a-criterion-verdict)
-                                                  (verdict-on-second-criterion)))
-                                        (ref (first-head))))))
+(deftest a-behavior-approve-with-a-met-verdict-on-every-criterion-passes
+  (assert (ok? (approve-check (vec (a-criterion-verdict)
+                                   (verdict-on-second-criterion))))))
 
-(deftest a-verdict-from-another-reviewer-does-not-count
-  (assert (= (unwrap-err (check-verified-approval
-                           (ref (two-criteria-build))
-                           (ref (approve-by-r1))
-                           (ref (vec (assoc (a-criterion-verdict)
-                                            :reviewer (->session :name (str
-                                                                         "r2")))
-                                     (verdict-on-second-criterion)))
-                           (ref (first-head))))
-             (unverified-refusal (vec 1)))))
+(deftest a-behavior-approve-with-a-failed-criterion-lists-it-as-failed
+  (assert (= (unwrap-err (approve-check (vec (failed-first-criterion)
+                                             (verdict-on-second-criterion))))
+             (unmet-refusal (vec (failed-gap 0))))))
+
+(deftest a-met-verdict-after-a-failed-one-counts
+  (assert (ok? (approve-check (vec (failed-first-criterion)
+                                   (assoc (a-criterion-verdict)
+                                          :id (->criterion-verdict-id :value 3))
+                                   (verdict-on-second-criterion))))))
+
+(deftest a-failed-verdict-after-a-met-one-refuses
+  (assert (= (unwrap-err (approve-check (vec (a-criterion-verdict)
+                                             (failed-first-criterion)
+                                             (verdict-on-second-criterion))))
+             (unmet-refusal (vec (failed-gap 0))))))
 
 (deftest a-verdict-on-another-head-does-not-count
-  (assert (= (unwrap-err (check-verified-approval
-                           (ref (two-criteria-build))
-                           (ref (approve-by-r1))
-                           (ref (vec (assoc (a-criterion-verdict)
-                                            :head (some (->head :sha (str second-sha))))
-                                     (verdict-on-second-criterion)))
-                           (ref (first-head))))
-             (unverified-refusal (vec 1)))))
+  (assert (= (unwrap-err (approve-check (vec (assoc (a-criterion-verdict)
+                                                    :head (some (->head :sha (str
+                                                                               second-sha))))
+                                             (verdict-on-second-criterion))))
+             (unmet-refusal (vec (gap-without-verdict 0))))))
+
+(deftest a-failed-verdict-on-another-head-after-a-met-one-does-not-count
+  (assert (ok? (approve-check (vec (a-criterion-verdict)
+                                   (assoc (failed-first-criterion)
+                                          :head (some (->head :sha (str second-sha))))
+                                   (verdict-on-second-criterion))))))
 
 (deftest a-changes-verdict-needs-no-criterion-verdict
   (assert (ok? (check-verified-approval (ref (two-criteria-build))
@@ -94,5 +114,5 @@
   (assert (ok? (check-verified-approval (ref (two-criteria-build))
                                         (ref (assoc (approve-by-r1)
                                                     :kind review-kind/design))
-                                        (ref (vec))
+                                        (ref (vec (failed-first-criterion)))
                                         (ref (first-head))))))

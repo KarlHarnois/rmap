@@ -1,16 +1,14 @@
 (module
-  "Applies a change of max active cap, manager session, design gate and max design rounds to a roadmap, or refuses it.")
+  "Applies a change of max active cap, manager session, repository, design gate and max design rounds to a roadmap, or refuses it.")
 
-(use ledger/model ->session design-gate roadmap session)
-(use ledger/model/roadmap-changes cap-change roadmap-change)
+(use ledger/model ->session design-gate repository roadmap
+                  session)
+
+(use ledger/model/roadmap-changes cap-change)
 (use ledger/core/max-active check-max-active)
 (use ledger/refusal refusal roadmap-refusal)
 
 (export changed-roadmap)
-
-(type changed-roadmap
-  (fn ((ref roadmap) (ref roadmap-change))
-    (result roadmap refusal)))
 
 (defn changed-roadmap (roadmap change)
   (let-try (capped (with-cap (clone roadmap)
@@ -18,7 +16,17 @@
             managed (with-manager capped (clone (:manager change)))
             limited (with-design-rounds managed
                                         (ref (:max-design-rounds change))))
-    (ok (with-design-gate limited (clone (:design-gate change))))))
+    (ok (-> limited
+            (with-design-gate (clone (:design-gate change)))
+            (with-repository (clone (:repository change)))))))
+
+(type with-repository
+  (fn (roadmap (option repository)) roadmap))
+
+(defn with-repository (roadmap repository)
+  (match repository
+    ((some chosen) (assoc roadmap :repository (some chosen)))
+    (none roadmap)))
 
 (type with-design-gate
   (fn (roadmap (option design-gate)) roadmap))
@@ -36,10 +44,6 @@
   (match change
     (keep (ok roadmap))
     ((set-to rounds) (design-limited roadmap (clone rounds)))))
-
-(type design-limited
-  (fn (roadmap (option int))
-    (result roadmap refusal)))
 
 (defn design-limited (roadmap rounds)
   (match rounds
@@ -72,10 +76,6 @@
   (let-try (_ (check-max-active (clone max-active)))
     (ok (assoc roadmap :max-active max-active))))
 
-(type with-manager
-  (fn (roadmap (option session))
-    (result roadmap refusal)))
-
 (defn with-manager (roadmap manager)
   (match manager
     ((some session) (managed-by roadmap (trimmed session)))
@@ -91,9 +91,6 @@
     ((= (:manager roadmap) session)
      (err (refusal/roadmap (roadmap-refusal/manager-unchanged session))))
     (else (ok (assoc roadmap :manager session)))))
-
-(type trimmed
-  (fn ((ref session)) session))
 
 (defn trimmed (session)
   (->session :name (str (trim (as-str (:name session))))))

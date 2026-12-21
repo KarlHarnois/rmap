@@ -1,0 +1,88 @@
+(use ledger/model ->timestamp blocker-checker kind status)
+(use ledger/core/blocker-checks with-blocker-checks)
+(use ledger/core/actions action actor planned)
+
+(use support/items child-of claimed epic-item
+                   external-blocker-on snapshot-of
+                   work-item)
+
+(def blocked-at "2026-01-01T00:00:00Z")
+
+(defn checks-at (blocker now)
+  (let (snapshot (snapshot-with blocker))
+    (with-blocker-checks (vec (planned action/wait none none))
+                         (ref snapshot)
+                         (ref (child-of (started-build) "rm-e1"))
+                         (ref (time-at now)))))
+
+(defn snapshot-with (blocker)
+  (assoc (snapshot-of (vec (child-of (started-build) "rm-e1")
+                           (epic-item "rm-e1"))
+                      (vec))
+         :external-blockers (vec blocker)))
+
+(defn started-build ()
+  (claimed (work-item "rm-0001" kind/build status/dispatched)))
+
+(defn blocker-on (owner check-after cleared-at)
+  (assoc (external-blocker-on "rm-x1" owner
+                              (str "the release")
+                              cleared-at)
+         :check-after (time-at check-after)))
+
+(defn time-at (text)
+  (->timestamp :value (str text)))
+
+(defn listed-actions (actions)
+  (collect (map (iter actions)
+             (fn (planned)
+               (pair (:action planned) (:actor planned))))))
+
+(deftest a-blocker-whose-check-time-passed-lists-a-check-for-the-manager
+  (assert (= (listed-actions (checks-at (blocker-on "rm-0001" blocked-at none)
+                                        "2026-01-02T00:00:00Z"))
+             (vec (pair action/wait none)
+                  (pair action/check-blocker (some actor/manager))))))
+
+(deftest a-check-names-the-blocker-it-acts-on
+  (let (actions (checks-at (blocker-on "rm-0001" blocked-at none)
+                           "2026-01-02T00:00:00Z"))
+    (assert (= (map-some (clone (:blocker (at actions 1)))
+                 (fn (blocker)
+                   (clone (:value (:id blocker)))))
+               (some (str "rm-x1"))))))
+
+(deftest a-check-is-due-at-its-check-time
+  (assert (= (len (checks-at (blocker-on "rm-0001" blocked-at none)
+                             blocked-at))
+             2)))
+
+(deftest a-blocker-checked-by-the-user-lists-a-check-for-the-user
+  (let (blocker (assoc (blocker-on "rm-0001" blocked-at none)
+                       :checked-by blocker-checker/user))
+    (assert (= (:actor (at (checks-at blocker "2026-01-02T00:00:00Z") 1))
+               (some actor/user)))))
+
+(deftest a-check-time-in-the-future-lists-no-check
+  (assert (= (listed-actions
+               (checks-at (blocker-on "rm-0001" "2026-02-01T00:00:00Z" none)
+                          "2026-01-02T00:00:00Z"))
+             (vec (pair action/wait none)))))
+
+(deftest a-cleared-blocker-lists-no-check
+  (assert (= (len (checks-at (blocker-on
+                               "rm-0001" blocked-at
+                               (some (time-at "2026-01-01T12:00:00Z")))
+                             "2026-01-02T00:00:00Z"))
+             1)))
+
+(deftest a-blocker-on-the-epic-lists-a-check-on-its-started-child
+  (assert (= (len (checks-at (blocker-on "rm-e1" blocked-at none)
+                             "2026-01-02T00:00:00Z"))
+             2)))
+
+(deftest a-check-time-later-by-milliseconds-lists-no-check
+  (assert (= (listed-actions
+               (checks-at (blocker-on "rm-0001" "2026-12-21T02:00:00.900Z" none)
+                          "2026-12-21T02:00:00.100Z"))
+             (vec (pair action/wait none)))))

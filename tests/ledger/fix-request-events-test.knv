@@ -1,0 +1,70 @@
+(use json/value copy-of field json->int null?)
+(use ledger/model kind status)
+(use ledger/model/sessions ->session-id)
+(use ledger/model ->session ->timestamp)
+(use ledger/model/fix-requests ->fix-read)
+(use ledger/core/move move)
+(use ledger/core/session-changes session-change)
+(use ledger/move-events ->applied-move)
+
+(use ledger/fix-request-events fix-request-read-event
+                               fix-requested)
+
+(use support/items claimed work-item)
+(use support/payloads columns side side-int side-text)
+
+(use support/factories/fix-requests a-fix-request
+                                    read-by-session)
+
+(defn requested-payload ()
+  (let (applied (->applied-move :before (build-in status/in-review)
+                                :after (build-in status/fixing)
+                                :move move/request-fixes
+                                :session-change session-change/kept))
+    (copy-of (ref (:payload (fix-requested (ref applied)
+                                           (ref (a-fix-request))))))))
+
+(defn build-in (status)
+  (claimed (work-item "rm-0001" kind/build status)))
+
+(defn read-payload (request)
+  (copy-of (ref (:payload (fix-request-read-event (ref (build-in status/fixing))
+                                                  (ref request)
+                                                  (ref (read-at 5)))))))
+
+(defn read-at (id)
+  (->fix-read :session-id (->session-id :value id)
+              :session (->session :name (str "worker"))
+              :at (->timestamp :value (str "2026-01-06T00:00:00Z"))))
+
+(deftest a-fix-request-records-its-columns-and-the-move-to-fixing
+  (let (payload (requested-payload))
+    (assert (= (columns payload)
+               (vec (str "created_at")
+                    (str "head_sha")
+                    (str "instructions")
+                    (str "item_id")
+                    (str "requested_by")
+                    (str "status"))))
+    (assert (= (side-text (copy-of (ref payload)) "status" "new")
+               (some (str "fixing"))))
+    (assert (= (side-text (copy-of (ref payload)) "requested_by" "new")
+               (some (str "m1"))))
+    (assert (= (json->int (ref (unwrap (field (ref payload) "fix_request_id"))))
+               (some 1)))))
+
+(deftest a-first-read-records-the-reader-and-the-time
+  (let (payload (read-payload (a-fix-request)))
+    (assert (= (columns payload)
+               (vec (str "read_at") (str "read_session_id"))))
+    (assert (null? (ref (side (copy-of (ref payload))
+                              "read_session_id" "old"))))
+    (assert (= (side-int (copy-of (ref payload)) "read_session_id" "new")
+               (some 5)))))
+
+(deftest a-takeover-read-records-the-earlier-reader-as-old
+  (let (payload (read-payload (read-by-session (a-fix-request) 4 "worker")))
+    (assert (= (side-int (copy-of (ref payload)) "read_session_id" "old")
+               (some 4)))
+    (assert (= (side-int (copy-of (ref payload)) "read_session_id" "new")
+               (some 5)))))

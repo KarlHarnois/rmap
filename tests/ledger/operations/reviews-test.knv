@@ -1,5 +1,5 @@
 (use json/value copy-of)
-(use ledger/api ->session clock end-reason settings)
+(use ledger/api ->session clock end-reason)
 (use ledger/api/delivery review-request)
 (use ledger/api/item ->item-id)
 (use ledger/delivery-api dismiss record-head record-review)
@@ -64,12 +64,8 @@
     (count (filter (iter sessions)
              (fn (row) (none? (at row 3)))))))
 
-(type review-sessions
-  (fn ((ref settings))
-    (vec (vec (option string)))))
-
 (defn review-sessions (settings)
-  (let (connection (unwrap-ok (open (as-str (:database-path settings))))
+  (let (connection (unwrap-ok (open (as-str (:path (:ledger settings)))))
         rows (unwrap-ok (query (ref connection)
                                "SELECT name, kind, started_at, ended_at, end_reason FROM sessions WHERE kind = 'review' ORDER BY id"
                                (ref (vec)))))
@@ -462,7 +458,30 @@
                    (record-review
                      (ref settings)
                      (review-as (ref id) "r1" verdict/approve first-sha)))
-                 (some (str "approve-with-unverified-criteria"))))
+                 (some (str "approve-with-unmet-criteria"))))
       (assert (= (len (unwrap-ok (all-events (ref settings))))
                  events-before))
       (assert (= (live-review-session-count (ref settings)) 1)))))
+
+(deftest an-approve-with-met-verdicts-only-from-another-session-writes-nothing
+  (let (settings (scratch-ledger "review-approve-other-session")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (verify-every-met (ref settings) (ref id) "r1" first-sha)
+    (abandon (ref settings) "r1")
+    (review-start-as (ref settings) (ref id) "r2")
+    (assert (= (refusal-code-of
+                 (record-review
+                   (ref settings)
+                   (review-as (ref id) "r2" verdict/approve first-sha)))
+               (some (str "approve-with-unmet-criteria"))))
+    (assert (= (live-review-session-count (ref settings)) 1))))
+
+(deftest a-changes-is-recorded-when-every-criterion-is-met
+  (let (settings (scratch-ledger "review-changes-all-met")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (verify-every-met (ref settings) (ref id) "r1" first-sha)
+    (assert (ok? (record-review
+                   (ref settings)
+                   (review-as (ref id) "r1" verdict/changes first-sha))))))

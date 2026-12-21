@@ -1,15 +1,14 @@
 (module
-  "Decides what a claim does: an open item gets its first worker, and a dispatched or fixing item whose worker ended is taken over in place.")
+  "Decides what a claim does: an open item gets its first worker, and a dispatched or fixing item whose worker ended is taken over in place. Checks that a session is the one an item is claimed by.")
 
-(use ledger/model claim item session session-kind snapshot
-                  status)
-
+(use ledger/model claim item session session-kind status)
 (use ledger/refusal item-refusal refusal session-refusal)
 (use ledger/core/ready blockage-of unblocked?)
 (use ledger/core/index index-of)
 
-(export check-claim claim-of claim-plan claim-steps
-        claim-type claimant claimed-by? claimed-status)
+(export check-claim check-claimant claim-of claim-plan
+        claim-steps claim-type claimant claimed-by?
+        claimed-status)
 
 (defstruct claim-plan
   :from status
@@ -25,6 +24,16 @@
   (collect (map (iter (claim-plans))
              (fn (plan)
                (pair (:from plan) (:target plan))))))
+
+(type check-claimant
+  (fn ((ref item) (ref session))
+    (result unit refusal)))
+
+(defn check-claimant (item session)
+  (if (claimed-by? (ref (:claim item)) session)
+    (ok (do))
+    (err (refusal/session (session-refusal/session-not-claimant (clone session)
+                                                                (clone (:id item)))))))
 
 (type claimed-by?
   (fn ((ref claim) (ref session)) bool))
@@ -47,18 +56,11 @@
     ((some plan) (:target plan))
     (none (refused-claim-target))))
 
-(type check-claim
-  (fn ((ref snapshot) (ref item))
-    (result unit refusal)))
-
 (defn check-claim (snapshot item)
   (match (claim-of item)
     ((some plan)
      (check-planned-claim snapshot item (:type plan)))
     (none (ok (do)))))
-
-(type claim-of
-  (fn ((ref item)) (option claim-plan)))
 
 (defn claim-of (item)
   (-> (iter (claim-plans))
@@ -95,9 +97,6 @@
   (let-try (_ (check-has-criteria item))
     (check-ready snapshot item)))
 
-(type check-has-criteria
-  (fn ((ref item)) (result unit refusal)))
-
 (defn check-has-criteria (item)
   (if (empty? (:criteria item))
     (err (refusal/item item-refusal/criteria-required))
@@ -108,9 +107,6 @@
     (if (unblocked? (ref blockage))
       (ok (do))
       (err (refusal/item (item-refusal/not-ready blockage))))))
-
-(type check-worker-ended
-  (fn ((ref claim)) (result unit refusal)))
 
 (defn check-worker-ended (claim)
   (match claim

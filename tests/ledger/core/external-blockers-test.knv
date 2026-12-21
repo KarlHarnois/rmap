@@ -3,8 +3,9 @@
 
 (use ledger/core/external-blockers blocking-external-blockers
                                    check-external-blocker-add
-                                   check-external-blocker-clear
                                    check-external-blocker-text
+                                   check-recheck-time
+                                   check-uncleared-blocker-of
                                    external-blockers-of)
 
 (use ledger/refusal decision-refusal
@@ -22,6 +23,14 @@
 
 (defn open-item ()
   (work-item "rm-0001" kind/build status/open))
+
+(defn recheck-at (until now)
+  (check-recheck-time (ref (->external-blocker-id :value (str "rm-x1")))
+                      (ref (time-at until))
+                      (ref (time-at now))))
+
+(defn time-at (text)
+  (->timestamp :value (str text)))
 
 (deftest an-uncleared-blocker-on-the-item-holds-it
   (assert (= (len (blocking-external-blockers
@@ -123,9 +132,8 @@
   (let (blocker (external-blocker-on "rm-x1" "rm-0001"
                                      (str "the release")
                                      (cleared "2026-01-02T00:00:00Z")))
-    (assert (= (unwrap-err (check-external-blocker-clear (ref blocker)
-                                                         (ref (id-of
-                                                                "rm-0001"))))
+    (assert (= (unwrap-err (check-uncleared-blocker-of (ref blocker)
+                                                       (ref (id-of "rm-0001"))))
                (refusal/external-blocker (external-blocker-refusal/external-blocker-cleared
                                            (->external-blocker-id :value (str "rm-x1"))))))))
 
@@ -133,9 +141,29 @@
   (let (blocker (external-blocker-on "rm-x1" "rm-0002"
                                      (str "the release")
                                      none))
-    (assert (= (unwrap-err (check-external-blocker-clear (ref blocker)
-                                                         (ref (id-of
-                                                                "rm-0001"))))
+    (assert (= (unwrap-err (check-uncleared-blocker-of (ref blocker)
+                                                       (ref (id-of "rm-0001"))))
                (refusal/external-blocker (external-blocker-refusal/external-blocker-in-other-item
                                            (->external-blocker-id :value (str "rm-x1"))
                                            (id-of "rm-0001")))))))
+
+(deftest a-recheck-to-a-later-time-passes
+  (assert (ok? (recheck-at "2026-01-02T00:00:00.000Z"
+                           "2026-01-01T00:00:00.000Z"))))
+
+(deftest a-recheck-later-by-milliseconds-passes
+  (assert (ok? (recheck-at "2026-12-21T02:00:00.900Z"
+                           "2026-12-21T02:00:00.100Z"))))
+
+(deftest a-recheck-to-now-is-refused
+  (assert (= (unwrap-err (recheck-at "2026-01-01T00:00:00.000Z"
+                                     "2026-01-01T00:00:00.000Z"))
+             (refusal/external-blocker (external-blocker-refusal/recheck-not-later
+                                         (->external-blocker-id :value (str "rm-x1"))
+                                         (time-at "2026-01-01T00:00:00.000Z")
+                                         (time-at
+                                           "2026-01-01T00:00:00.000Z"))))))
+
+(deftest a-recheck-to-an-earlier-time-is-refused
+  (assert (err? (recheck-at "2025-12-31T00:00:00.000Z"
+                            "2026-01-01T00:00:00.000Z"))))

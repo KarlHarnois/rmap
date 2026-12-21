@@ -1,11 +1,13 @@
+(use ledger/model/decisions with-blocks)
+(use support/decision-reaches with-decision-id with-raiser)
 (use support/shas first-sha second-sha)
 
 (use support/factories/pull-requests a-pull-request
                                      a-review)
 
 (use ledger/model ->decision-id ->item-id ->roadmap-id
-                  ->session ->timestamp decision-status item
-                  kind origin session-kind status)
+                  ->session ->timestamp decision-status kind
+                  origin session-kind status)
 
 (use support/factories/criteria a-criterion-verdict
                                 criteria-from)
@@ -32,6 +34,8 @@
                                  generated-snapshot)
 
 (def seed-count 300)
+
+(def listed-at "2026-01-01T00:00:00Z")
 
 (defn worker ()
   (some (->session :name (str "worker"))))
@@ -71,10 +75,14 @@
                 :pull-requests (vec)
                 :criterion-verdicts (vec)
                 :live-reviews (vec)
+                :live-workers (vec)
+                :fix-requests (vec)
                 :rulings (vec)
                 :item-notices (vec)
                 :blocked-reports (vec)
-                :held-starts (vec)))
+                :held-starts (vec)
+                :worker-starts (vec)
+                :now (->timestamp :value (str listed-at))))
 
 (defn ids-of (listed)
   (collect (map (filter (iter listed) item-listed?)
@@ -102,8 +110,6 @@
       (match (entry-item entry)
         ((some item) (started? (ref (:item item))))
         (none true)))))
-
-(type started? (fn ((ref item)) bool))
 
 (defn started? (item)
   (and (not= (:status item) status/open)
@@ -144,10 +150,14 @@
                               :pull-requests (vec (pull-request-with verdict))
                               :criterion-verdicts verdicts
                               :live-reviews live-reviews
+                              :live-workers (vec)
+                              :fix-requests (vec)
                               :rulings (vec)
                               :item-notices (vec)
                               :blocked-reports (vec)
-                              :held-starts (vec)))
+                              :held-starts (vec)
+                              :worker-starts (vec)
+                              :now (->timestamp :value (str listed-at))))
            (ref (vec))))
 
 (defn approved-deliveries ()
@@ -155,10 +165,14 @@
                 :pull-requests (vec (pull-request-with verdict/approve))
                 :criterion-verdicts (vec)
                 :live-reviews (vec)
+                :live-workers (vec)
+                :fix-requests (vec)
                 :rulings (vec)
                 :item-notices (vec)
                 :blocked-reports (vec)
-                :held-starts (vec)))
+                :held-starts (vec)
+                :worker-starts (vec)
+                :now (->timestamp :value (str listed-at))))
 
 (defn pull-request-with (verdict)
   (pull-request-with-review first-sha first-sha verdict))
@@ -233,8 +247,8 @@
 
 (defn finished-with-rejected (status)
   (let (item (work-item "rm-0001" kind/build status)
-        decision (assoc (sample-decision decision-status/rejected)
-                        :item (some (clone (:id item)))))
+        decision (-> (sample-decision decision-status/rejected)
+                     (with-raiser (some (clone (:id item))))))
     (next-of (ref (snapshot-of (vec item) (vec)))
              (ref (vec (road)))
              (ref (reports-only (no-reports)))
@@ -307,23 +321,26 @@
 
 (deftest a-dispatched-item-is-worked-by-its-session
   (assert (= (claimed-in status/dispatched)
-             (some (pair action/work (pair actor/worker (worker)))))))
+             (some (pair action/work
+                         (pair (some actor/worker) (worker)))))))
 
 (deftest a-reported-item-has-its-report-accepted-by-the-manager
   (assert (= (claimed-in status/reported)
-             (some (pair action/accept-report (pair actor/manager (worker)))))))
+             (some (pair action/accept-report
+                         (pair (some actor/manager) (worker)))))))
 
 (deftest an-item-in-review-is-reviewed-by-the-controller
   (assert (= (claimed-in status/in-review)
-             (some (pair action/review (pair actor/controller none))))))
+             (some (pair action/review (pair (some actor/controller) none))))))
 
 (deftest a-fixing-item-is-fixed-by-its-session
   (assert (= (claimed-in status/fixing)
-             (some (pair action/fix (pair actor/worker (worker)))))))
+             (some (pair action/fix
+                         (pair (some actor/worker) (worker)))))))
 
 (deftest a-merging-item-without-a-pull-request-goes-back-to-review
   (assert (= (claimed-in status/merging)
-             (some (pair action/review (pair actor/controller none))))))
+             (some (pair action/review (pair (some actor/controller) none))))))
 
 (deftest an-epic-is-not-listed
   (assert (empty? (next-in (snapshot-of (vec (epic-item "rm-0001")
@@ -394,7 +411,7 @@
                           (fn (planned) (:action planned))))
                (vec action/work action/answer)))
     (assert (= (:actor (at (entry-actions (at listed 0)) 1))
-               actor/manager))))
+               (some actor/manager)))))
 
 (deftest the-newest-done-report-is-the-report-accept-report-accepts
   (let (listed (next-of (ref (alone (claimed (work-item "rm-0001"
@@ -417,26 +434,26 @@
 (deftest an-approved-build-in-review-is-merged-by-the-controller
   (let (planned (in-review-action verdict/approve))
     (assert (= (:action planned) action/merge))
-    (assert (= (:actor planned) actor/controller))))
+    (assert (= (:actor planned) (some actor/controller)))))
 
 (deftest a-build-with-changes-asked-is-sent-to-fixes
   (let (planned (in-review-action verdict/changes))
-    (assert (= (:action planned) action/send-fixes))
-    (assert (= (:actor planned) actor/manager))))
+    (assert (= (:action planned) action/request-fixes))
+    (assert (= (:actor planned) (some actor/manager)))))
 
 (deftest an-approved-merging-build-is-merged-by-the-controller
   (let (planned (build-action status/merging verdict/approve))
     (assert (= (:action planned) action/merge))
-    (assert (= (:actor planned) actor/controller))))
+    (assert (= (:actor planned) (some actor/controller)))))
 
 (deftest a-merging-build-with-changes-asked-is-sent-to-fixes
   (assert (= (:action (build-action status/merging verdict/changes))
-             action/send-fixes)))
+             action/request-fixes)))
 
 (deftest a-decision-comes-before-the-item-that-raised-it
   (let (item (started-build "rm-0001" 2)
-        decisions (vec (assoc (sample-decision decision-status/proposed)
-                              :item (some (clone (:id item)))))
+        decisions (vec (-> (sample-decision decision-status/proposed)
+                           (with-raiser (some (clone (:id item))))))
         listed (listed-with (snapshot-of (vec item) (vec))
                             decisions))
     (assert (= (names-of (ref listed))
@@ -447,12 +464,12 @@
         raiser (started-build "rm-0002" 3)
         held (assoc (work-item "rm-0003" kind/build status/open)
                     :priority 0)
-        raised (assoc (sample-decision decision-status/proposed)
-                      :item (some (clone (:id raiser))))
-        blocking (assoc (sample-decision decision-status/proposed)
-                        :id (->decision-id :value (str "rm-d002"))
-                        :item (some (clone (:id raiser)))
-                        :blocks (vec (clone (:id held))))
+        raised (with-raiser (sample-decision decision-status/proposed)
+                            (some (clone (:id raiser))))
+        blocking (-> (sample-decision decision-status/proposed)
+                     (with-decision-id (->decision-id :value (str "rm-d002")))
+                     (with-raiser (some (clone (:id raiser))))
+                     (with-blocks (vec (clone (:id held)))))
         listed (listed-with (snapshot-of (vec urgent raiser held) (vec))
                             (vec raised blocking)))
     (assert (= (names-of (ref listed))
@@ -480,8 +497,8 @@
 (deftest a-decision-held-only-by-a-finished-item-comes-last
   (let (merged (work-item "rm-0001" kind/build status/merged)
         item (started-build "rm-0002" 4)
-        decisions (vec (assoc (sample-decision decision-status/proposed)
-                              :item (some (clone (:id merged)))))
+        decisions (vec (-> (sample-decision decision-status/proposed)
+                           (with-raiser (some (clone (:id merged))))))
         listed (listed-with (snapshot-of (vec merged item) (vec))
                             decisions))
     (assert (= (names-of (ref listed))
@@ -509,8 +526,8 @@
 
 (deftest an-open-item-held-by-a-proposed-decision-lists-only-the-decision
   (let (item (work-item "rm-0001" kind/build status/open)
-        decision (assoc (sample-decision decision-status/proposed)
-                        :blocks (vec (clone (:id item))))
+        decision (-> (sample-decision decision-status/proposed)
+                     (with-blocks (vec (clone (:id item)))))
         listed (listed-with (snapshot-of (vec item) (vec))
                             (vec decision)))
     (assert (= (names-of (ref listed))
@@ -520,19 +537,19 @@
 
 (deftest a-rejected-decision-is-replanned-by-the-manager
   (let (item (work-item "rm-0001" kind/build status/open)
-        decision (assoc (sample-decision decision-status/rejected)
-                        :blocks (vec (clone (:id item))))
+        decision (-> (sample-decision decision-status/rejected)
+                     (with-blocks (vec (clone (:id item)))))
         listed (listed-with (snapshot-of (vec item) (vec))
                             (vec decision))
         planned (clone (at (entry-actions (at listed 0)) 0)))
     (assert (decision-listed? (at listed 0)))
     (assert (= (:action planned) action/replan))
-    (assert (= (:actor planned) actor/manager))))
+    (assert (= (:actor planned) (some actor/manager)))))
 
 (deftest a-rejected-decision-whose-raiser-closed-is-not-listed
   (let (item (work-item "rm-0001" kind/design status/accepted)
-        decision (assoc (sample-decision decision-status/rejected)
-                        :item (some (clone (:id item))))
+        decision (-> (sample-decision decision-status/rejected)
+                     (with-raiser (some (clone (:id item)))))
         listed (listed-with (snapshot-of (vec item) (vec))
                             (vec decision)))
     (assert (empty? listed))))
@@ -544,8 +561,8 @@
 
 (deftest an-item-that-raised-a-rejected-decision-waits-on-it
   (let (item (claimed (work-item "rm-0001" kind/design status/reported))
-        decision (assoc (sample-decision decision-status/rejected)
-                        :item (some (clone (:id item))))
+        decision (-> (sample-decision decision-status/rejected)
+                     (with-raiser (some (clone (:id item)))))
         listed (listed-with (snapshot-of (vec item) (vec))
                             (vec decision))
         planned (clone (unwrap (first (entry-actions
@@ -556,11 +573,11 @@
 
 (deftest a-dispatched-build-waits-on-the-decisions-it-raised
   (let (item (claimed (work-item "rm-0001" kind/build status/dispatched))
-        proposed (assoc (sample-decision decision-status/proposed)
-                        :item (some (clone (:id item))))
-        rejected (assoc (sample-decision decision-status/rejected)
-                        :id (->decision-id :value (str "rm-d2"))
-                        :item (some (clone (:id item))))
+        proposed (-> (sample-decision decision-status/proposed)
+                     (with-raiser (some (clone (:id item)))))
+        rejected (-> (sample-decision decision-status/rejected)
+                     (with-decision-id (->decision-id :value (str "rm-d2")))
+                     (with-raiser (some (clone (:id item)))))
         entry (item-entry-for (listed-with (snapshot-of (vec item) (vec))
                                            (vec proposed rejected))
                               "rm-0001"))
@@ -572,8 +589,8 @@
 
 (deftest a-merging-build-waits-on-a-proposed-decision-it-raised
   (let (item (claimed (work-item "rm-0001" kind/build status/merging))
-        decision (assoc (sample-decision decision-status/proposed)
-                        :item (some (clone (:id item))))
+        decision (-> (sample-decision decision-status/proposed)
+                     (with-raiser (some (clone (:id item)))))
         entry (item-entry-for (next-of (ref (with-decisions
                                               (snapshot-of (vec item) (vec))
                                               (ref (vec (clone decision)))))
@@ -586,8 +603,8 @@
 
 (deftest a-merging-build-waits-on-a-rejected-decision-it-raised
   (let (item (claimed (work-item "rm-0001" kind/build status/merging))
-        decision (assoc (sample-decision decision-status/rejected)
-                        :item (some (clone (:id item))))
+        decision (-> (sample-decision decision-status/rejected)
+                     (with-raiser (some (clone (:id item)))))
         entry (item-entry-for (next-of (ref (with-decisions
                                               (snapshot-of (vec item) (vec))
                                               (ref (vec (clone decision)))))
@@ -610,7 +627,7 @@
 (deftest an-approved-build-without-verdicts-is-verified-by-the-controller
   (let (planned (approved-action (vec)))
     (assert (= (:action planned) action/verify))
-    (assert (= (:actor planned) actor/controller))))
+    (assert (= (:actor planned) (some actor/controller)))))
 
 (deftest an-approved-build-with-met-verdicts-merges
   (assert (= (:action
@@ -630,7 +647,7 @@
                                         verdict/changes
                                         (vec (live-review "r1"))))
     (assert (= (:action planned) action/review))
-    (assert (= (:actor planned) actor/worker))
+    (assert (= (:actor planned) (some actor/worker)))
     (assert (= (:session planned)
                (some (->session :name (str "r1")))))))
 
@@ -639,7 +656,8 @@
                                             (vec (live-review "r1"))))
     (assert (= (len actions) 1))
     (assert (= (:action (at actions 0)) action/review))
-    (assert (= (:actor (at actions 0)) actor/worker))
+    (assert (= (:actor (at actions 0))
+               (some actor/worker)))
     (assert (= (:session (at actions 0))
                (some (->session :name (str "r1")))))))
 
@@ -655,20 +673,25 @@
                                                                  verdict/changes))
                                            :criterion-verdicts (vec)
                                            :live-reviews (vec)
+                                           :live-workers (vec)
+                                           :fix-requests (vec)
                                            :rulings (vec)
                                            :item-notices (vec)
                                            :blocked-reports (vec)
-                                           :held-starts (vec)))
+                                           :held-starts (vec)
+                                           :worker-starts (vec)
+                                           :now (->timestamp :value (str listed-at))))
                         (ref (vec)))
         planned (clone (at (entry-actions (at listed 0)) 0)))
     (assert (= (:action planned) action/review))
-    (assert (= (:actor planned) actor/controller))))
+    (assert (= (:actor planned) (some actor/controller)))))
 
 (deftest a-blocked-build-whose-dependency-merged-lists-a-resume-for-its-worker
   (let (actions (blocked-build-actions status/merged))
     (assert (= (len actions) 2))
     (assert (= (:action (at actions 1)) action/resume))
-    (assert (= (:actor (at actions 1)) actor/worker))
+    (assert (= (:actor (at actions 1))
+               (some actor/worker)))
     (assert (= (:session (at actions 1)) (worker)))))
 
 (deftest a-blocked-build-with-an-unfinished-dependency-only-waits

@@ -1,26 +1,33 @@
 (module
-  "Names one next action in plain text: the action, with the review kind it needs, its pull request, its report and whether the manager read it, its last notice, the items, decisions and external blockers it waits on, and the dropped items it needs a replan for.")
+  "Names one next action in plain text: the action, with the review kind it needs, its pull request, its report and whether the manager read it, the fix request it delivers, the external blocker it checks, its last notice, the items, decisions and external blockers it waits on, whether it parks its item or resumes after a decision, and the dropped items it needs a replan for.")
 
 (use ledger/api case-name)
 (use ledger/api/decision notice shown-notice)
 (use ledger/api/delivery review-kind review-kind-names)
-(use ledger/api/item action-names blockage)
+(use ledger/api/item action-names blockage park-mark)
+(use cli/park-mark-text parked-note resume-suffix)
 
 (export action-text)
 
 (defn action-text (planned)
-  (let (held (held-suffix (ref (:reasons planned))))
+  (let (held (held-suffix (ref (:reasons planned))
+                          (ref (:park-mark planned))))
     (str (case-name action-names (:action planned))
          (review-kind-suffix (ref (:review-kind planned)))
          (pull-request-suffix (ref (:pull-request planned)))
          (report-suffix planned)
+         (fix-request-suffix (:fix-request planned))
+         (blocker-suffix (ref (:blocker planned)))
          (notice-suffix (ref (shown-notice planned)))
+         (resume-suffix (ref (:park-mark planned)))
          held)))
 
 (type held-suffix
-  (fn ((ref (option blockage))) string))
+  (fn ((ref (option blockage))
+       (ref park-mark))
+    string))
 
-(defn held-suffix (reasons)
+(defn held-suffix (reasons mark)
   (match reasons
     ((some blockage)
      (str (ids-suffix "after"
@@ -29,17 +36,19 @@
           (ids-suffix "dropped"
                       (collect (map (iter (:dropped-blockers blockage))
                                  (fn (id) (clone (:value id))))))
-          (ids-suffix "decision"
-                      (collect (map (iter (:decisions blockage))
-                                 (fn (id) (clone (:value id))))))
+          (ids-suffix "decision" (decision-entries blockage mark))
           (ids-suffix "external"
                       (collect (map (iter (:external-blockers blockage))
                                  (fn (blocker)
                                    (clone (:value (:id blocker)))))))))
     (none (str ""))))
 
-(type ids-suffix
-  (fn ((ref str) (vec string)) string))
+(defn decision-entries (blockage mark)
+  (let (entries (collect (map (iter (:decisions blockage))
+                           (fn (id) (clone (:value id))))))
+    (if (empty? entries)
+      entries
+      (vec (str (join entries ", ") (parked-note mark))))))
 
 (defn ids-suffix (label ids)
   (if (empty? ids)
@@ -60,6 +69,16 @@
     ((some linked) (str " (pr " (:value (:number linked)) ")"))
     (none (str ""))))
 
+(defn blocker-suffix (blocker)
+  (match blocker
+    ((some checked)
+     (str " (external "
+          (:value (:id checked))
+          ": "
+          (:text checked)
+          ")"))
+    (none (str ""))))
+
 (defn report-suffix (planned)
   (match (:report planned)
     ((some cited)
@@ -69,14 +88,16 @@
           ")"))
     (none (str ""))))
 
+(defn fix-request-suffix (request)
+  (match request
+    ((some id) (str " (fix request " (:value id) ")"))
+    (none (str ""))))
+
 (defn read-suffix (read)
   (match read
     ((some true) (str ", read"))
     ((some false) (str ", unread"))
     (none (str ""))))
-
-(type notice-suffix
-  (fn ((ref (option notice))) string))
 
 (defn notice-suffix (notice)
   (match notice

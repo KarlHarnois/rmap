@@ -1,0 +1,58 @@
+(use ledger/failure failure)
+
+(use ledger/operations/ledger-location ->ledger-environment
+                                       ->ledger-location
+                                       absent-ledger-policy
+                                       ledger-environment
+                                       location-for)
+
+(def given-path "/tmp/given.db")
+
+(type environment
+  (fn ((option (ref str)) (option (ref str)))
+    ledger-environment))
+
+(defn environment (xdg-data-home home)
+  (->ledger-environment :xdg-data-home (map-some xdg-data-home str)
+                        :home (map-some home str)))
+
+(defn machine-wide-location-in (environment)
+  (location-for (ref none) (ref environment)))
+
+(defn created-at (path)
+  (ok (->ledger-location :path (str path)
+                         :absent-ledger-policy absent-ledger-policy/create)))
+
+(deftest a-given-path-refuses-a-missing-ledger
+  (assert (= (location-for (ref (some (str given-path)))
+                           (ref (environment (some "/data")
+                                             (some "/home/wren"))))
+             (ok (->ledger-location
+                   :path (str given-path)
+                   :absent-ledger-policy absent-ledger-policy/refuse)))))
+
+(deftest an-absolute-xdg-data-home-holds-the-machine-wide-ledger
+  (assert (= (machine-wide-location-in (environment (some "/data")
+                                                    (some "/home/wren")))
+             (created-at "/data/rmap/ledger.db"))))
+
+(deftest a-relative-xdg-data-home-falls-back-to-home
+  (assert (= (machine-wide-location-in (environment (some "data")
+                                                    (some "/home/wren")))
+             (created-at "/home/wren/.local/share/rmap/ledger.db"))))
+
+(deftest home-holds-the-machine-wide-ledger-without-xdg-data-home
+  (assert (= (machine-wide-location-in (environment none (some "/home/wren")))
+             (created-at "/home/wren/.local/share/rmap/ledger.db"))))
+
+(deftest an-empty-home-fails-with-no-data-directory
+  (assert (= (machine-wide-location-in (environment none (some "")))
+             (err failure/no-data-directory))))
+
+(deftest a-relative-home-fails-with-no-data-directory
+  (assert (= (machine-wide-location-in (environment none (some "home")))
+             (err failure/no-data-directory))))
+
+(deftest no-home-and-no-xdg-data-home-fails-with-no-data-directory
+  (assert (= (machine-wide-location-in (environment none none))
+             (err failure/no-data-directory))))

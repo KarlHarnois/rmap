@@ -11,12 +11,12 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
 
-        knaveVersion = "0.22.0";
+        knaveVersion = "0.23.0";
 
         knaveSource = pkgs.fetchCrate {
           pname = "knave";
           version = knaveVersion;
-          hash = "sha256-2tR3Z2PYIzOzjZwG5WrRIK1ABjLsAveiffUOHE3rs8c=";
+          hash = "sha256-9FdBvurC2Dj90vye7lvl+C1ner4z78dauoHbRWFzX40=";
         };
 
         knave = pkgs.rustPlatform.buildRustPackage {
@@ -35,12 +35,12 @@
           hash = "sha256-10RYPOSnMQE826i4NGTInQwSPQ+9rgxtIOBtu3GXOL4=";
         };
 
-        knaveCommandantRevision = "8b99f2cb040c46e8d12708a23bf8e2b9553a1134";
+        knaveCommandantRevision = "521714130025a00a2d667e3bfe5acb1359d97604";
 
         knaveCommandantSource = pkgs.fetchgit {
           url = "https://github.com/KarlHarnois/knave-commandant";
           rev = knaveCommandantRevision;
-          hash = "sha256-hkoKGaMQ9SLZGR3jWwydeLDp0M4t+WnVYnfuYBgC8Yo=";
+          hash = "sha256-UNvUB4Ek40xGaBQxmLIIY4BfLI/2unWchE3xc+LQiTA=";
         };
 
         vendoredCrates = pkgs.rustPlatform.importCargoLock {

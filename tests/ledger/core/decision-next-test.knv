@@ -2,7 +2,7 @@
                   ->session ->timestamp decision-status kind
                   snapshot status)
 
-(use ledger/model/decisions decision)
+(use ledger/model/decisions decision with-blocks)
 (use ledger/core/actions action actor next-action)
 (use ledger/model/deliveries ->manager-read delivery notice)
 (use ledger/core/manager-reads due-to)
@@ -10,6 +10,7 @@
 (use ledger/core/decision-next decision-entries
                                decision-next)
 
+(use support/decision-reaches with-decision-id)
 (use support/decisions sample-decision with-decisions)
 (use support/items roadmap-of snapshot-of work-item)
 
@@ -17,10 +18,10 @@
   (decision-with "rm-d1" status "2026-01-01T00:00:00Z"))
 
 (defn decision-with (id status created)
-  (assoc (sample-decision status)
-         :id (->decision-id :value (str id))
-         :created-at (->timestamp :value (str created))
-         :asked-at none))
+  (-> (sample-decision status)
+      (with-decision-id (->decision-id :value (str id)))
+      (assoc :created-at (->timestamp :value (str created))
+             :asked-at none)))
 
 (type unread (fn (decision) decision))
 
@@ -45,18 +46,10 @@
                     (ref (roadmap-of "rm-road" "manager"))
                     decisions))
 
-(type entry-ids
-  (fn ((ref (vec decision-next)))
-    (vec string)))
-
 (defn entry-ids (entries)
   (collect (map (iter entries)
              (fn (entry)
                (clone (:value (:decision entry)))))))
-
-(type sole-action
-  (fn ((ref (vec decision-next)))
-    next-action))
 
 (defn sole-action (entries)
   (clone (unwrap (first (actions-of entries)))))
@@ -95,7 +88,7 @@
 
 (deftest a-standalone-decision-still-gets-an-entry
   (let (standalone (first-decision decision-status/proposed))
-    (assert (= (:item standalone) none))
+    (assert (= (:raised-by (:reach standalone)) none))
     (assert (= (entry-ids (ref (listed (ref (vec standalone)))))
                (vec (str "rm-d1"))))))
 
@@ -107,14 +100,14 @@
 (deftest a-settled-decision-the-manager-has-not-read-is-listed-for-delivery
   (let (planned (sole-action (ref (listed (ref (vec (unread (first-decision decision-status/accepted))))))))
     (assert (= (:action planned) action/deliver-decision))
-    (assert (= (:actor planned) actor/controller))
+    (assert (= (:actor planned) (some actor/controller)))
     (assert (= (:session planned)
                (some (->session :name (str "manager")))))
     (assert (= (:notice planned) (some notice/unsent)))))
 
 (deftest an-unread-rejected-decision-that-awaits-a-replan-is-delivered-then-replanned
-  (let (held (assoc (unread (first-decision decision-status/rejected))
-                    :blocks (vec (->item-id :value (str "rm-0001"))))
+  (let (held (-> (unread (first-decision decision-status/rejected))
+                 (with-blocks (vec (->item-id :value (str "rm-0001")))))
         entries (entries-in (ref (snapshot-of (vec (work-item "rm-0001"
                                                               kind/build
                                                               status/open))

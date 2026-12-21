@@ -1,0 +1,98 @@
+(module
+  "Describes the events of a fix request: the request a build's move to fixing records, and each session that reads it first.")
+
+(use json/value int->json json text->json)
+(use ledger/model item)
+
+(use ledger/model/fix-requests fix-read fix-request
+                               reader-of)
+
+(use ledger/model/events ->event-draft event-draft
+                         event-type)
+
+(use ledger/move-events applied-move move-changes)
+(use ledger/json-values id->json)
+
+(use ledger/changes column-change copy-change inserted
+                    payload-with-changes updated)
+
+(export fix-request-read-event fix-requested)
+
+(type fix-requested
+  (fn ((ref applied-move) (ref fix-request))
+    event-draft))
+
+(defn fix-requested (applied request)
+  (let (changes (request-insert-changes request))
+    (for-each (move-changes applied)
+      (fn (change)
+        (push! changes (copy-change change))))
+    (fix-request-event (ref (:after applied))
+                       request event-type/fix-requested
+                       (ref changes))))
+
+(type fix-request-read-event
+  (fn ((ref item)
+       (ref fix-request)
+       (ref fix-read))
+    event-draft))
+
+(defn fix-request-read-event (item before read)
+  (let (earlier (reader-of before))
+    (fix-request-event item before
+                       event-type/fix-request-read
+                       (ref (vec (updated "read_session_id"
+                                          (reader-id->json (ref earlier))
+                                          (reader-id->json (ref (some (clone read)))))
+                                 (updated "read_at"
+                                          (read-at->json (ref earlier))
+                                          (read-at->json (ref (some (clone read))))))))))
+
+(type reader-id->json
+  (fn ((ref (option fix-read))) json))
+
+(defn reader-id->json (read)
+  (match read
+    ((some present) (int->json (:value (:session-id present))))
+    (none json/null)))
+
+(type read-at->json
+  (fn ((ref (option fix-read))) json))
+
+(defn read-at->json (read)
+  (match read
+    ((some present)
+     (text->json (as-str (:value (:at present)))))
+    (none json/null)))
+
+(type request-insert-changes
+  (fn ((ref fix-request))
+    (vec column-change)))
+
+(defn request-insert-changes (request)
+  (vec (inserted "item_id"
+                 (id->json (ref (:item request))))
+       (inserted "head_sha"
+                 (text->json (as-str (:sha (:head request)))))
+       (inserted "instructions"
+                 (text->json (as-str (:instructions request))))
+       (inserted "requested_by"
+                 (text->json (as-str (:requested-by request))))
+       (inserted "created_at"
+                 (text->json (as-str (:value (:created-at request)))))))
+
+(defn fix-request-event (item request type changes)
+  (->event-draft :roadmap-id (some (clone (:roadmap-id item)))
+                 :item-id (some (clone (:id item)))
+                 :decision-id none
+                 :type type
+                 :payload (payload-with-changes changes
+                                                (fix-request-context request))))
+
+(type fix-request-context
+  (fn ((ref fix-request))
+    (vec (pair string json))))
+
+(defn fix-request-context (request)
+  (vec (pair (str "fix_request_id")
+             (int->json (:value (:id request))))))

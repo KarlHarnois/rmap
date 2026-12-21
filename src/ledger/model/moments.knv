@@ -1,0 +1,119 @@
+(module
+  "Reads a ledger timestamp, with or without milliseconds, as an instant in UTC, refusing a field out of its range, and orders two timestamps to the millisecond.")
+
+(use ledger/model/calendar ->civil-date civil-date->days
+                           days->civil-date)
+
+(use ledger/model/instants ->instant hours-per-day instant
+                           minutes-per-hour seconds-per-day
+                           seconds-per-hour
+                           seconds-per-minute)
+
+(export timestamp->instant timestamp-later?)
+
+(def milliseconds-per-second 1000)
+
+(def shortest-timestamp 19)
+
+(def millisecond-timestamp-length 24)
+
+(def milliseconds-start 20)
+
+(def milliseconds-end 23)
+
+(def field-spans
+  (vec (pair 0 4)
+       (pair 5 7)
+       (pair 8 10)
+       (pair 11 13)
+       (pair 14 16)
+       (pair 17 19)))
+
+(defstruct moment
+  :instant instant
+  :milliseconds int)
+
+(defstruct clock-time
+  :hour int
+  :minute int
+  :second int)
+
+(defn timestamp->instant (at)
+  (map-some (timestamp->moment at)
+    (fn (moment) (:instant moment))))
+
+(defn timestamp-later? (at other)
+  (let-try (moment (timestamp->moment at)
+            other-moment (timestamp->moment other))
+    (some (> (epoch-milliseconds moment)
+             (epoch-milliseconds other-moment)))))
+
+(defn timestamp->moment (at)
+  (let (text (as-str (:value at)))
+    (if (< (len text) shortest-timestamp)
+      none
+      (text->moment text))))
+
+(defn text->moment (text)
+  (let-try (numbers (field-numbers text)
+            milliseconds (milliseconds-of text))
+    (numbers->moment (ref numbers) milliseconds)))
+
+(defn field-numbers (text)
+  (let (numbers (collect (map (iter field-spans)
+                           (fn (span)
+                             (number-at text
+                                        (first (deref span))
+                                        (second (deref span)))))))
+    (if (every? (iter numbers) some?)
+      (some (collect (map (iter numbers) present-number)))
+      none)))
+
+(defn present-number (number)
+  (unwrap-or (deref number) 0))
+
+(defn milliseconds-of (text)
+  (if (= (len text) millisecond-timestamp-length)
+    (number-at text milliseconds-start milliseconds-end)
+    (some 0)))
+
+(defn number-at (text start end)
+  (match (the (result int parse-int-error)
+              (parse (subs text start end)))
+    ((ok number) (some number))
+    ((err _) none)))
+
+(defn numbers->moment (numbers milliseconds)
+  (let (date (->civil-date :year (field-at numbers 0)
+                           :month (field-at numbers 1)
+                           :day-of-month (field-at numbers 2))
+        time (->clock-time :hour (field-at numbers 3)
+                           :minute (field-at numbers 4)
+                           :second (field-at numbers 5)))
+    (if (and (real-date? date)
+             (real-clock-time? (ref time)))
+      (some (->moment :instant (date-time->instant (ref date) (ref time))
+                      :milliseconds milliseconds))
+      none)))
+
+(defn field-at (numbers index)
+  (deref (at numbers index)))
+
+(defn real-date? (date)
+  (= (days->civil-date (civil-date->days date)) date))
+
+(defn real-clock-time? (time)
+  (and (< (:hour time) hours-per-day)
+       (< (:minute time) minutes-per-hour)
+       (< (:second time) seconds-per-minute)))
+
+(defn date-time->instant (date time)
+  (->instant :epoch-seconds (+ (* (civil-date->days date) seconds-per-day)
+                               (* (:hour time) seconds-per-hour)
+                               (* (:minute time) seconds-per-minute)
+                               (:second time))))
+
+(defn epoch-milliseconds (moment)
+  (+ (* (:epoch-seconds (:instant moment))
+        milliseconds-per-second)
+     (:milliseconds moment)))

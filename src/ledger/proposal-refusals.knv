@@ -7,110 +7,89 @@
                                 lowest-priority)
 
 (use ledger/refusal-family defrefusals)
-(use json/value array json text->json)
+(use json/value array text->json)
 (use ledger/names case-name kind-names)
 
-(use ledger/refusal-explanations ->refusal-field explained
+(use ledger/refusal-explanations ->refusal-field
                                  number-field text-field)
 
 (export proposal-code-text proposal-declarations
         proposal-refusal proposal-refusal->explanation)
 
 (defrefusals proposal
-  (decisions-pending ((vec decision-id))
+  (decisions-pending ((ids (vec decision-id)))
                      "A research or design item cannot close, and a build cannot move to merging, while a decision it raised is proposed or rejected. The error lists those decisions."
-                     (commands "item advance" "item close"))
-  (proposal-incomplete (string)
+                     (commands "item advance" "item close")
+                     (says (str "the item raised decisions awaiting the owner: "
+                                (listed-ids ids))
+                           (->refusal-field :key (str "decisions")
+                                            :value (decision-ids->json ids))))
+  (proposal-incomplete ((problem string))
                        (ref (str "A proposal needs an id, a title, a description, at least one acceptance criterion, a priority from "
                                  highest-priority " to "
                                  lowest-priority
                                  ", and no epic kind when the source belongs to an epic."))
-                       (commands "proposal add"))
-  (proposal-duplicate (string)
+                       (commands "proposal add")
+                       (says (str "the proposal is incomplete: " problem)))
+  (proposal-duplicate ((id string))
                       "Two proposals in one document share an id."
-                      (commands "proposal add"))
-  (proposal-target-not-found (string)
+                      (commands "proposal add")
+                      (says (str "two proposals share the id " id)))
+  (proposal-target-not-found ((id string))
                              "A proposal comes after an id that is neither a proposal in the document nor an item in the ledger."
-                             (commands "proposal add"))
-  (proposal-cycle (string)
+                             (commands "proposal add")
+                             (says (str "no proposal or item has the id " id)))
+  (proposal-cycle ((id string))
                   "The proposals come after each other in a cycle."
-                  (commands "proposal add"))
-  (proposal-source-kind (item-id kind)
+                  (commands "proposal add")
+                  (says (str "the proposal " id
+                             " waits on a chain of proposals that returns to itself")))
+  (proposal-source-kind ((id item-id) (kind kind))
                         "Only a research or design item records proposals."
-                        (commands "proposal add"))
-  (proposal-writer (session item-id)
+                        (commands "proposal add")
+                        (says (str "only a research or design item records proposals, and "
+                                   (:value id)
+                                   " is "
+                                   (case-name kind-names kind))))
+  (proposal-writer ((writer session) (item item-id))
                    "Only the source item's live session or the roadmap's manager records its proposals."
-                   (commands "proposal add"))
+                   (commands "proposal add")
+                   (says (str "only the item's live session or the roadmap's manager records its proposals, and "
+                              (:name writer)
+                              " is neither for "
+                              (:value item))))
   (proposal-decision-not-raised
-    (decision-id item-id)
+    ((decision decision-id) (item item-id))
     "A proposal links to a decision the source item did not raise."
-    (commands "proposal add"))
-  (unknown-skip (decision-id int (vec string))
+    (commands "proposal add")
+    (says (str "the decision "
+               (:value decision)
+               " was not raised by "
+               (:value item))))
+  (unknown-skip ((decision decision-id)
+                 (option int)
+                 (skips (vec string)))
                 "A chosen option of an accepted decision skips a proposal id the closing item does not have. The error names the decision, the option and the unknown ids."
-                (commands "item close")))
-
-(defn proposal-refusal->explanation (refused)
-  (match refused
-    ((decisions-pending ids)
-     (explained (str "the item raised decisions awaiting the owner: "
-                     (listed-ids ids))
-                (vec (->refusal-field :key (str "decisions")
-                                      :value (decision-ids->json ids)))))
-    ((proposal-incomplete problem)
-     (explained (str "the proposal is incomplete: " problem)
-                (vec)))
-    ((proposal-duplicate id)
-     (explained (str "two proposals share the id " id) (vec)))
-    ((proposal-target-not-found id)
-     (explained (str "no proposal or item has the id " id) (vec)))
-    ((proposal-cycle id)
-     (explained (str "the proposal " id
-                     " waits on a chain of proposals that returns to itself")
-                (vec)))
-    ((proposal-source-kind id kind)
-     (explained (str "only a research or design item records proposals, and "
-                     (:value id)
-                     " is "
-                     (case-name kind-names kind))
-                (vec)))
-    ((proposal-writer writer item)
-     (explained (str "only the item's live session or the roadmap's manager records its proposals, and "
-                     (:name writer)
-                     " is neither for "
-                     (:value item))
-                (vec)))
-    ((proposal-decision-not-raised decision item)
-     (explained (str "the decision "
-                     (:value decision)
-                     " was not raised by "
-                     (:value item))
-                (vec)))
-    ((unknown-skip decision option skips)
-     (explained (str "the decision "
-                     (:value decision)
-                     " option " option
-                     " skips proposals this item does not have: "
-                     (listed-texts (ref skips)))
-                (vec (text-field "decision" (as-str (:value decision)))
-                     (number-field "option" option)
-                     (->refusal-field :key (str "skips")
-                                      :value (array (collect (map (iter skips)
-                                                                  text->json)))))))))
+                (commands "item close")
+                (says (str "the decision "
+                           (:value decision)
+                           " option " option
+                           " skips proposals this item does not have: "
+                           (listed-texts (ref skips)))
+                      (text-field "decision" (as-str (:value decision)))
+                      (number-field "option" option)
+                      (->refusal-field :key (str "skips")
+                                       :value (array (collect (map (iter skips)
+                                                                   text->json)))))))
 
 (defn listed-texts (texts)
   (join (collect (map (iter texts) as-str))
         ", "))
 
-(type listed-ids
-  (fn ((ref (vec decision-id))) string))
-
 (defn listed-ids (ids)
   (join (collect (map (iter ids)
                    (fn (id) (clone (:value id)))))
         ", "))
-
-(type decision-ids->json
-  (fn ((ref (vec decision-id))) json))
 
 (defn decision-ids->json (ids)
   (array (collect (map (iter ids)

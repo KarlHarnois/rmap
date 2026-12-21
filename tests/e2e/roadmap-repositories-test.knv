@@ -1,0 +1,75 @@
+(use json/value field json->items json->text)
+(use git/main-checkout main-checkout)
+
+(use support/rmap database-with-roadmap error-code
+                  initialized-database run-rmap
+                  run-rmap-outside-repository)
+
+(use support/repositories fresh-repository)
+
+(defn listed-repositories (database)
+  (collect (map (iter (unwrap (json->items (unwrap (field (:json
+                                                            (run-rmap database
+                                                                      (vec "list")))
+                                                          "roadmaps")))))
+                (fn (roadmap)
+                  (json->text (unwrap (field roadmap "repository")))))))
+
+(defn repository-events (database)
+  (len (collect (filter (iter (unwrap (json->items (unwrap (field (:json (run-rmap
+                                                                           database
+                                                                           (vec "log")))
+                                                                  "events")))))
+                        (fn (event)
+                          (= (json->text (unwrap (field event "type")))
+                             (some (str "roadmap-repository-changed"))))))))
+
+(defn checkout-of-this-repository () (main-checkout "."))
+
+(deftest a-roadmap-created-inside-a-repository-records-it
+  (let (database (database-with-roadmap "e2e-repository-recorded"))
+    (assert (= (listed-repositories (clone database))
+               (vec (checkout-of-this-repository))))))
+
+(deftest a-second-roadmap-in-the-same-repository-is-refused-writing-nothing
+  (let (database (database-with-roadmap "e2e-repository-held"))
+    (let (reply (run-rmap (clone database)
+                          (vec "new" "other" "--manager" "m2")))
+      (assert (= (:exit-code reply) 1))
+      (assert (= (error-code (ref reply))
+                 (str "repository-has-roadmap"))))
+    (assert (= (len (listed-repositories (clone database)))
+               1))))
+
+(deftest setting-the-repository-changes-it-with-one-event
+  (let (database (database-with-roadmap "e2e-repository-moved")
+        repository (fresh-repository "e2e-repository-moved-checkout"))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "roadmap" "set"
+                                          "road" "--repo"
+                                          (as-str repository))))
+               0))
+    (assert (= (listed-repositories (clone database))
+               (vec (some repository))))
+    (assert (= (repository-events (clone database)) 1))))
+
+(deftest setting-a-repository-another-roadmap-holds-is-refused
+  (let (database (database-with-roadmap "e2e-repository-taken"))
+    (assert (= (:exit-code (run-rmap-outside-repository
+                             (clone database)
+                             (vec "new" "other" "--manager" "m2")))
+               0))
+    (let (reply (run-rmap (clone database)
+                          (vec "roadmap" "set" "other" "--repo" ".")))
+      (assert (= (error-code (ref reply))
+                 (str "repository-has-roadmap"))))
+    (assert (= (repository-events (clone database)) 0))))
+
+(deftest a-ledger-outside-any-repository-gives-a-new-roadmap-no-repository
+  (let (database (initialized-database "e2e-repository-none"))
+    (assert (= (:exit-code (run-rmap-outside-repository
+                             (clone database)
+                             (vec "new" "road" "--manager" "m1")))
+               0))
+    (assert (= (listed-repositories (clone database))
+               (vec none)))))

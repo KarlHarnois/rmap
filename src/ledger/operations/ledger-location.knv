@@ -1,0 +1,62 @@
+(module
+  "Finds the ledger a command opens: the path the command was given, or the machine-wide ledger in the XDG data directory, which the first command creates.")
+
+(use ledger/failure failure)
+
+(export ->ledger-environment ->ledger-location
+        absent-ledger-policy data-home-variable
+        home-variable ledger-environment ledger-location
+        location-for)
+
+(def data-home-variable "XDG_DATA_HOME")
+
+(def home-variable "HOME")
+
+(def ledger-in-data-directory "/rmap/ledger.db")
+
+(def data-directory-in-home "/.local/share")
+
+(defstruct ledger-environment
+  :xdg-data-home (option string)
+  :home (option string))
+
+(defstruct ledger-location
+  :path string
+  :absent-ledger-policy absent-ledger-policy)
+
+(defenum absent-ledger-policy
+  refuse
+  create)
+
+(type location-for
+  (fn ((ref (option string))
+       (ref ledger-environment))
+    (result ledger-location failure)))
+
+(defn location-for (given environment)
+  (match given
+    ((some path)
+     (ok (->ledger-location :path (clone path)
+                            :absent-ledger-policy absent-ledger-policy/refuse)))
+    (none (machine-wide-location environment))))
+
+(defn machine-wide-location (environment)
+  (map-ok (ok-or (data-directory environment)
+                 failure/no-data-directory)
+          (fn (directory)
+            (->ledger-location
+              :path (str directory ledger-in-data-directory)
+              :absent-ledger-policy absent-ledger-policy/create))))
+
+(defn data-directory (environment)
+  (match (absolute (ref (:xdg-data-home environment)))
+    ((some directory) (some directory))
+    (none (map-some (absolute (ref (:home environment)))
+            (fn (home) (str home data-directory-in-home))))))
+
+(defn absolute (directory)
+  (then-some (clone directory)
+    (fn (path)
+      (if (starts-with? (as-str path) "/")
+        (some path)
+        none))))

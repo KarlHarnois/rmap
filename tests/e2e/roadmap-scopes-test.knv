@@ -1,0 +1,104 @@
+(use json/value field json->items json->text)
+
+(use support/rmap database-with-roadmap run-rmap
+                  run-rmap-outside-repository text-at)
+
+(defstruct listing
+  :command (vec (ref str))
+  :records (ref str)
+  :roadmap-key (ref str))
+
+(defn listings ()
+  (vec (->listing :command (vec "item" "list")
+                  :records "items"
+                  :roadmap-key "roadmap")
+       (->listing :command (vec "ready")
+                  :records "ready"
+                  :roadmap-key "roadmap")
+       (->listing :command (vec "next")
+                  :records "next"
+                  :roadmap-key "roadmap")
+       (->listing :command (vec "stats")
+                  :records "stats"
+                  :roadmap-key "roadmap")
+       (->listing :command (vec "export")
+                  :records "roadmaps"
+                  :roadmap-key "name")))
+
+(defn database-with-two-roadmaps (name)
+  (let (database (database-with-roadmap name))
+    (assert (= (:exit-code (run-rmap-outside-repository
+                             (clone database)
+                             (vec "new" "other" "--manager" "m2")))
+               0))
+    (for-each (vec "road" "other")
+      (fn (roadmap)
+        (added-research (clone database) roadmap)
+        (claimed (clone database)
+                 (added-research (clone database) roadmap)
+                 roadmap)))
+    database))
+
+(defn added-research (database roadmap)
+  (text-at (ref (run-rmap
+                  database
+                  (vec "item" "add" "--roadmap" roadmap
+                       "--title" "r" "--kind" "research"
+                       "--description" "a spec"
+                       "--criterion" "a criterion")))
+           "item" "id"))
+
+(defn claimed (database id roadmap)
+  (assert (= (:exit-code (run-rmap database
+                                   (vec "item" "claim"
+                                        (as-str id)
+                                        "--session"
+                                        (as-str (str "worker-" roadmap)))))
+             0)))
+
+(defn shown-roadmaps (reply listing)
+  (let (names (collect (map (iter (unwrap (json->items (unwrap (field (ref (:json
+                                                                             reply))
+                                                                      (:records listing))))))
+                            (fn (record)
+                              (str (unwrap (json->text (unwrap (field record
+                                                                      (:roadmap-key
+                                                                        listing))))))))))
+    (sort! names)
+    (dedup! names)
+    names))
+
+(defn naming-other (command)
+  (let (all (clone command))
+    (push! all "--roadmap")
+    (push! all "other")
+    all))
+
+(deftest inside-a-repository-each-listing-shows-only-its-roadmap
+  (let (database (database-with-two-roadmaps "e2e-scope-inside"))
+    (for-each (listings)
+      (fn (listing)
+        (assert (= (shown-roadmaps (run-rmap (clone database)
+                                             (clone (:command listing)))
+                                   listing)
+                   (vec (str "road"))))))))
+
+(deftest a-named-roadmap-is-shown-whatever-the-repository
+  (let (database (database-with-two-roadmaps "e2e-scope-named"))
+    (for-each (listings)
+      (fn (listing)
+        (assert (= (shown-roadmaps (run-rmap (clone database)
+                                             (naming-other (ref (:command
+                                                                  listing))))
+                                   listing)
+                   (vec (str "other"))))))))
+
+(deftest outside-any-repository-each-listing-shows-every-roadmap
+  (let (database (database-with-two-roadmaps "e2e-scope-outside"))
+    (for-each (listings)
+      (fn (listing)
+        (assert (= (shown-roadmaps (run-rmap-outside-repository (clone database)
+                                                                (clone (:command
+                                                                         listing)))
+                                   listing)
+                   (vec (str "other") (str "road"))))))))

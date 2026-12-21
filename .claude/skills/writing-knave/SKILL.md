@@ -1,11 +1,15 @@
 ---
 name: writing-knave
-description: This skill is the rule set for writing, designing, fixing and reviewing Knave code. Knave is a Lisp that compiles to Rust. Use this skill for every task that edits, runs, tests or explains a `.knv` file or a `project.knv`. Use this skill to read an error that the `knave` command reports. Load this skill before writing any Knave code.
+description: Rules for writing, designing, fixing and reviewing Knave code, a Lisp that compiles to Rust. Use this skill before you write, edit, run, test or explain a `.knv` file, and to read an error that the `knave` command reports.
 metadata:
-  knave-version: "0.22.0"
+  knave-version: "0.23.0"
 ---
 
 # Writing Knave
+
+**NEVER write a form from memory of another language.** Take each form from this file or from `knave doc`.
+
+**Before you write Knave code, run `knave --version`.** If it prints a version other than `0.23.0`, trust `knave doc` over this file.
 
 ## Design principles
 
@@ -16,16 +20,27 @@ metadata:
 - Give each state its own enum case, such as `(defenum button-state on off)`.
 - Choose behavior with an enum value. NEVER choose behavior with a `bool` parameter or field.
 - Wrap a unit or an identifier in a one-field struct, such as `(defstruct money :cents int)`.
-- Give each concept its own struct, even when another struct has the same fields. An offset is not a position.
-- Use a `defenum` in place of a `bool` flag plus an `option` field, such as `(defenum shipment pending (shipped tracking-number))`.
+- Give each concept its own struct, even when another struct has the same fields, such as `(defstruct position :x int :y int)` and `(defstruct offset :x int :y int)`.
+- Use a `defenum` in place of a `bool` flag plus an `option` field, such as `(defstruct tracking-number :code string)` and `(defenum shipment pending (shipped tracking-number))`.
 
-### Pipelines of transformations
+### Functional core, imperative shell
 
-**Handle each kind of input, such as a command or a request, with its own pipeline.** A pipeline parses the input into structs and enums, transforms those values with pure functions, then writes the result.
+**Each module is one of four kinds:**
 
-- Parse input into structs and enums where the input enters the application. NEVER pass raw input text beyond that point.
+- **Domain module:** holds one domain concept, represented as structs and enums, and the functions on them. Examples: `order.knv`, `payment.knv` or `line-item.knv`.
+- **Workflow module:** holds one step of a process. Examples: `place-order.knv` or `refund-order.knv`.
+- **Edge module:** wraps one outside system, such as a command-line tool, the file system or the clock. Example: `payment-gateway.knv`.
+- **Shell:** `main` and the functions it calls, which wire the other kinds together.
+
+**Domain and workflow modules form the functional core: each of their functions is pure.** Edge modules and the shell form the imperative shell.
+
+- If a type holds an invariant, export a function that parses into it and returns a `result`. NEVER export the type's constructor. Otherwise, export the type and its constructor, as `(export money ->money)`.
+- A domain or workflow module NEVER imports an edge module. An edge module imports only domain modules. Only the shell imports all three kinds.
+- If a workflow needs an outside system, return the action as a value, or take the edge function as a parameter.
 - Keep the application state in one value. Compute the next state with a pure function of the old state and the input.
-- Read input and write output in `main` and in the functions it calls for that. NEVER read or write inside a function that transforms data.
+- An edge module returns domain types. It parses each output with a pure function from a domain module, such as `json->order`, and maps each failure to one error enum.
+- A decision is a choice of what the program does next. NEVER put a decision in an edge module.
+- Read input and write output only in an edge module or the shell.
 
 ### Data over functions, functions over macros
 
@@ -41,16 +56,16 @@ metadata:
 
 **Pass each setting and each dependency, such as an input source, as a parameter in a struct or an enum.**
 
-- Gather the settings in one struct. Build that struct in `main`.
-- NEVER read a setting or a dependency from a `def`.
+- Gather the settings in one struct, such as `(defstruct settings :host string :port int)`. Build that struct in `main`.
+- A `def` holds only a constant, a value that is the same in every run.
 
 ## Code rules
 
 - NEVER write a `match` or an `if` inside another one. Write the inner form as a named function.
 - Thread a value through two or more calls with `->`, which passes the value as the first argument. Every sequence function, such as `map` and `filter`, takes the sequence first.
 - If each call takes the value as its last argument, thread with `->>` instead.
-- End the name of a predicate with `?`.
-- End the name of a function that mutates its argument with `!`, as `push!` does.
+- End the name of a predicate with `?`, such as `admin?`, `empty?` or `paid?`.
+- End the name of a function that mutates its argument with `!`, such as `push!`, `sort!` or `reverse!`.
 - Name a conversion `a->b`, such as `text->number` or `order->json`. A conversion returns the same information in another type.
 - Return a `result` for a failure the caller can expect, such as bad input. Give each such failure its own case of one error enum.
 - `try` converts a failure of another type to the enum case that holds that type. If `try` converts a failure in a function, give that function a `type` signature that names the error enum.
@@ -63,8 +78,6 @@ metadata:
 - If `knave check` reports a use of a moved value, remove the written type that took ownership. If no written type did, read the value before the move. If two places each own the value, write `(clone value)`. NEVER write a `clone` only to silence a moved-value error.
 
 ## Idioms
-
-**The two code blocks form one file.** A `=>` line shows the value of the form above it, as `knave eval` prints that value.
 
 | To | Write |
 | --- | --- |
@@ -81,28 +94,28 @@ metadata:
 | state the type of a function | `(type name (fn (type ...) type))` |
 | read the arguments | `(command-line-args)` |
 | read a line of input | `(read-line)` |
+| read all of standard input | `(slurp stdin)` |
 | print text or a value | `(println text)` or `(prn value)` |
 
+## Examples
+
+A `=>` line shows the value of the form above it, as `knave eval` prints it.
+
 ```knave
-(defstruct money
-  :cents int)
+(defstruct order
+  :payment payment
+  :line-items (vec line-item))
 
 (defenum payment
   pending
-  paid)
+  (paid money))
 
 (defstruct line-item
   :price money
   :quantity int)
 
-(defstruct order
-  :payment payment
-  :line-items (vec line-item))
-
-(defn line-item-total (line-item)
-  (let (price (:cents (:price line-item))
-        quantity (:quantity line-item))
-    (->money :cents (* price quantity))))
+(defstruct money
+  :cents int)
 
 (defn order-total (order)
   (->money :cents (-> (:line-items order)
@@ -110,16 +123,15 @@ metadata:
                       (map :cents)
                       sum)))
 
+(defn line-item-total (line-item)
+  (let (price (:cents (:price line-item))
+        quantity (:quantity line-item))
+    (->money :cents (* price quantity))))
+
 (defn paid? (order)
   (match (:payment order)
     (pending false)
     (paid true)))
-
-(line-item-total (->line-item :price (->money :cents 450) :quantity 2))
-=> (->money :cents 900)
-
-(paid? (->order :payment payment/pending :line-items (vec)))
-=> false
 ```
 
 ```knave
@@ -127,12 +139,17 @@ metadata:
   (invalid-number (parse-error int))
   (invalid-quantity int))
 
-(type text->number
-  (fn ((ref str))
-    (result int line-item-error)))
+(defstruct line-item
+  :price money
+  :quantity int)
 
-(defn text->number (text)
-  (ok (try (parse text))))
+(defstruct money
+  :cents int)
+
+(defn main ()
+  (match (parse-line-item "450" "2")
+    ((ok line-item) (prn line-item))
+    ((err failure) (eprintln (error->message failure)) (exit 1))))
 
 (defn parse-line-item (price-text quantity-text)
   (let-try (cents (text->number price-text)
@@ -142,16 +159,18 @@ metadata:
                        :quantity quantity))
       (err (line-item-error/invalid-quantity quantity)))))
 
+(type text->number
+  (fn ((ref str))
+    (result int line-item-error)))
+
+(defn text->number (text)
+  (ok (try (parse text))))
+
 (defn error->message (failure)
   (match failure
     ((invalid-number cause) (str "not a number: " cause))
     ((invalid-quantity quantity)
      (str "a quantity must be 0 or more, got " quantity))))
-
-(defn main ()
-  (match (parse-line-item "450" "2")
-    ((ok line-item) (prn (line-item-total line-item)))
-    ((err failure) (eprintln (error->message failure)) (exit 1))))
 
 (parse-line-item "450" "-1")
 => (err (line-item-error/invalid-quantity -1))
@@ -163,21 +182,61 @@ metadata:
 => "a quantity must be 0 or more, got -1"
 ```
 
-## Work loop
+## Project structure
 
-**NEVER write a form from memory of another language.** Take each form from this file or from `knave doc`.
+```text
+shop/
+├── project.knv                    (defproject shop :knave "0.23.0")
+├── src/
+│   ├── main.knv                   the entry, which defines main (lib.knv in a library)
+│   └── checkout/
+│       ├── order.knv              a module, imported as (use checkout/order order-total)
+│       └── payment.knv            a module that order uses
+├── tests/
+│   ├── unit/
+│   │   └── checkout/
+│   │       ├── order-tests.knv    the unit tests of checkout/order
+│   │       └── payment-tests.knv  the unit tests of checkout/payment
+│   └── integration/
+│       └── checkout-tests.knv     integration tests: several modules called together
+└── tasks/
+    └── deploy.knv                 the task that knave task deploy runs
+```
 
-**If `knave --version` prints a version other than `0.22.0`, trust `knave doc` over this file.** If the shell cannot find `knave`, stop and tell the user.
+## Tests
 
-1. If you need a form this file does not show, search the output of `knave doc "(module prelude)"` for its name. Then run `knave doc <name>`. A module lists fewer forms, such as `knave doc "(module prelude/io)"` for input and output.
-2. After each definition you write, run `knave check`. Fix the first error or warning before the others.
-3. For each error code, run `knave doc <code>`, such as `knave doc L0501`.
-4. If an error suggests a similar name, run `knave doc` on that name before you use the name.
-5. If one error remains after three fixes, stop and show the error to the user.
-6. If you need the value of a form, run `knave eval <file> '<form>'`.
-7. If you run the application, pass its arguments after `--`, as `knave run -- 10`.
-8. Write a test for each exported pure function in a file under `tests/`, as `(deftest name (assert (= actual expected)))`. Test a private function through the exported functions that use it. Write one test for each error case, as `(assert (= actual (err (enum/case value))))`. NEVER compare the text of `pr-str`. Run the tests with `knave test`.
-9. Before you finish, run `knave fmt` and `knave lint`. Fix each warning that `knave lint` prints.
+- Write a unit test for each exported function of a domain or workflow module, in the mirrored file under `tests/unit/`.
+- Test a private function through the exported functions that use it.
+- Write one test for each error case. Compare the error's message, because an error that holds an outside failure, such as an `io-error`, cannot be compared with `=`.
+
+```knave
+(use checkout/line-item ->line-item ->money error->message parse-line-item)
+
+(deftest parse-line-item-reads-the-price-and-quantity
+  (assert (= (unwrap-ok (parse-line-item "450" "2"))
+             (->line-item :price (->money :cents 450) :quantity 2))))
+
+(deftest parse-line-item-rejects-a-negative-quantity
+  (assert (= (error->message (unwrap-err (parse-line-item "450" "-1")))
+             "a quantity must be 0 or more, got -1")))
+```
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `knave doc "(module prelude)"` | Lists every prelude form. A module lists fewer, such as `"(module prelude/io)"`. |
+| `knave doc <name>` | Explains a form, or an error code such as `L0501`. |
+| `knave check` | Checks the program from the project's `:entry` and prints its errors and warnings. |
+| `knave eval <file> '<form>'` | Prints the value of a form, with the file's definitions in scope. |
+| `knave run -- <arguments>` | Runs the application with its arguments. |
+| `knave test` | Runs the tests under `tests/`. |
+| `knave task` | Lists the tasks of the project and of its libraries. |
+| `knave task <name> <arguments>` | Runs a task, such as `knave task deploy --env staging`. |
+| `knave fmt` | Lays out the files, by the shapes of the project and its libraries. Fetches a git library that `knave check` would fetch. |
+| `knave lint` | Prints style warnings. |
+
+**The task is done when `knave check`, `knave test` and `knave lint` print no error or warning, and `knave fmt --check` lists no file.**
 
 ## Rust habits that fail
 
@@ -185,18 +244,16 @@ metadata:
 | --- | --- |
 | `i64`, `f64`, `String`, `&str` | `int`, `float`, `string`, `(ref str)` |
 | `Vec<T>`, `Option<T>`, `Result<T, E>` | `(vec t)`, `(option t)`, `(result t e)` |
-| `fn f(x: i64) -> i64` | `(defn f (x) ...)` |
 | `x += 1` | `(set! x (inc x))` |
 | `x as u8`, `u8::try_from(x)` | `(the u8 (convert x))` |
 | `x == y`, `x != y` | `(= x y)`, `(not= x y)` |
-| `x?` | `(try x)` |
-| `p.x`, `v.len()` | `(:x p)`, `(len v)` |
+| `v.len()` | `(len v)` |
 | `p.0`, `p.1` | `(first p)`, `(second p)` |
 | `Some(v) => v`, `None => 0` | `((some v) v)`, `(none 0)` |
 | `Ok(())` | `(ok (do))` |
-| `v.iter().map(f).sum()` | `(-> v (map f) sum)` |
+| `r.map_err(Error::Case)` | `(map-err r (fn (cause) (error/case cause)))` |
 | `format!("x = {}", x)` | `(str "x = " x)` |
-| `"ana"` for a `String` field | `(str "ana")` |
+| `"ana"` where a `String` is needed, such as a field or a returned value | `(str "ana")` |
 | `return x` | `x` as the last form |
 | `[1, 2]`, `vec![1, 2]` | `(vec 1 2)` |
 | `use m::f;`, `pub fn f` | `(use m f)`, `(export f)` |

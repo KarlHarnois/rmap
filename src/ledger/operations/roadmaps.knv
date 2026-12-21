@@ -1,8 +1,8 @@
 (module
-  "Creates and lists roadmaps.")
+  "Creates roadmaps, each recording the repository it is created in, and lists them.")
 
 (use ledger/model ->roadmap ->roadmap-id design-gate roadmap
-                  roadmap-status)
+                  roadmap-status session)
 
 (use ledger/refusal refusal roadmap-refusal)
 (use ledger/sqlite/connection connection)
@@ -14,30 +14,42 @@
 
 (use ledger/operations/transaction in-read-transaction
                                    in-transaction now record
-                                   transaction)
+                                   settings transaction)
 
 (use ledger/failure failure)
 (use ledger/events roadmap-created)
+(use ledger/operations/repository-holders check-repository-free)
+(use ledger/operations/repository-locations located-repository)
 
 (export list-roadmaps new-roadmap)
 
+(type new-roadmap
+  (fn ((ref settings) string session)
+    (result roadmap failure)))
+
 (defn new-roadmap (settings name manager)
-  (in-transaction settings
-    (fn (transaction) (create-roadmap transaction name manager))))
+  (let (repository (located-repository (as-str (:repository settings))))
+    (in-transaction settings
+      (fn (transaction)
+        (create-roadmap transaction name manager (clone repository))))))
 
 (defn list-roadmaps (settings)
   (in-read-transaction settings
     (fn (transaction)
       (roadmaps-within (ref (:connection transaction))))))
 
-(defn create-roadmap (transaction name manager)
+(defn create-roadmap (transaction name manager repository)
   (let-try (_ (check-name-free (ref (:connection transaction))
                                (as-str name))
+            _ (check-repository-free (ref (:connection transaction))
+                                     (ref repository)
+                                     none)
             id (fresh-id (ref (:connection transaction))))
     (store-roadmap transaction
                    (->roadmap :id (->roadmap-id :value id)
                               :name name
                               :manager manager
+                              :repository repository
                               :status roadmap-status/active
                               :max-active none
                               :design-gate design-gate/required

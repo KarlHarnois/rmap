@@ -1,28 +1,34 @@
 (module
-  "Names each next action, the actor the table gives it, and builds an action, with the report it cites, whether the manager read it, the last notice of a delivery to the manager, the notice of one kind about a decision, the notice a line shows, and the pull request a review or merge acts on.")
+  "Names each next action, the actor the table gives it or none for a wait, and builds an action, with the report it cites, whether the manager read it, the last notice of a delivery to the manager, the notice of one kind about a decision, the notice a line shows, the pull request a review or merge acts on, the fix request a delivery carries, the external blocker a check acts on, and what parking adds to it.")
 
-(use ledger/model blockage session)
+(use ledger/model blockage external-blocker session)
 (use ledger/model/items review-kind)
 (use ledger/model/reports report-id)
-(use ledger/model/deliveries awaited-read notice)
+(use ledger/model/deliveries notice)
 (use ledger/core/pull-request-links linked-pull-request)
 (use ledger/model/notices kind-notice kind-notice->notice)
+(use ledger/model/park-marks park-mark)
+(use ledger/model/fix-requests fix-request-id)
 
 (export ->cited-report action actor actor-of cited-report
         next-action planned planned-by planned-delivery
-        planned-for-report planned-wait shown-notice
-        with-pull-request-link with-review-kind)
+        planned-fix-delivery planned-for-report planned-wait
+        shown-notice with-pull-request-link
+        with-review-kind)
 
 (defstruct next-action
   :action action
-  :actor actor
+  :actor (option actor)
   :session (option session)
   :reasons (option blockage)
   :report (option cited-report)
   :notice (option notice)
   :kind-notice (option kind-notice)
   :review-kind (option review-kind)
-  :pull-request (option linked-pull-request))
+  :pull-request (option linked-pull-request)
+  :fix-request (option fix-request-id)
+  :blocker (option external-blocker)
+  :park-mark park-mark)
 
 (defstruct cited-report
   :id report-id
@@ -37,11 +43,14 @@
   accept-report
   review
   verify
-  send-fixes
+  request-fixes
+  triage
+  deliver-fixes
   fix
   merge
   answer
   resume
+  check-blocker
   deliver-decision
   deliver-ruling)
 
@@ -54,9 +63,6 @@
 (defn planned-for-report (action session report)
   (assoc (planned action session none)
          :report (some (->cited-report :id report :read none))))
-
-(type planned-delivery
-  (fn (action (ref awaited-read)) next-action))
 
 (defn planned-delivery (action awaited)
   (assoc (planned action
@@ -80,21 +86,50 @@
             (fn (shown)
               (kind-notice->notice (ref shown)))))))
 
+(type planned-fix-delivery
+  (fn (session fix-request-id) next-action))
+
+(defn planned-fix-delivery (worker request)
+  (assoc (planned action/deliver-fixes (some worker) none)
+         :fix-request (some request)))
+
 (type with-pull-request-link
   (fn (next-action (option linked-pull-request)) next-action))
 
 (defn with-pull-request-link (planned link)
   (assoc planned :pull-request link))
 
-(type planned-wait (fn (blockage) next-action))
-
 (defn planned-wait (reasons)
   (planned action/wait none (some reasons)))
 
 (defn planned (action session reasons)
-  (planned-by (actor-of action) action session reasons))
+  (planned-for (actor-of action) action session reasons))
 
 (defn planned-by (actor action session reasons)
+  (planned-for (some actor) action session reasons))
+
+(defn actor-of (action)
+  (match action
+    (wait none)
+    (ask (some actor/manager))
+    (await-decision (some actor/user))
+    (replan (some actor/manager))
+    (work (some actor/worker))
+    (accept-report (some actor/manager))
+    (review (some actor/controller))
+    (verify (some actor/controller))
+    (request-fixes (some actor/manager))
+    (triage (some actor/manager))
+    (deliver-fixes (some actor/controller))
+    (fix (some actor/worker))
+    (merge (some actor/controller))
+    (answer (some actor/manager))
+    (resume (some actor/worker))
+    (check-blocker (some actor/manager))
+    (deliver-decision (some actor/controller))
+    (deliver-ruling (some actor/controller))))
+
+(defn planned-for (actor action session reasons)
   (->next-action :action action
                  :actor actor
                  :session session
@@ -103,22 +138,7 @@
                  :notice none
                  :kind-notice none
                  :review-kind none
-                 :pull-request none))
-
-(defn actor-of (action)
-  (match action
-    (wait actor/controller)
-    (ask actor/manager)
-    (await-decision actor/user)
-    (replan actor/manager)
-    (work actor/worker)
-    (accept-report actor/manager)
-    (review actor/controller)
-    (verify actor/controller)
-    (send-fixes actor/manager)
-    (fix actor/worker)
-    (merge actor/controller)
-    (answer actor/manager)
-    (resume actor/worker)
-    (deliver-decision actor/controller)
-    (deliver-ruling actor/controller)))
+                 :pull-request none
+                 :fix-request none
+                 :blocker none
+                 :park-mark park-mark/unmarked))

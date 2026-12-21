@@ -13,17 +13,24 @@
                               open-existing)
 
 (use ledger/sqlite/migrations migrate)
+(use git/main-checkout main-checkout-holding)
 (use ledger/sqlite/migration-sources migration-sources)
 (use ledger/sqlite/events append-event)
 (use ledger/sqlite/generated database-now)
 (use ledger/operations/write-effects with-write-effects)
 (use files/presence file-presence file-presence-at)
 
+(use ledger/operations/ledger-location absent-ledger-policy
+                                       ledger-location)
+
+(use ledger/operations/ledger-file migrated-ledger
+                                   opened-ledger)
+
 (export ->settings clock connect in-read-transaction
         in-transaction now record settings transaction)
 
 (defstruct settings
-  :database-path string
+  :ledger ledger-location
   :repository string
   :clock clock
   :actor string)
@@ -41,13 +48,12 @@
     (result connection failure)))
 
 (defn connect (settings)
-  (let-try (presence (map-err (file-presence-at (as-str (:database-path
-                                                          settings)))
+  (let-try (presence (map-err (file-presence-at (as-str (:path (:ledger
+                                                                 settings))))
                               database-failure))
     (match presence
       (file-presence/present (open-ledger settings))
-      (file-presence/absent (err (failure/no-ledger (clone (:database-path
-                                                             settings))))))))
+      (file-presence/absent (absent-ledger settings)))))
 
 (defn in-transaction (settings work)
   (run-transaction settings begin
@@ -72,13 +78,33 @@
                             (ref draft)))
     (ok (do))))
 
+(type absent-ledger
+  (fn ((ref settings))
+    (result connection failure)))
+
+(defn absent-ledger (settings)
+  (let (location (ref (:ledger settings)))
+    (match (:absent-ledger-policy location)
+      (absent-ledger-policy/refuse (err (failure/no-ledger (clone (:path location)))))
+      (absent-ledger-policy/create (map-ok (migrated-ledger location)
+                                           opened-ledger->connection)))))
+
+(type opened-ledger->connection
+  (fn (opened-ledger) connection))
+
+(defn opened-ledger->connection (opened)
+  (let-match ((opened-ledger :ledger-connection connection) opened)
+    connection))
+
 (type open-ledger
   (fn ((ref settings))
     (result connection failure)))
 
 (defn open-ledger (settings)
-  (let-try (connection (open-existing (as-str (:database-path settings)))
-            _ (migrate (ref connection) (migration-sources)))
+  (let-try (connection (open-existing (as-str (:path (:ledger settings))))
+            _ (migrate (ref connection) (migration-sources)
+                (fn ()
+                  (main-checkout-holding (as-str (:path (:ledger settings)))))))
     (ok connection)))
 
 (type run-transaction
@@ -102,10 +128,6 @@
       (let-try (outcome (finish (ref (:connection transaction))
                                 (work (ref transaction))))
         outcome))))
-
-(type moment
-  (fn ((ref connection) (ref clock))
-    (result timestamp failure)))
 
 (defn moment (connection clock)
   (match clock
