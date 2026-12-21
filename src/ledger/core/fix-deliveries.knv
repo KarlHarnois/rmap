@@ -1,0 +1,82 @@
+(module
+  "Lists deliver-fixes in place of fix for a fixing build whose newest fix request its live work or fix session has not read.")
+
+(use ledger/model item status)
+(use ledger/model/sessions live-session)
+(use ledger/model/fix-requests fix-request)
+(use ledger/core/fix-requests newest-request read-by?)
+
+(use ledger/core/actions action next-action
+                         planned-fix-delivery)
+
+(export with-fix-deliveries)
+
+(type with-fix-deliveries
+  (fn ((vec next-action)
+       (ref (vec fix-request))
+       (ref (vec live-session))
+       (ref item))
+    (vec next-action)))
+
+(defn with-fix-deliveries (actions requests workers item)
+  (match (pending-delivery requests workers item)
+    ((some delivery)
+     (collect (map (iter actions)
+                (fn (planned)
+                  (delivered-in-place planned (ref delivery))))))
+    (none actions)))
+
+(type delivered-in-place
+  (fn ((ref next-action) (ref next-action))
+    next-action))
+
+(defn delivered-in-place (planned delivery)
+  (if (= (:action planned) action/fix)
+    (clone delivery)
+    (clone planned)))
+
+(type pending-delivery
+  (fn ((ref (vec fix-request))
+       (ref (vec live-session))
+       (ref item))
+    (option next-action)))
+
+(defn pending-delivery (requests workers item)
+  (if (= (:status item) status/fixing)
+    (unread-delivery (ref (requests-of requests item))
+                     (worker-of workers item))
+    none))
+
+(type worker-of
+  (fn ((ref (vec live-session)) (ref item))
+    (option live-session)))
+
+(defn worker-of (workers item)
+  (map-some (find (iter workers)
+              (fn (worker)
+                (= (ref (:item worker))
+                   (ref (:id item)))))
+            clone))
+
+(defn requests-of (requests item)
+  (collect (map (filter (iter requests)
+                  (fn (request)
+                    (= (ref (:item request))
+                       (ref (:id item)))))
+                clone)))
+
+(defn unread-delivery (requests worker)
+  (match worker
+    ((some live) (delivery-for (newest-request requests) live))
+    (none none)))
+
+(defn delivery-for (request worker)
+  (match request
+    ((some newest) (unless-read (ref newest) worker))
+    (none none)))
+
+(defn unless-read (request worker)
+  (if (read-by? request (ref (:id worker)))
+    none
+    (some (planned-fix-delivery (clone (:session worker))
+                                (clone (:id request))))))

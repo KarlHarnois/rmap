@@ -1,0 +1,294 @@
+(use json/value copy-of field json->int json->items
+                json->text)
+
+(use support/rmap database-with-roadmap error-code run-rmap
+                  run-rmap-text run-rmap-with-stdin text-at)
+
+(use support/pr-commands approved-on-first-head build-id
+                         first-criterion-id report-build
+                         review-existing-session
+                         review-start)
+
+(use support/shas first-sha second-sha)
+(use support/next-entries int-of only-listed-action text-of)
+
+(def instructions "Print 0 for an empty list.")
+
+(def failure-note "prints nothing on an empty list")
+
+(defn requested (name)
+  (let (built (reviewed-with-a-failure name)
+        database (clone (first built))
+        id (clone (second built)))
+    (assert (= (:exit-code
+                 (request-fixes (ref database) id first-sha instructions))
+               0))
+    (pair database id)))
+
+(defn reviewed-with-a-failure (name)
+  (let (database (database-with-roadmap name)
+        id (build-id (ref database)))
+    (assert (= (:exit-code (report-build (ref database)
+                                         id "done"
+                                         (vec "--pr" "1" "--head" first-sha)))
+               0))
+    (assert (= (:exit-code (review-start (clone database) id "r1"))
+               0))
+    (assert (= (:exit-code
+                 (run-rmap
+                   (clone database)
+                   (vec "item" "verify"
+                        (as-str id)
+                        (as-str (str (first-criterion-id (clone database) id)))
+                        "--failed" "--reviewer" "r1"
+                        "--head" first-sha "--note"
+                        failure-note)))
+               0))
+    (assert (= (:exit-code (review-existing-session
+                             (ref database)
+                             id "r1" "changes" first-sha))
+               0))
+    (pair database id)))
+
+(defn request-fixes (database id head text)
+  (run-rmap (clone database)
+            (vec "fix" "request"
+                 (as-str id)
+                 "--head" head "--text" text)))
+
+(defn read-fixes (database id session)
+  (run-rmap (clone database)
+            (vec "fix" "read" (as-str id) "--session" session)))
+
+(defn status-of (database id)
+  (text-at (ref (run-rmap (clone database)
+                          (vec "item" "show" (as-str id))))
+           "item" "status"))
+
+(defn shown-fix-requests (database id)
+  (unwrap (json->items (unwrap (field (:json (run-rmap
+                                               (clone database)
+                                               (vec "item" "show" (as-str id))))
+                                      "fix_requests")))))
+
+(defn event-count (database id type)
+  (let (reply (run-rmap (clone database)
+                        (vec "log" "--item" (as-str id))))
+    (-> (unwrap (json->items (unwrap (field (:json reply) "events"))))
+        iter
+        (filter (fn (event)
+                  (= (unwrap (json->text (unwrap (field event "type"))))
+                     (str type))))
+        count)))
+
+(deftest a-fix-request-moves-a-build-in-review-to-fixing-with-one-event
+  (let (built (requested "e2e-fix-request-in-review")
+        database (first built)
+        id (second built))
+    (assert (= (status-of database id) (str "fixing")))
+    (assert (= (len (shown-fix-requests database id)) 1))
+    (assert (= (event-count database id "fix-requested") 1))
+    (assert (= (event-count database id "item-advanced") 0))))
+
+(deftest a-fix-request-moves-a-merging-build-to-fixing
+  (let (database (database-with-roadmap "e2e-fix-request-merging")
+        id (build-id (ref database)))
+    (approved-on-first-head (ref database) id)
+    (assert (= (:exit-code (run-rmap
+                             (clone database)
+                             (vec "item" "advance" (as-str id) "merging")))
+               0))
+    (assert (= (:exit-code (request-fixes (ref database)
+                                          id first-sha
+                                          "Rebase on main."))
+               0))
+    (assert (= (status-of (ref database) id)
+               (str "fixing")))))
+
+(deftest the-fix-request-records-who-asked-and-the-head
+  (let (built (reviewed-with-a-failure "e2e-fix-request-by")
+        database (first built)
+        id (second built)
+        reply (run-rmap (clone database)
+                        (vec "fix" "request"
+                             (as-str id)
+                             "--head" first-sha "--text"
+                             instructions "--by" "m1")))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (text-at (ref reply) "fix_request" "requested_by")
+               (str "m1")))
+    (assert (= (text-at (ref reply) "fix_request" "head")
+               (str first-sha)))
+    (assert (= (text-at (ref reply) "item" "status")
+               (str "fixing")))))
+
+(deftest the-instructions-can-come-from-stdin
+  (let (built (reviewed-with-a-failure "e2e-fix-request-stdin")
+        database (first built)
+        id (second built)
+        reply (run-rmap-with-stdin (clone database)
+                                   (vec (str "fix")
+                                        (str "request")
+                                        (clone id)
+                                        (str "--head")
+                                        (str first-sha)
+                                        (str "--file")
+                                        (str "-"))
+                                   (str instructions)))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (text-at (ref reply) "fix_request" "instructions")
+               (str instructions)))))
+
+(deftest a-fix-request-at-an-older-head-is-refused-and-writes-nothing
+  (let (built (reviewed-with-a-failure "e2e-fix-request-old-head")
+        database (first built)
+        id (second built))
+    (assert (= (:exit-code (run-rmap (clone database)
+                                     (vec "pr" "head" (as-str id) second-sha)))
+               0))
+    (let (reply (request-fixes (ref database) id first-sha instructions))
+      (assert (= (:exit-code reply) 1))
+      (assert (= (error-code (ref reply))
+                 (str "fix-head-not-current"))))
+    (assert (= (status-of (ref database) id)
+               (str "in_review")))
+    (assert (= (len (shown-fix-requests (ref database) id))
+               0))
+    (assert (= (event-count (ref database) id "fix-requested") 0))))
+
+(deftest a-fix-request-with-blank-instructions-is-refused-and-writes-nothing
+  (let (built (reviewed-with-a-failure "e2e-fix-request-blank")
+        database (first built)
+        id (second built)
+        reply (request-fixes (ref database) id first-sha "   "))
+    (assert (= (error-code (ref reply))
+               (str "fix-instructions-empty")))
+    (assert (= (status-of (ref database) id)
+               (str "in_review")))
+    (assert (= (len (shown-fix-requests (ref database) id))
+               0))))
+
+(deftest a-fix-request-on-a-dispatched-build-is-an-invalid-transition
+  (let (database (database-with-roadmap "e2e-fix-request-dispatched")
+        id (build-id (ref database))
+        reply (request-fixes (ref database) id first-sha instructions))
+    (assert (= (error-code (ref reply))
+               (str "invalid-transition")))
+    (assert (= (status-of (ref database) id)
+               (str "dispatched")))))
+
+(deftest a-fix-request-on-a-fixing-build-is-an-invalid-transition
+  (let (built (requested "e2e-fix-request-twice")
+        database (first built)
+        id (second built)
+        reply (request-fixes (ref database) id first-sha instructions))
+    (assert (= (error-code (ref reply))
+               (str "invalid-transition")))
+    (assert (= (len (shown-fix-requests (ref database) id))
+               1))))
+
+(deftest the-worker-reads-the-instructions-and-the-failed-criteria
+  (let (built (requested "e2e-fix-read")
+        database (first built)
+        id (second built)
+        reply (read-fixes (ref database) id "s1"))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (text-at (ref reply) "fix_request" "instructions")
+               (str instructions)))
+    (assert (= (text-at (ref reply) "fix_request" "read_by")
+               (str "s1")))
+    (let (failed (unwrap (json->items (unwrap (field (:json reply)
+                                                     "failed_criteria")))))
+      (assert (= (len failed) 1))
+      (assert (= (text-of (copy-of (at failed 0)) "note")
+                 (str failure-note))))))
+
+(deftest the-text-of-a-read-names-the-instructions-and-the-note
+  (let (built (requested "e2e-fix-read-text")
+        database (first built)
+        id (second built)
+        output (run-rmap-text (vec "--db"
+                                   (as-str database)
+                                   "fix" "read"
+                                   (as-str id)
+                                   "--session" "s1")))
+    (assert (contains? (clone (:stdout output)) instructions))
+    (assert (contains? (clone (:stdout output)) failure-note))))
+
+(deftest only-the-first-read-by-the-session-is-recorded
+  (let (built (requested "e2e-fix-read-once")
+        database (first built)
+        id (second built))
+    (assert (= (:exit-code (read-fixes (ref database) id "s1"))
+               0))
+    (assert (= (:exit-code (read-fixes (ref database) id "s1"))
+               0))
+    (assert (= (event-count (ref database) id "fix-request-read") 1))))
+
+(deftest another-session-cannot-read-the-request-and-writes-nothing
+  (let (built (requested "e2e-fix-read-other")
+        database (first built)
+        id (second built)
+        reply (read-fixes (ref database) id "r1"))
+    (assert (= (error-code (ref reply))
+               (str "session-not-claimant")))
+    (assert (= (event-count (ref database) id "fix-request-read") 0))
+    (assert (none? (json->text (unwrap (field (copy-of (at (shown-fix-requests
+                                                             (ref database)
+                                                             id)
+                                                           0))
+                                              "read_by")))))))
+
+(deftest a-build-that-is-not-fixing-has-no-request-to-read
+  (let (built (reviewed-with-a-failure "e2e-fix-read-in-review")
+        database (first built)
+        id (second built)
+        reply (read-fixes (ref database) id "s1"))
+    (assert (= (error-code (ref reply))
+               (str "no-fix-request")))))
+
+(deftest an-unread-request-lists-deliver-fixes-for-the-controller
+  (let (built (requested "e2e-fix-next-deliver")
+        database (first built)
+        id (second built)
+        action (only-listed-action (ref database) id))
+    (assert (= (text-of (ref action) "action")
+               (str "deliver-fixes")))
+    (assert (= (text-of (ref action) "actor")
+               (str "controller")))
+    (assert (= (text-of (ref action) "session")
+               (str "s1")))
+    (assert (= (int-of (ref action) "fix_request") 1))))
+
+(deftest a-read-request-lists-fix-for-the-worker
+  (let (built (requested "e2e-fix-next-fix")
+        database (first built)
+        id (second built))
+    (assert (= (:exit-code (read-fixes (ref database) id "s1"))
+               0))
+    (let (action (only-listed-action (ref database) id))
+      (assert (= (text-of (ref action) "action")
+                 (str "fix")))
+      (assert (= (text-of (ref action) "actor")
+                 (str "worker")))
+      (assert (= (text-of (ref action) "session")
+                 (str "s1"))))))
+
+(deftest item-show-and-export-carry-who-read-the-request-and-when
+  (let (built (requested "e2e-fix-show-export")
+        database (first built)
+        id (second built))
+    (assert (= (:exit-code (read-fixes (ref database) id "s1"))
+               0))
+    (let (shown (copy-of (at (shown-fix-requests (ref database) id) 0))
+          exported (unwrap (json->items (unwrap (field (:json (run-rmap (clone database)
+                                                                        (vec "export")))
+                                                       "fix_requests")))))
+      (assert (= (text-of (ref shown) "read_by")
+                 (str "s1")))
+      (assert (some? (json->text (unwrap (field (ref shown) "read_at")))))
+      (assert (= (len exported) 1))
+      (assert (= (text-of (copy-of (at exported 0)) "read_by")
+                 (str "s1")))
+      (assert (some? (json->int (unwrap (field (copy-of (at exported 0))
+                                               "read_session_id"))))))))
