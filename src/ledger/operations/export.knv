@@ -1,10 +1,13 @@
 (module
-  "Reads every record kind in one read transaction, ordered by id, for `rmap export`.")
+  "Reads the records of the roadmaps an export covers in one read transaction, ordered by id, for `rmap export`.")
 
 (use ledger/core/ready readiness-of)
 (use ledger/core/snapshot scope)
-(use ledger/model ->snapshot timestamp)
+(use ledger/core/export-reach reach-of)
+(use ledger/core/export-scoping scoped-sources)
+(use ledger/model timestamp)
 (use ledger/model/export ->ledger-export ledger-export)
+(use ledger/model/export-sources export-sources)
 
 (use ledger/operations/export-facts export-items
                                     export-pull-requests)
@@ -15,131 +18,108 @@
                                       option-point-records
                                       ruling-records)
 
-(use ledger/model/decisions ->decision-option-record
-                            reaches-of)
+(use ledger/model/decisions reaches-of)
 
 (use ledger/operations/export-order decision-key item-key
                                     option-records ordered
                                     pull-request-key
                                     roadmap-key)
 
-(use ledger/model/reports ->report-query report-reading)
-
-(use ledger/sqlite/decisions ->decision-filter
-                             decisions-matching)
-
-(use ledger/sqlite/events ->event-filter events-matching)
 (use ledger/operations/transaction in-read-transaction now)
+(use ledger/operations/roadmap-scopes requested-scope)
+
+(use ledger/operations/export-sources events-in
+                                      load-sources)
+
+(use ledger/sqlite/events events-matching)
+(use ledger/model/events event)
 (use ledger/failure failure)
 (use ledger/sqlite/connection connection)
-(use ledger/sqlite/external-blockers all-external-blockers)
-(use ledger/sqlite/held-starts all-held-starts)
-(use ledger/sqlite/item-notices all-item-notices)
-(use ledger/sqlite/session-notices all-session-notices)
-(use ledger/sqlite/decision-notices all-decision-notices)
-(use ledger/sqlite/decision-points all-option-points)
-(use ledger/sqlite/criteria all-criterion-records)
-(use ledger/sqlite/criterion-verdicts all-criterion-verdicts)
-(use ledger/sqlite/deps all-deps)
-
-(use ledger/sqlite/export-proposals all-item-proposals
-                                    all-option-skips
-                                    all-proposal-criteria
-                                    all-proposal-deps)
 
 (use ledger/operations/export-proposal-records item-proposal-records
                                                option-skip-records
                                                proposal-criterion-records
                                                proposal-dep-records)
 
-(use ledger/operations/snapshot load-items load-snapshot)
-(use ledger/sqlite/pull-requests all-pull-requests)
-(use ledger/sqlite/reports reports-matching)
-(use ledger/sqlite/reviews all-reviews)
-(use ledger/sqlite/verdict-carries all-carries)
-(use ledger/sqlite/roadmaps all-roadmaps)
-(use ledger/sqlite/rulings all-rulings)
-(use ledger/sqlite/session-rows all-sessions)
+(use ledger/operations/snapshot load-snapshot)
+(use ledger/model snapshot)
 
 (export export-ledger)
 
-(def every-report
-  (->report-query :item none
-                  :reading report-reading/every-report))
-
-(def any-decision
-  (->decision-filter :roadmap-id none :status none :item none))
-
-(def every-event
-  (->event-filter :item-id none :decision-id none :after-id 0))
-
-(defn export-ledger (settings)
+(defn export-ledger (settings roadmap)
   (in-read-transaction settings
     (fn (transaction)
-      (export-within (ref (:connection transaction))
-                     (now transaction)))))
+      (let-try (scope (requested-scope (ref (:connection transaction))
+                                       settings
+                                       (ref roadmap)))
+        (export-within (ref (:connection transaction))
+                       (ref scope)
+                       (now transaction))))))
 
 (type export-within
-  (fn ((ref connection) (ref timestamp))
+  (fn ((ref connection)
+       (ref scope)
+       (ref timestamp))
     (result ledger-export failure)))
 
-(defn export-within (connection at)
-  (let-try (roadmaps (all-roadmaps connection)
-            items (load-items connection)
-            whole (load-snapshot connection)
-            criteria (all-criterion-records connection)
-            criterion-verdicts (all-criterion-verdicts connection)
-            deps (all-deps connection)
-            sessions (all-sessions connection)
-            reports (reports-matching connection every-report)
-            pull-requests (all-pull-requests connection)
-            reviews (all-reviews connection)
-            carries (all-carries connection)
-            decisions (decisions-matching connection any-decision)
-            option-points (all-option-points connection)
-            external-blockers (all-external-blockers connection)
-            item-notices (all-item-notices connection)
-            decision-notices (all-decision-notices connection)
-            session-notices (all-session-notices connection)
-            rulings (all-rulings connection)
-            events (events-matching connection every-event)
-            item-proposals (all-item-proposals connection)
-            proposal-criteria (all-proposal-criteria connection)
-            proposal-deps (all-proposal-deps connection)
-            option-skips (all-option-skips connection)
-            held-starts (all-held-starts connection))
-    (let (ordered-decisions (ordered decisions decision-key)
-          reaches (reaches-of (ref ordered-decisions))
-          ordered-items (ordered items item-key)
-          ordered-pull-requests (ordered pull-requests pull-request-key)
-          readiness (readiness-of (ref whole) (ref scope/every-roadmap)))
-      (ok (->ledger-export
-            :exported-at (clone at)
-            :export-roadmaps (ordered roadmaps roadmap-key)
-            :export-items (export-items (ref readiness) (ref ordered-items))
-            :export-criteria (criterion-records (ref criteria))
-            :export-criterion-verdicts (clone criterion-verdicts)
-            :export-deps deps
-            :export-sessions sessions
-            :export-reports reports
-            :export-pull-requests (export-pull-requests (ref whole)
-                                                        (ref criterion-verdicts)
-                                                        (ref ordered-pull-requests))
-            :export-reviews reviews
-            :export-carries carries
-            :export-decisions (clone ordered-decisions)
-            :export-decision-options (option-records (ref ordered-decisions))
-            :export-decision-option-points (option-point-records (ref option-points))
-            :export-decision-blocks (block-records (ref reaches))
-            :export-external-blockers external-blockers
-            :export-item-notices item-notices
-            :export-decision-notices decision-notices
-            :export-session-notices session-notices
-            :export-rulings (ruling-records (ref rulings))
-            :export-events events
-            :export-item-proposals (item-proposal-records item-proposals)
-            :export-proposal-criteria (proposal-criterion-records
-                                        proposal-criteria)
-            :export-proposal-deps (proposal-dep-records proposal-deps)
-            :export-option-skips (option-skip-records option-skips)
-            :export-held-starts (held-start-records (ref held-starts)))))))
+(defn export-within (connection scope at)
+  (let-try (sources (load-sources connection)
+            events (events-matching connection (ref (events-in scope)))
+            whole (load-snapshot connection))
+    (let (reach (reach-of scope
+                          (ref (:stored-items sources))
+                          (ref (:stored-decisions sources))))
+      (ok (export-of (ref (scoped-sources (ref sources) (ref reach)))
+                     (ref whole)
+                     events at)))))
+
+(type export-of
+  (fn ((ref export-sources)
+       (ref snapshot)
+       (vec event)
+       (ref timestamp))
+    ledger-export))
+
+(defn export-of (sources whole events at)
+  (let (ordered-decisions (ordered (:stored-decisions sources) decision-key)
+        reaches (reaches-of (ref ordered-decisions))
+        ordered-items (ordered (:stored-items sources) item-key)
+        ordered-pull-requests (ordered (:stored-pull-requests sources)
+                                       pull-request-key)
+        readiness (readiness-of whole (ref scope/every-roadmap)))
+    (->ledger-export
+      :exported-at (clone at)
+      :export-roadmaps (ordered (:stored-roadmaps sources) roadmap-key)
+      :export-items (export-items (ref readiness) (ref ordered-items))
+      :export-criteria (criterion-records (ref (:stored-criteria sources)))
+      :export-criterion-verdicts (clone (:stored-criterion-verdicts sources))
+      :export-deps (clone (:stored-deps sources))
+      :export-sessions (clone (:stored-sessions sources))
+      :export-reports (clone (:stored-reports sources))
+      :export-pull-requests (export-pull-requests whole
+                                                  (ref (:stored-criterion-verdicts
+                                                         sources))
+                                                  (ref ordered-pull-requests))
+      :export-reviews (clone (:stored-reviews sources))
+      :export-carries (clone (:stored-carries sources))
+      :export-decisions (clone ordered-decisions)
+      :export-decision-options (option-records (ref ordered-decisions))
+      :export-decision-option-points (option-point-records (ref (:stored-option-points
+                                                                  sources)))
+      :export-decision-blocks (block-records (ref reaches))
+      :export-external-blockers (clone (:stored-external-blockers sources))
+      :export-item-notices (clone (:stored-item-notices sources))
+      :export-decision-notices (clone (:stored-decision-notices sources))
+      :export-session-notices (clone (:stored-session-notices sources))
+      :export-rulings (ruling-records (ref (:stored-rulings sources)))
+      :export-events events
+      :export-item-proposals (item-proposal-records (clone (:stored-item-proposals
+                                                             sources)))
+      :export-proposal-criteria (proposal-criterion-records (clone (:stored-proposal-criteria
+                                                                     sources)))
+      :export-proposal-deps (proposal-dep-records (clone (:stored-proposal-deps
+                                                           sources)))
+      :export-option-skips (option-skip-records (clone (:stored-option-skips
+                                                         sources)))
+      :export-held-starts (held-start-records (ref (:stored-held-starts
+                                                     sources))))))
