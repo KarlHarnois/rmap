@@ -1,16 +1,50 @@
 (module
-  "Reads the flags of `item block` and `item unblock` into the request each one makes.")
+  "Reads the flags of `item block`, `item unblock` and `item recheck` into the request each one makes.")
 
-(use ledger/api request)
+(use ledger/api blocker-request request)
+
+(use ledger/api/item ->blocker-draft ->blocker-recheck
+                     accepted-time-forms
+                     blocker-checker-names
+                     text->timestamp-input)
+
+(use cli/choices optional-choice-of)
 (use cli/requests text->id)
 
-(export block-item-request unblock-item-request)
+(export block-item-request recheck-item-request
+        unblock-item-request)
 
 (defn block-item-request (args)
-  (request/block-item (text->id (clone (:id args)))
-                      (clone (:external args))))
+  (let-try (checker (optional-choice-of blocker-checker-names
+                                        "--checked-by"
+                                        (clone (:checked-by args)))
+            check-after (optional-time-of "--check-after"
+                                          (clone (:check-after args))))
+    (ok (request/external-blocker
+          (blocker-request/add (text->id (clone (:id args)))
+                               (->blocker-draft :text (clone (:external args))
+                                                :checked-by checker
+                                                :check-after check-after))))))
 
 (defn unblock-item-request (args)
-  (request/unblock-item (text->id (clone (:id args)))
-                        (clone (:external args))
-                        (clone (:note args))))
+  (request/external-blocker (blocker-request/clear (text->id (clone (:id args)))
+                                                   (clone (:external args))
+                                                   (clone (:note args)))))
+
+(defn recheck-item-request (args)
+  (let-try (until (time-of "--until" (clone (:until args))))
+    (ok (request/external-blocker (blocker-request/recheck
+                                    (text->id (clone (:id args)))
+                                    (->blocker-recheck :blocker (clone (:blocker
+                                                                         args))
+                                                       :until until))))))
+
+(defn optional-time-of (flag given)
+  (match given
+    ((some text) (map-ok (time-of flag text) some))
+    (none (ok none))))
+
+(defn time-of (flag text)
+  (ok-or (text->timestamp-input (as-str text))
+         (str flag " takes a time as " accepted-time-forms
+              ", got " text)))

@@ -1,7 +1,7 @@
 (module
   "Lists the next actions for each started item, marked for parking, a replan for one that waits on a dropped item, with the notices about it sent to the manager, each proposed decision, each rejected decision awaiting a replan while it holds an unfinished item and each decision or ruling the manager has not read, roadmap by roadmap, in the order ready uses.")
 
-(use ledger/model roadmap snapshot)
+(use ledger/model roadmap snapshot timestamp)
 (use ledger/model/decisions decision)
 (use ledger/model/rulings ruling)
 (use ledger/core/ruling-next ruling-entries)
@@ -23,6 +23,7 @@
 (use ledger/core/hold-resumes with-hold-resumes)
 (use ledger/model/held-starts held-start)
 (use ledger/core/park-marks with-park-marks)
+(use ledger/core/blocker-checks with-blocker-checks)
 (use ledger/core/index index-of)
 
 (use ledger/core/next-entry ->next-item next-entry
@@ -40,7 +41,8 @@
   :item-notices (vec item-notice)
   :blocked-reports (vec report)
   :held-starts (vec held-start)
-  :worker-starts (vec worker-start))
+  :worker-starts (vec worker-start)
+  :now timestamp)
 
 (type next-of
   (fn ((ref snapshot)
@@ -111,22 +113,26 @@
      (not (empty? (:actions ruling))))))
 
 (defn actions-of (snapshot index deliveries item)
-  (with-park-marks (with-replans
-                     snapshot index item
-                     (with-holds snapshot index item
-                                 (with-hold-resumes
-                                   (with-resumes
-                                     (status-actions
-                                       (ref (:pull-requests deliveries))
-                                       (ref (:criterion-verdicts deliveries))
-                                       (ref (:live-reviews deliveries))
-                                       item)
-                                     (ref (resumable-reports
-                                            snapshot index
-                                            (ref (:blocked-reports deliveries))
-                                            item)))
-                                   (ref (:held-starts deliveries))
-                                   item)))
+  (with-park-marks (with-blocker-checks
+                     (status-actions-with-holds snapshot index deliveries item)
+                     snapshot item
+                     (ref (:now deliveries)))
                    item
                    (ref (:raised-asks snapshot))
                    (ref (:worker-starts deliveries))))
+
+(defn status-actions-with-holds (snapshot index deliveries item)
+  (with-replans
+    snapshot index item
+    (with-holds snapshot index item
+                (with-hold-resumes
+                  (with-resumes
+                    (status-actions (ref (:pull-requests deliveries))
+                                    (ref (:criterion-verdicts deliveries))
+                                    (ref (:live-reviews deliveries))
+                                    item)
+                    (ref (resumable-reports snapshot index
+                                            (ref (:blocked-reports deliveries))
+                                            item)))
+                  (ref (:held-starts deliveries))
+                  item))))

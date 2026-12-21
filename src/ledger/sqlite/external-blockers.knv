@@ -7,17 +7,21 @@
 (use ledger/model ->external-blocker ->external-blocker-id
                   ->item-id ->timestamp external-blocker)
 
+(use ledger/names blocker-checker-names case-name)
+
 (use ledger/sqlite/connection connection database-error
                               execute query)
 
-(use ledger/sqlite/rows optional-text-cell rows->values
-                        text-cell)
+(use ledger/sqlite/rows named-cell optional-text-cell
+                        rows->values text-cell
+                        timestamp-cell)
 
 (export all-external-blockers clear-external-blocker-row
-        external-blocker-with-id insert-external-blocker)
+        external-blocker-with-id insert-external-blocker
+        recheck-external-blocker-row)
 
 (def columns
-  "id, item_id, text, created_at, created_by, cleared_at, cleared_by, clear_note")
+  "id, item_id, text, created_at, created_by, cleared_at, cleared_by, clear_note, checked_by, check_after")
 
 (type insert-external-blocker
   (fn ((ref connection) (ref external-blocker))
@@ -27,7 +31,7 @@
   (execute connection
            (as-str (str "INSERT INTO external_blockers ("
                         columns
-                        ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"))
+                        ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"))
            (ref (vec (text->sql (as-str (:value (:id blocker))))
                      (text->sql (as-str (:value (:item blocker))))
                      (text->sql (as-str (:text blocker)))
@@ -35,7 +39,10 @@
                      (text->sql (as-str (:created-by blocker)))
                      (optional-timestamp->sql (ref (:cleared-at blocker)))
                      (optional-text->sql (ref (:cleared-by blocker)))
-                     (optional-text->sql (ref (:clear-note blocker)))))))
+                     (optional-text->sql (ref (:clear-note blocker)))
+                     (text->sql (case-name blocker-checker-names
+                                           (:checked-by blocker)))
+                     (text->sql (as-str (:value (:check-after blocker))))))))
 
 (defn all-external-blockers (connection)
   (let-try (rows (query connection
@@ -65,6 +72,16 @@
                      (optional-text->sql (ref (:cleared-by blocker)))
                      (optional-text->sql (ref (:clear-note blocker)))))))
 
+(type recheck-external-blocker-row
+  (fn ((ref connection) (ref external-blocker))
+    (result int database-error)))
+
+(defn recheck-external-blocker-row (connection blocker)
+  (execute connection
+           "UPDATE external_blockers SET check_after = ?2 WHERE id = ?1"
+           (ref (vec (text->sql (as-str (:value (:id blocker))))
+                     (text->sql (as-str (:value (:check-after blocker))))))))
+
 (defn row->external-blocker (row)
   (let-try (id (text-cell row 0)
             item (text-cell row 1)
@@ -73,7 +90,9 @@
             created-by (text-cell row 4)
             cleared-at (optional-text-cell row 5)
             cleared-by (optional-text-cell row 6)
-            clear-note (optional-text-cell row 7))
+            clear-note (optional-text-cell row 7)
+            checked-by (named-cell row 8 (ref blocker-checker-names))
+            check-after (timestamp-cell row 9))
     (ok (->external-blocker :id (->external-blocker-id :value id)
                             :item (->item-id :value item)
                             :text text
@@ -83,7 +102,9 @@
                                           (fn (value)
                                             (->timestamp :value value)))
                             :cleared-by cleared-by
-                            :clear-note clear-note))))
+                            :clear-note clear-note
+                            :checked-by checked-by
+                            :check-after check-after))))
 
 (defn optional-timestamp->sql (at)
   (match at

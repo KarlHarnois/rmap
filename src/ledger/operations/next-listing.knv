@@ -1,7 +1,7 @@
 (module
   "Reads the next entries of a ledger connection: for each item, proposed decision and undelivered decision or ruling, its actions and the notices about it.")
 
-(use ledger/model session snapshot)
+(use ledger/model session snapshot timestamp)
 (use ledger/core/actions actor)
 (use ledger/core/next ->deliveries next-entry next-of)
 (use ledger/core/report-actions ->report-listing)
@@ -32,47 +32,56 @@
 
 (export every-next-entry next-in-roadmap next-within)
 
-(defn every-next-entry (connection snapshot)
+(defstruct listing-scope
+  :roadmap (option string)
+  :manager (option session)
+  :actor-filter (option actor)
+  :now timestamp)
+
+(defn every-next-entry (connection snapshot now)
   (next-of-snapshot connection snapshot
-                    (ref none)
-                    (ref none)
-                    none))
+                    (->listing-scope :roadmap none
+                                     :manager none
+                                     :actor-filter none
+                                     :now (clone now))))
 
 (type next-in-roadmap
   (fn ((ref connection)
        (ref snapshot)
-       (ref string))
+       (ref string)
+       (ref timestamp))
     (result (vec next-entry) failure)))
 
-(defn next-in-roadmap (connection snapshot roadmap)
+(defn next-in-roadmap (connection snapshot roadmap now)
   (next-of-snapshot connection snapshot
-                    (ref (some (clone roadmap)))
-                    (ref none)
-                    none))
+                    (->listing-scope :roadmap (some (clone roadmap))
+                                     :manager none
+                                     :actor-filter none
+                                     :now (clone now))))
 
 (type next-within
   (fn ((ref connection)
        (ref (option string))
        (ref (option session))
-       (option actor))
+       (option actor)
+       (ref timestamp))
     (result (vec next-entry) failure)))
 
-(defn next-within (connection roadmap manager actor-filter)
+(defn next-within (connection roadmap manager actor-filter now)
   (let-try (snapshot (load-snapshot connection))
     (next-of-snapshot connection
                       (ref snapshot)
-                      roadmap manager actor-filter)))
+                      (->listing-scope :roadmap (clone roadmap)
+                                       :manager (clone manager)
+                                       :actor-filter actor-filter
+                                       :now (clone now)))))
 
 (type next-of-snapshot
-  (fn ((ref connection)
-       (ref snapshot)
-       (ref (option string))
-       (ref (option session))
-       (option actor))
+  (fn ((ref connection) (ref snapshot) listing-scope)
     (result (vec next-entry) failure)))
 
-(defn next-of-snapshot (connection snapshot roadmap manager actor-filter)
-  (let-try (scope (scope-named connection roadmap)
+(defn next-of-snapshot (connection snapshot scope-of-listing)
+  (let-try (scope (scope-named connection (ref (:roadmap scope-of-listing)))
             roadmaps (all-roadmaps connection)
             unread (reports-matching
                      connection
@@ -92,20 +101,22 @@
                                                  :roadmap-id none
                                                  :status none
                                                  :item none))))
-    (ok (taken-by
-          (ref (next-of
-                 snapshot
-                 (ref (selected-roadmaps (ref roadmaps) (ref scope) manager))
-                 (ref (->deliveries :reports (->report-listing
-                                               :unread unread
-                                               :newest-done newest-done)
-                                    :pull-requests pull-requests
-                                    :criterion-verdicts verdicts
-                                    :live-reviews live-reviews
-                                    :rulings rulings
-                                    :item-notices item-notices
-                                    :blocked-reports blocked
-                                    :held-starts held-starts
-                                    :worker-starts worker-starts))
-                 (ref decisions)))
-          actor-filter))))
+    (ok (taken-by (ref (next-of snapshot
+                                (ref (selected-roadmaps (ref roadmaps)
+                                                        (ref scope)
+                                                        (ref (:manager scope-of-listing))))
+                                (ref (->deliveries
+                                       :reports (->report-listing
+                                                  :unread unread
+                                                  :newest-done newest-done)
+                                       :pull-requests pull-requests
+                                       :criterion-verdicts verdicts
+                                       :live-reviews live-reviews
+                                       :rulings rulings
+                                       :item-notices item-notices
+                                       :blocked-reports blocked
+                                       :held-starts held-starts
+                                       :worker-starts worker-starts
+                                       :now (clone (:now scope-of-listing))))
+                                (ref decisions)))
+                  (:actor-filter scope-of-listing)))))
