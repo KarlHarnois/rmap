@@ -1,12 +1,13 @@
 (module
-  "Checks that another ledger can be imported whole before an import writes: the file exists, both ledgers share a schema version, and no roadmap name or live session name is in both.")
+  "Checks that another ledger can be imported whole before an import writes: the file exists, both ledgers share a schema version, no roadmap name or live session name is in both, and no imported roadmap has a repository a roadmap here holds.")
 
 (use ledger/failure failure)
-(use ledger/refusal import-refusal refusal)
+(use ledger/refusal import-refusal refusal roadmap-refusal)
 (use ledger/sqlite/connection connection database-failure)
 (use ledger/sqlite/migrations schema-version)
 
-(use ledger/sqlite/import-source imported-schema-version
+(use ledger/sqlite/import-source held-repositories
+                                 imported-schema-version
                                  shared-live-session-names
                                  shared-roadmap-names)
 
@@ -37,6 +38,8 @@
             roadmaps (shared-roadmap-names connection)
             _ (check-none (ref roadmaps)
                 (fn (name) (import-refusal/import-roadmap-name-taken name)))
+            repositories (held-repositories connection)
+            _ (check-no-held-repository (ref repositories))
             sessions (shared-live-session-names connection)
             _ (check-none (ref sessions)
                 (fn (name) (import-refusal/import-live-session-taken name))))
@@ -55,6 +58,18 @@
 (defn check-none (names refusal-of)
   (match (first names)
     ((some name) (refused (refusal-of (clone name))))
+    (none (ok (do)))))
+
+(type check-no-held-repository
+  (fn ((ref (vec (pair string string))))
+    (result unit failure)))
+
+(defn check-no-held-repository (repositories)
+  (match (first repositories)
+    ((some held)
+     (err (failure/refused (refusal/roadmap (roadmap-refusal/repository-has-roadmap
+                                              (clone (first held))
+                                              (clone (second held)))))))
     (none (ok (do)))))
 
 (defn refused (refusal)
