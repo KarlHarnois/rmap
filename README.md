@@ -55,6 +55,10 @@ rmap keeps every roadmap on the machine in one ledger at `~/.local/share/rmap/le
 
 To use another ledger, pass `--db <PATH>` or set `RMAP_DB`. `--db` wins over `RMAP_DB`. rmap refuses with `no-ledger` when that path holds no ledger. Run `rmap init` to create it.
 
+## Scope
+
+`rmap next`, `rmap ready`, `rmap item list`, `rmap stats` and `rmap export` show only the roadmap of the repository they run in. `--roadmap <name>` shows that roadmap instead, from any directory. Outside a repository that a roadmap records, they show every roadmap.
+
 ## Usage
 
 ```text
@@ -84,7 +88,7 @@ Commands:
   pr                  Record reviews and heads on a build's pull request
   finding             Decide the outcome of a review's findings
   session             End sessions and record notices about ended sessions
-  export              Print the whole ledger as JSON
+  export              Print the ledger as JSON
   help                Print the help of a command
 
 Topics:

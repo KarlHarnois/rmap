@@ -1,7 +1,7 @@
 (module
   "Reads the next entries of a ledger connection: for each item, proposed decision and undelivered decision or ruling, its actions and the notices about it.")
 
-(use ledger/model session snapshot timestamp)
+(use ledger/model roadmap-id session snapshot timestamp)
 (use ledger/core/actions actor)
 (use ledger/core/next ->deliveries next-entry next-of)
 (use ledger/core/report-actions ->report-listing)
@@ -28,19 +28,19 @@
 
 (use ledger/model/reports ->report-query report-reading)
 (use ledger/failure failure)
-(use ledger/operations/lookups scope-named)
+(use ledger/core/snapshot scope)
 
 (export every-next-entry next-in-roadmap next-within)
 
 (defstruct listing-scope
-  :roadmap (option string)
+  :scope scope
   :manager (option session)
   :actor-filter (option actor)
   :now timestamp)
 
 (defn every-next-entry (connection snapshot now)
   (next-of-snapshot connection snapshot
-                    (->listing-scope :roadmap none
+                    (->listing-scope :scope scope/every-roadmap
                                      :manager none
                                      :actor-filter none
                                      :now (clone now))))
@@ -48,30 +48,30 @@
 (type next-in-roadmap
   (fn ((ref connection)
        (ref snapshot)
-       (ref string)
+       (ref roadmap-id)
        (ref timestamp))
     (result (vec next-entry) failure)))
 
 (defn next-in-roadmap (connection snapshot roadmap now)
   (next-of-snapshot connection snapshot
-                    (->listing-scope :roadmap (some (clone roadmap))
+                    (->listing-scope :scope (scope/one-roadmap (clone roadmap))
                                      :manager none
                                      :actor-filter none
                                      :now (clone now))))
 
 (type next-within
   (fn ((ref connection)
-       (ref (option string))
+       (ref scope)
        (ref (option session))
        (option actor)
        (ref timestamp))
     (result (vec next-entry) failure)))
 
-(defn next-within (connection roadmap manager actor-filter now)
+(defn next-within (connection scope manager actor-filter now)
   (let-try (snapshot (load-snapshot connection))
     (next-of-snapshot connection
                       (ref snapshot)
-                      (->listing-scope :roadmap (clone roadmap)
+                      (->listing-scope :scope (clone scope)
                                        :manager (clone manager)
                                        :actor-filter actor-filter
                                        :now (clone now)))))
@@ -81,8 +81,7 @@
     (result (vec next-entry) failure)))
 
 (defn next-of-snapshot (connection snapshot scope-of-listing)
-  (let-try (scope (scope-named connection (ref (:roadmap scope-of-listing)))
-            roadmaps (all-roadmaps connection)
+  (let-try (roadmaps (all-roadmaps connection)
             unread (reports-matching
                      connection
                      (ref (->report-query :item none
@@ -103,7 +102,7 @@
                                                  :item none))))
     (ok (taken-by (ref (next-of snapshot
                                 (ref (selected-roadmaps (ref roadmaps)
-                                                        (ref scope)
+                                                        (ref (:scope scope-of-listing))
                                                         (ref (:manager scope-of-listing))))
                                 (ref (->deliveries
                                        :reports (->report-listing
