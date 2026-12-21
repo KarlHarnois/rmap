@@ -1,0 +1,101 @@
+(module
+  "Decides whether a finding may take an outcome: who decides it, why, whether its kind lets that decider waive it, and whether the pull request's head moved past its review for a fold.")
+
+(use ledger/model session)
+(use ledger/model/findings finding finding-kind)
+(use ledger/model/pull-requests head)
+(use ledger/core/located-findings located-finding)
+(use ledger/model/decided-findings finding-decision)
+
+(use ledger/model/finding-outcomes ->finding-outcome
+                                   finding-decider
+                                   outcome-kind)
+
+(use ledger/refusal finding-refusal refusal)
+
+(export approved-decider finding-authority outcome-of)
+
+(defenum finding-authority
+  manager
+  user)
+
+(type approved-decider
+  (fn ((ref finding-decision)
+       (ref located-finding)
+       (ref session)
+       finding-authority
+       (ref head))
+    (result finding-decider refusal)))
+
+(defn approved-decider (request located manager authority current-head)
+  (let-try (_ (check-reason (ref (:reason request)))
+            decider (decider-of (ref (:by request)) manager authority)
+            _ (check-waiver (:outcome request)
+                            (ref (:finding located))
+                            (ref decider))
+            _ (check-fold (:outcome request) located current-head))
+    (ok decider)))
+
+(defn outcome-of (request decider now)
+  (->finding-outcome :kind (:outcome request)
+                     :reason (clone (:reason request))
+                     :decider decider
+                     :at now))
+
+(defn check-reason (reason)
+  (if (empty? (trim (as-str reason)))
+    (refused finding-refusal/blank-outcome-reason)
+    (ok (do))))
+
+(type decider-of
+  (fn ((ref (option session))
+       (ref session)
+       finding-authority)
+    (result finding-decider refusal)))
+
+(defn decider-of (by manager authority)
+  (match by
+    ((some named) (named-decider named manager))
+    (none (unnamed-decider authority))))
+
+(type named-decider
+  (fn ((ref session) (ref session))
+    (result finding-decider refusal)))
+
+(defn named-decider (named manager)
+  (if (= named manager)
+    (ok (finding-decider/manager (clone named)))
+    (refused (finding-refusal/decider-not-manager (clone named)
+                                                  (clone manager)))))
+
+(defn unnamed-decider (authority)
+  (match authority
+    (user (ok finding-decider/user))
+    (manager (refused finding-refusal/decider-not-named))))
+
+(type check-waiver
+  (fn (outcome-kind (ref finding) (ref finding-decider))
+    (result unit refusal)))
+
+(defn check-waiver (outcome finding decider)
+  (if (and (= outcome outcome-kind/waived)
+           (= (:kind finding) finding-kind/blocking)
+           (not= decider (ref finding-decider/user)))
+    (refused (finding-refusal/blocking-waived-by-manager (clone (:id finding))))
+    (ok (do))))
+
+(type check-fold
+  (fn (outcome-kind (ref located-finding) (ref head))
+    (result unit refusal)))
+
+(defn check-fold (outcome located current-head)
+  (if (and (= outcome outcome-kind/folded)
+           (= (ref (:head (:review located)))
+              current-head))
+    (refused (finding-refusal/folded-on-review-head (clone (:id (:finding
+                                                                  located)))
+                                                    (clone current-head)))
+    (ok (do))))
+
+(defn refused (refusal)
+  (err (refusal/finding refusal)))
