@@ -1,0 +1,102 @@
+(use process/command run-command)
+(use support/rmap-binary reply)
+(use support/env-commands env-command)
+(use support/repositories remove-tree)
+
+(use support/rmap built-binary error-code output->result
+                  text-at)
+
+(use support/scratch scratch-database scratch-directory)
+
+(def ledger-in-data-directory "/rmap/ledger.db")
+
+(def ledger-in-home "/.local/share/rmap/ledger.db")
+
+(type without-ledger-variables
+  (fn ((vec string)) (vec string)))
+
+(defn without-ledger-variables (settings)
+  (let (environment (vec (str "-u")
+                         (str "RMAP_DB")
+                         (str "-u")
+                         (str "XDG_DATA_HOME")))
+    (for-each settings
+      (fn (setting)
+        (push! environment (clone setting))))
+    environment))
+
+(defn fresh-directory (name)
+  (let (directory (str (scratch-directory) "/" name))
+    (remove-tree (as-str directory))
+    directory))
+
+(defn init-path (environment)
+  (text-at (ref (run-rmap-in environment (vec "init")))
+           "ledger" "path"))
+
+(type run-rmap-in
+  (fn ((vec string) (vec (ref str)))
+    reply))
+
+(defn run-rmap-in (environment args)
+  (let (command-line (vec "--json"))
+    (for-each args
+      (fn (arg) (push! command-line arg)))
+    (output->result (unwrap-ok (run-command (ref (env-command
+                                                   environment
+                                                   (built-binary)
+                                                   command-line)))))))
+
+(deftest init-creates-the-ledger-under-xdg-data-home
+  (let (data-home (fresh-directory "xdg-init"))
+    (assert (= (init-path (without-ledger-variables (vec (str "XDG_DATA_HOME="
+                                                              data-home))))
+               (str data-home ledger-in-data-directory)))))
+
+(deftest init-creates-the-ledger-under-home-without-xdg-data-home
+  (let (home (fresh-directory "home-init"))
+    (assert (= (init-path (without-ledger-variables (vec (str "HOME=" home))))
+               (str home ledger-in-home)))))
+
+(deftest a-relative-xdg-data-home-falls-back-to-home
+  (let (home (fresh-directory "relative-xdg-init"))
+    (assert (= (init-path (without-ledger-variables (vec (str "HOME=" home)
+                                                         (str "XDG_DATA_HOME=relative"))))
+               (str home ledger-in-home)))))
+
+(deftest the-first-command-creates-the-machine-wide-ledger
+  (let (data-home (fresh-directory "xdg-list")
+        reply (run-rmap-in (without-ledger-variables (vec (str "XDG_DATA_HOME="
+                                                               data-home)))
+                           (vec "list")))
+    (assert (= (:exit-code reply) 0))
+    (assert (= (init-path (without-ledger-variables (vec (str "XDG_DATA_HOME="
+                                                              data-home))))
+               (str data-home ledger-in-data-directory)))))
+
+(deftest rmap-db-names-the-ledger
+  (let (database (scratch-database "rmap-db-init"))
+    (assert (= (init-path (vec (str "RMAP_DB=" database)))
+               database))))
+
+(deftest the-db-flag-wins-over-rmap-db
+  (let (database (scratch-database "db-flag-init")
+        ignored (scratch-database "db-flag-ignored"))
+    (assert (= (text-at (ref (run-rmap-in
+                               (vec (str "RMAP_DB=" ignored))
+                               (vec "--db" (as-str database) "init")))
+                        "ledger" "path")
+               database))))
+
+(deftest a-missing-rmap-db-ledger-fails-with-no-ledger
+  (let (database (scratch-database "rmap-db-missing")
+        reply (run-rmap-in (vec (str "RMAP_DB=" database))
+                           (vec "list")))
+    (assert (= (:exit-code reply) 2))
+    (assert (= (error-code (ref reply)) "no-ledger"))))
+
+(deftest no-home-and-no-xdg-data-home-fails-with-no-data-directory
+  (let (reply (run-rmap-in (vec (str "-i"))
+                           (vec "list")))
+    (assert (= (:exit-code reply) 2))
+    (assert (= (error-code (ref reply)) "no-data-directory"))))
