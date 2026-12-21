@@ -1,0 +1,62 @@
+(module
+  "Finds a finding among the reviews with the review it belongs to, and gives it an outcome in both places.")
+
+(use ledger/model/findings finding finding-id)
+(use ledger/model/finding-outcomes finding-outcome)
+(use ledger/model/pull-requests review)
+(use ledger/refusal finding-refusal refusal)
+
+(export ->located-finding decided located-finding
+        located-finding-of)
+
+(defstruct located-finding
+  :review review
+  :finding finding)
+
+(type located-finding-of
+  (fn ((ref (vec review)) (ref finding-id))
+    (result located-finding refusal)))
+
+(defn located-finding-of (reviews id)
+  (ok-or (map-some (find (iter (all-located reviews))
+                     (fn (located)
+                       (= (ref (:id (:finding located))) id)))
+                   clone)
+         (refusal/finding (finding-refusal/finding-not-found (clone id)))))
+
+(type decided
+  (fn ((ref located-finding) finding-outcome) located-finding))
+
+(defn decided (located outcome)
+  (let (finding (assoc (clone (:finding located))
+                       :outcome (some outcome)))
+    (->located-finding :review (with-finding (ref (:review located))
+                                             (ref finding))
+                       :finding finding)))
+
+(type with-finding
+  (fn ((ref review) (ref finding)) review))
+
+(defn with-finding (review decided)
+  (assoc (clone review)
+         :findings (collect (map (iter (:findings review))
+                              (fn (finding)
+                                (if (= (ref (:id finding))
+                                       (ref (:id decided)))
+                                  (clone decided)
+                                  (clone finding)))))))
+
+(type all-located
+  (fn ((ref (vec review)))
+    (vec located-finding)))
+
+(defn all-located (reviews)
+  (let (found (vec))
+    (for-each reviews
+      (fn (review)
+        (for-each (:findings review)
+          (fn (finding)
+            (push! found
+                   (->located-finding :review (clone review)
+                                      :finding (clone finding)))))))
+    found))

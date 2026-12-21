@@ -1,0 +1,126 @@
+(use support/shas first-sha second-sha)
+(use support/factories/findings a-finding an-outcome)
+(use support/factories/pull-requests a-review)
+(use ledger/model ->session ->timestamp)
+(use ledger/model/findings ->finding-id finding-kind)
+
+(use ledger/model/finding-outcomes finding-decider
+                                   outcome-kind)
+
+(use ledger/model/decided-findings ->finding-decision
+                                   finding-decision)
+
+(use ledger/model/pull-requests ->head ->review-id verdict)
+(use ledger/refusal finding-refusal refusal)
+
+(use ledger/core/finding-outcomes approved-decider
+                                  finding-authority
+                                  outcome-of)
+
+(use ledger/core/located-findings ->located-finding)
+
+(def manager-decider
+  (finding-decider/manager (->session :name (str "m1"))))
+
+(defn located (kind)
+  (->located-finding :review (review-on first-sha
+                                        (vec (finding-of-kind 7 kind)))
+                     :finding (finding-of-kind 7 kind)))
+
+(defn finding-of-kind (id kind)
+  (assoc (a-finding) :id (->finding-id :value id) :kind kind))
+
+(defn review-on (sha findings)
+  (assoc (a-review)
+         :id (->review-id :value 3)
+         :head (->head :sha (str sha))
+         :verdict verdict/changes
+         :findings findings))
+
+(type decision
+  (fn (outcome-kind (ref str)
+                    (option (ref str)))
+    finding-decision))
+
+(defn decision (outcome reason by)
+  (->finding-decision :finding (->finding-id :value 7)
+                      :outcome outcome
+                      :reason (str reason)
+                      :by (map-some by
+                            (fn (name) (->session :name (str name))))))
+
+(defn decider-for (request located authority current-sha)
+  (approved-decider (ref request)
+                    (ref located)
+                    (ref (->session :name (str "m1")))
+                    authority
+                    (ref (->head :sha (str current-sha)))))
+
+(defn refused (refused)
+  (err (refusal/finding refused)))
+
+(deftest the-manager-decides-a-non-blocking-finding
+  (assert (= (decider-for
+               (decision outcome-kind/waived "style only" (some "m1"))
+               (located finding-kind/non-blocking)
+               finding-authority/manager first-sha)
+             (ok (clone manager-decider)))))
+
+(deftest a-blank-reason-is-refused
+  (assert (= (decider-for (decision outcome-kind/waived "  " (some "m1"))
+                          (located finding-kind/non-blocking)
+                          finding-authority/manager
+                          first-sha)
+             (refused finding-refusal/blank-outcome-reason))))
+
+(deftest a-session-other-than-the-manager-is-refused
+  (assert (= (decider-for
+               (decision outcome-kind/waived "style only" (some "s1"))
+               (located finding-kind/non-blocking)
+               finding-authority/manager first-sha)
+             (refused (finding-refusal/decider-not-manager
+                        (->session :name (str "s1"))
+                        (->session :name (str "m1")))))))
+
+(deftest no-decider-is-refused-unless-the-user-runs-it
+  (assert (= (decider-for (decision outcome-kind/waived "style only" none)
+                          (located finding-kind/non-blocking)
+                          finding-authority/manager
+                          first-sha)
+             (refused finding-refusal/decider-not-named))))
+
+(deftest the-user-decides-with-no-session
+  (assert (= (decider-for (decision outcome-kind/waived "risk taken" none)
+                          (located finding-kind/blocking)
+                          finding-authority/user first-sha)
+             (ok finding-decider/user))))
+
+(deftest the-manager-may-not-waive-a-blocking-finding
+  (assert (= (decider-for
+               (decision outcome-kind/waived "risk taken" (some "m1"))
+               (located finding-kind/blocking)
+               finding-authority/user first-sha)
+             (refused (finding-refusal/blocking-waived-by-manager
+                        (->finding-id :value 7))))))
+
+(deftest a-fold-on-the-head-of-the-review-is-refused
+  (assert
+    (= (decider-for (decision outcome-kind/folded "fixed" (some "m1"))
+                    (located finding-kind/blocking)
+                    finding-authority/manager first-sha)
+       (refused (finding-refusal/folded-on-review-head (->finding-id :value 7)
+                                                       (->head :sha (str first-sha)))))))
+
+(deftest a-fold-on-a-newer-head-is-allowed
+  (assert (= (decider-for (decision outcome-kind/folded "fixed" (some "m1"))
+                          (located finding-kind/blocking)
+                          finding-authority/manager
+                          second-sha)
+             (ok (clone manager-decider)))))
+
+(deftest an-outcome-records-its-kind-reason-decider-and-time
+  (assert (= (outcome-of
+               (ref (decision outcome-kind/waived "no fix needed" (some "m1")))
+               (clone manager-decider)
+               (->timestamp :value (str "2026-01-05T00:00:00Z")))
+             (an-outcome))))

@@ -1,0 +1,103 @@
+(module
+  "Describes the event of a finding taking an outcome: the outcome columns it sets on the finding, old and new, with the finding, its review and its pull request.")
+
+(use json/value int->json json optional->json text->json)
+(use ledger/model item)
+
+(use ledger/finding-deciders decider-kind-names decider-name
+                             kind-of)
+
+(use ledger/model/finding-outcomes finding-outcome
+                                   outcome-kind-names)
+
+(use ledger/model/events ->event-draft event-draft
+                         event-type)
+
+(use ledger/model/pull-requests pull-request)
+(use ledger/core/located-findings located-finding)
+(use ledger/changes payload-with-changes updated-columns)
+(use ledger/names case-name)
+(use ledger/json-values pr-number->json)
+
+(export finding-decided)
+
+(type finding-decided
+  (fn ((ref item)
+       (ref located-finding)
+       (ref (option finding-outcome))
+       (ref pull-request))
+    event-draft))
+
+(defn finding-decided (item decided before pull-request)
+  (->event-draft :roadmap-id (some (clone (:roadmap-id item)))
+                 :item-id (some (clone (:id item)))
+                 :decision-id none
+                 :type event-type/finding-decided
+                 :payload (payload-with-changes
+                            (ref (outcome-changes before
+                                                  (ref (:outcome (:finding
+                                                                   decided)))))
+                            (finding-context decided pull-request))))
+
+(defn outcome-changes (before after)
+  (updated-columns (ref (outcome-columns before))
+                   (ref (outcome-columns after))))
+
+(type outcome-columns
+  (fn ((ref (option finding-outcome)))
+    (vec (pair string json))))
+
+(defn outcome-columns (outcome)
+  (vec (pair (str "outcome")
+             (optional->json outcome outcome-kind-json))
+       (pair (str "outcome_reason")
+             (optional->json outcome reason-json))
+       (pair (str "decider_kind")
+             (optional->json outcome decider-kind-json))
+       (pair (str "decided_by")
+             (optional->json outcome decider-json))
+       (pair (str "decided_at")
+             (optional->json outcome decided-at-json))))
+
+(type outcome-kind-json
+  (fn ((ref finding-outcome)) json))
+
+(defn outcome-kind-json (outcome)
+  (text->json (case-name outcome-kind-names (:kind outcome))))
+
+(type reason-json
+  (fn ((ref finding-outcome)) json))
+
+(defn reason-json (outcome)
+  (text->json (as-str (:reason outcome))))
+
+(type decider-kind-json
+  (fn ((ref finding-outcome)) json))
+
+(defn decider-kind-json (outcome)
+  (text->json (case-name decider-kind-names
+                         (kind-of (ref (:decider outcome))))))
+
+(type decider-json
+  (fn ((ref finding-outcome)) json))
+
+(defn decider-json (outcome)
+  (text->json (as-str (decider-name (ref (:decider outcome))))))
+
+(type decided-at-json
+  (fn ((ref finding-outcome)) json))
+
+(defn decided-at-json (outcome)
+  (text->json (as-str (:value (:at outcome)))))
+
+(type finding-context
+  (fn ((ref located-finding) (ref pull-request))
+    (vec (pair string json))))
+
+(defn finding-context (decided pull-request)
+  (vec (pair (str "finding_id")
+             (int->json (:value (:id (:finding decided)))))
+       (pair (str "review_id")
+             (int->json (:value (:id (:review decided)))))
+       (pair (str "pr_number")
+             (pr-number->json (:pr-number pull-request)))))
