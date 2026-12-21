@@ -2,11 +2,20 @@
   "Reads the proposal document `proposal add` takes, and describes that document's shape.")
 
 (use json/value array field int->json json->int json->items
-                json->text object text->json)
+                object text->json)
 
-(use cli/documents check-object present-field text-field)
+(use cli/documents check-object owner-prefixed present-field
+                   text-field)
+
 (use ledger/api case-named)
-(use ledger/api/decision ->decision-id ->option-id)
+
+(use ledger/api/identifiers parse-decision-id
+                            parse-follow-up-target
+                            parse-option-id
+                            parse-proposal-key)
+
+(use cli/parsed-options parsed-each)
+(use cli/document-text-fields json->texts texts-field)
 
 (use ledger/api/item ->follow-up-decision ->follow-up-draft
                      kind-names)
@@ -61,16 +70,18 @@
               kind (kind-field value (as-str owner))
               priority (int-field value "priority" (as-str owner))
               description (text-field value "description" (as-str owner))
-              criteria (texts-field value "criteria" (as-str owner))
-              after (optional-texts-field value "after" (as-str owner))
+              criteria (required-texts-field value "criteria" (as-str owner))
+              after (texts-field value "after" (as-str owner))
+              key (parse-proposal-key id)
+              targets (parsed-each after parse-follow-up-target)
               decision (decision-field value (as-str owner)))
-      (ok (->follow-up-draft :id id
+      (ok (->follow-up-draft :id key
                              :title title
                              :kind kind
                              :priority priority
                              :description description
                              :criteria criteria
-                             :after after
+                             :after targets
                              :decision decision)))))
 
 (defn int-field (value key owner)
@@ -84,26 +95,10 @@
            (str owner
                 " needs \"kind\" as one of epic, research, design or build"))))
 
-(defn texts-field (value key owner)
+(defn required-texts-field (value key owner)
   (match (present-field value key)
     ((some found) (json->texts (ref found) key owner))
     (none (err (str owner " needs \"" key "\" as a list of texts")))))
-
-(defn optional-texts-field (value key owner)
-  (match (present-field value key)
-    ((some found) (json->texts (ref found) key owner))
-    (none (ok (vec)))))
-
-(defn json->texts (value key owner)
-  (let (problem (str owner " gives \"" key "\" that is not a list of texts"))
-    (let-try (items (ok-or (json->items value) (clone problem)))
-      (loop (index 0
-             texts (vec))
-        (if (< index (len items))
-          (let-try (text (ok-or (json->text (at items index))
-                                (clone problem)))
-            (recur (inc index) (appended texts text)))
-          (ok texts))))))
 
 (defn decision-field (value owner)
   (match (present-field value "decision")
@@ -113,9 +108,12 @@
 (defn json->decision (value owner)
   (let-try (_ (check-object (ref value) (str owner " decision"))
             id (text-field (ref value) "id" (str owner " decision"))
-            option (text-field (ref value) "option_id" (str owner " decision")))
-    (ok (some (->follow-up-decision :decision (->decision-id :value id)
-                                    :option (->option-id :value option))))))
+            option (text-field (ref value) "option_id" (str owner " decision"))
+            decision (owner-prefixed (parse-decision-id id)
+                                     (as-str (str owner " decision")))
+            chosen (owner-prefixed (parse-option-id option)
+                                   (as-str (str owner " decision"))))
+    (ok (some (->follow-up-decision :decision decision :option chosen)))))
 
 (defn placeholder (text) (text->json text))
 

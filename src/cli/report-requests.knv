@@ -1,15 +1,18 @@
 (module
   "Builds each report request from the command line.")
 
-(use ledger/api ->session report-operation)
+(use ledger/api report-operation)
 
-(use ledger/api/delivery ->report-id ->report-query
-                         ->report-request body-source
-                         report-kind-names report-reading)
+(use ledger/api/delivery ->report-draft ->report-query
+                         body-source report-kind-names
+                         report-reading)
 
-(use ledger/api/item ->item-id)
+(use ledger/api/identifiers parse-commit-sha parse-item-id
+                            parse-report-id parse-session)
+
 (use knave-commandant switch-state)
 (use cli/choices choice-of)
+(use cli/parsed-options parsed-option)
 
 (use cli/command-line/report-commands report-group-command
                                       report-list-args)
@@ -23,11 +26,13 @@
     ((report-group-command/report-add-args args)
      (record-request args))
     ((report-group-command/report-list-args args)
-     (ok (list-request args)))
+     (list-request args))
     ((report-group-command/report-show-args args)
-     (ok (report-operation/show (->report-id :value (clone (:id args))))))
+     (map-ok (parse-report-id (clone (:id args)))
+       (fn (id) (report-operation/show id))))
     ((report-group-command/report-read-args args)
-     (ok (report-operation/read (->report-id :value (clone (:id args))))))))
+     (map-ok (parse-report-id (clone (:id args)))
+       (fn (id) (report-operation/read id))))))
 
 (defn body-source-of (text file)
   (match file
@@ -35,24 +40,29 @@
     (none (body-source/text (unwrap-or text (str))))))
 
 (defn record-request (args)
-  (let-try (kind (choice-of report-kind-names "--kind" (clone (:kind args))))
-    (ok (report-operation/record
-          (->report-request :item (->item-id :value (clone (:item args)))
-                            :session (->session :name (clone (:session args)))
-                            :kind kind
-                            :body (body-source-of (clone (:text args))
-                                                  (clone (:file args)))
-                            :pr (clone (:pr args))
-                            :head (clone (:head args)))))))
+  (let-try (kind (choice-of report-kind-names "--kind" (clone (:kind args)))
+            item (parse-item-id (clone (:item args)))
+            session (parse-session (clone (:session args)))
+            head (parsed-option (clone (:head args)) parse-commit-sha))
+    (ok (report-operation/record (->report-draft :item item
+                                                 :session session
+                                                 :kind kind
+                                                 :body (body-source-of
+                                                         (clone (:text args))
+                                                         (clone (:file args)))
+                                                 :pr (clone (:pr args))
+                                                 :head head)))))
 
 (type list-request
-  (fn ((ref report-list-args)) report-operation))
+  (fn ((ref report-list-args))
+    (result report-operation string)))
 
 (defn list-request (args)
-  (report-operation/list (->report-query :item (map-some (clone (:item args))
-                                                 (fn (id)
-                                                   (->item-id :value id)))
-                                         :reading (reading-of (clone (:unread args))))))
+  (map-ok (parsed-option (clone (:item args)) parse-item-id)
+    (fn (item)
+      (report-operation/list (->report-query :item item
+                                             :reading (reading-of (clone (:unread
+                                                                           args))))))))
 
 (defn file-source (path)
   (if (= (as-str path) stdin-path)

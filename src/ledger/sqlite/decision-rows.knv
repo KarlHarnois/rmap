@@ -1,11 +1,11 @@
 (module
   "Selects decisions with their roadmap's name and their successor, and turns each row into a decision with its options, blocked items and notices.")
 
-(use ledger/model ->decision-id ->decision-reach ->item-id
-                  ->roadmap-id ->timestamp)
+(use ledger/model ->decision-reach)
 
-(use ledger/model/decisions ->decision ->option-id ->outcome
-                            ->recommendation)
+(use ledger/model/decisions ->decision ->outcome
+                            ->recommendation
+                            text->option-id)
 
 (use ledger/model/pull-requests ->head)
 (use ledger/names decision-status-names)
@@ -19,14 +19,20 @@
 (use ledger/sqlite/deliveries cells->delivery)
 (use ledger/sqlite/decision-notices decision-notices-of)
 
+(use ledger/model/references text->command-actor
+                             text->roadmap-name)
+
+(use ledger/model/item-ids text->item-id text->roadmap-id)
+(use ledger/model/items text->timestamp)
+(use ledger/model/decision-ids text->decision-id)
+
 (export row->decision selected-columns)
 
 (def selected-columns
   "SELECT d.id, d.roadmap_id, r.name, d.item_id, d.title, d.context, d.status, d.recommended_option, d.recommendation_reason, d.chosen_option, d.justification, d.consequences, d.deprecation_reason, d.supersedes_id, d.asked_at, d.decided_by, d.decided_at, d.created_at, (SELECT s.id FROM decisions s WHERE s.supersedes_id = d.id AND s.status IN ('accepted', 'deprecated', 'superseded') ORDER BY s.decided_at, s.id LIMIT 1), d.deliver_to, d.read_at, d.notified_at, d.chosen_option_id, d.head_sha, d.first_asked_at FROM decisions d JOIN roadmaps r ON r.id = d.roadmap_id")
 
 (defn row->decision (connection row)
-  (let-try (id (map-ok (text-cell row 0)
-                 (fn (value) (->decision-id :value value)))
+  (let-try (id (map-ok (text-cell row 0) text->decision-id)
             roadmap-id (text-cell row 1)
             roadmap-name (text-cell row 2)
             item (optional-text-cell row 3)
@@ -49,30 +55,28 @@
             options (options-of connection (ref id))
             blocks (blocks-of connection (ref id))
             notices (decision-notices-of connection (ref id)))
-    (ok (->decision :reach (->decision-reach
-                             :decision id
-                             :status status
-                             :raised-by (map-some item
-                                          (fn (value) (->item-id :value value)))
-                             :blocks blocks)
-                    :roadmap-id (->roadmap-id :value roadmap-id)
-                    :roadmap-name roadmap-name
-                    :title title
-                    :context context
-                    :options options
-                    :recommendation (->recommendation :option recommended
-                                                      :reason reason)
-                    :outcome outcome
-                    :deprecation-reason deprecation-reason
-                    :supersedes (map-some supersedes text->decision-id)
-                    :superseded-by (map-some superseded-by text->decision-id)
-                    :head (map-some head
-                            (fn (sha) (->head :sha sha)))
-                    :asked-at (map-some asked-at text->timestamp)
-                    :first-asked-at (map-some first-asked-at text->timestamp)
-                    :delivery (cells->delivery deliver-to read-at notified-at)
-                    :notices notices
-                    :created-at (->timestamp :value created-at)))))
+    (ok (->decision
+          :reach (->decision-reach :decision id
+                                   :status status
+                                   :raised-by (map-some item text->item-id)
+                                   :blocks blocks)
+          :roadmap-id (text->roadmap-id roadmap-id)
+          :roadmap-name (text->roadmap-name roadmap-name)
+          :title title
+          :context context
+          :options options
+          :recommendation (->recommendation :option recommended :reason reason)
+          :outcome outcome
+          :deprecation-reason deprecation-reason
+          :supersedes (map-some supersedes text->decision-id)
+          :superseded-by (map-some superseded-by text->decision-id)
+          :head (map-some head
+                  (fn (sha) (->head :sha sha)))
+          :asked-at (map-some asked-at text->timestamp)
+          :first-asked-at (map-some first-asked-at text->timestamp)
+          :delivery (cells->delivery deliver-to read-at notified-at)
+          :notices notices
+          :created-at (text->timestamp created-at)))))
 
 (defn row->outcome (row)
   (let-try (chosen (optional-int-cell row 9)
@@ -84,14 +88,9 @@
     (ok (map-some decided-at
           (fn (at)
             (->outcome :option chosen
-                       :option-id (map-some (clone chosen-id)
-                                    (fn (value) (->option-id :value value)))
+                       :option-id (map-some (clone chosen-id) text->option-id)
                        :justification (unwrap-or (clone justification) (str ""))
                        :consequences (clone consequences)
-                       :decided-by (unwrap-or (clone decided-by) (str ""))
-                       :decided-at (->timestamp :value at)))))))
-
-(defn text->decision-id (value)
-  (->decision-id :value value))
-
-(defn text->timestamp (value) (->timestamp :value value))
+                       :decided-by (text->command-actor
+                                     (unwrap-or (clone decided-by) (str "")))
+                       :decided-at (text->timestamp at)))))))

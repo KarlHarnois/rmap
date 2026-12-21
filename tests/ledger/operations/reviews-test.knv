@@ -1,9 +1,11 @@
+(use ledger/operations/transaction clock)
 (use json/value copy-of)
-(use ledger/api ->session clock end-reason)
-(use ledger/api/delivery review-request)
-(use ledger/api/item ->item-id)
+(use ledger/api end-reason)
+(use ledger/api/delivery review-draft)
+(use ledger/model ->item-id ->session)
+(use ledger/model/findings ->review-id)
 (use ledger/delivery-api dismiss record-head record-review)
-(use ledger/api/delivery ->dismissal-request ->review-id)
+(use ledger/api/delivery ->dismissal-request)
 
 (use ledger/model/findings ->finding-draft ->rebuttal
                            finding-kind)
@@ -17,7 +19,7 @@
                         text-cell)
 
 (use support/payloads side-text)
-(use support/item-drafts added-id item-draft)
+(use support/item-drafts added-id kind-item-draft)
 (use support/item-moves claim-by claimed)
 (use support/ledger scratch-ledger)
 (use support/ledger-reads all-events refusal-code-of)
@@ -29,6 +31,7 @@
                            verify-every-met)
 
 (use support/shas first-sha second-sha)
+(use support/references commit-sha-of)
 
 (defn dismissed-changes (settings)
   (let (id (build-in-review settings))
@@ -47,7 +50,8 @@
 (defn build-in-review (settings)
   (in-review-build settings
                    (ref (claimed settings
-                                 (added-id settings (item-draft kind/build))))
+                                 (added-id settings
+                                           (kind-item-draft kind/build))))
                    12))
 
 (defn abandon (settings name)
@@ -65,7 +69,8 @@
              (fn (row) (none? (at row 3)))))))
 
 (defn review-sessions (settings)
-  (let (connection (unwrap-ok (open (as-str (:path (:ledger settings)))))
+  (let (connection (unwrap-ok (open (as-str (:value (:path (:ledger
+                                                             settings))))))
         rows (unwrap-ok (query (ref connection)
                                "SELECT name, kind, started_at, ended_at, end_reason FROM sessions WHERE kind = 'review' ORDER BY id"
                                (ref (vec)))))
@@ -85,7 +90,7 @@
   (let (events (unwrap-ok (all-events settings)))
     (copy-of (ref (:payload (unwrap (last events)))))))
 
-(type with-findings (fn (review-request _) review-request))
+(type with-findings (fn (review-draft _) review-draft))
 
 (defn with-findings (request findings)
   (assoc request :findings findings))
@@ -165,7 +170,7 @@
 (deftest a-review-start-outside-in-review-is-refused
   (let (settings (scratch-ledger "review-start-open")
         id (claimed (ref settings)
-                    (added-id (ref settings) (item-draft kind/build))))
+                    (added-id (ref settings) (kind-item-draft kind/build))))
     (assert (= (refusal-code-of
                  (start-review-result (ref settings) (ref id) "r1"))
                (some (str "review-not-in-review"))))))
@@ -213,7 +218,7 @@
     (review-start-as (ref settings) (ref id) "r1")
     (unwrap-ok (record-head (ref settings)
                             (clone id)
-                            (str second-sha)))
+                            (commit-sha-of second-sha)))
     (assert (= (review-sessions (ref settings))
                (vec (vec (some (str "r1"))
                          (some (str "review"))
@@ -234,7 +239,7 @@
 (deftest a-review-of-a-build-without-a-pull-request-is-refused
   (let (settings (scratch-ledger "review-no-pr")
         id (claimed (ref settings)
-                    (added-id (ref settings) (item-draft kind/build))))
+                    (added-id (ref settings) (kind-item-draft kind/build))))
     (assert (= (refusal-code-of
                  (record-review
                    (ref settings)
@@ -261,7 +266,7 @@
 
 (deftest a-review-start-by-a-finished-worker-session-is-refused
   (let (settings (scratch-ledger "review-finished-worker")
-        id (added-id (ref settings) (item-draft kind/build)))
+        id (added-id (ref settings) (kind-item-draft kind/build)))
     (unwrap-ok (claim-item (ref settings)
                            (clone id)
                            (claim-by "old-worker")))
@@ -282,7 +287,7 @@
                  (review-as (ref id) "r1" verdict/approve first-sha)))
     (unwrap-ok (record-head (ref settings)
                             (clone id)
-                            (str second-sha)))
+                            (commit-sha-of second-sha)))
     (assert (= (refusal-code-of
                  (start-review-result (ref settings) (ref id) "r1"))
                (some (str "reviewer-not-fresh"))))))
@@ -290,7 +295,7 @@
 (deftest a-worker-session-of-another-item-can-review
   (let (settings (scratch-ledger "review-other-item-worker")
         id (build-in-review (ref settings))
-        other (added-id (ref settings) (item-draft kind/build)))
+        other (added-id (ref settings) (kind-item-draft kind/build)))
     (unwrap-ok (claim-item (ref settings)
                            (clone other)
                            (claim-by "other-item-worker")))
@@ -358,7 +363,7 @@
                  (review-as (ref id) "r1" verdict/changes first-sha)))
     (unwrap-ok (record-head (ref settings)
                             (clone id)
-                            (str second-sha)))
+                            (commit-sha-of second-sha)))
     (let (started (unwrap-ok
                     (start-review-result (ref settings) (ref id) "r2")))
       (assert (= (len (:earlier-reviews started)) 1))

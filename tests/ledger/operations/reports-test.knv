@@ -1,7 +1,8 @@
 (use ledger/model/reports report-kind)
 (use json/value copy-of field json->int)
-(use ledger/api/delivery ->report-id body-source)
-(use ledger/api/item ->item-id)
+(use ledger/api/delivery body-source)
+(use ledger/model ->item-id)
+(use ledger/model/reports ->report-id)
 (use ledger/delivery-api read-report record-report)
 (use ledger/state close-item)
 (use ledger/model kind status)
@@ -14,8 +15,8 @@
 
 (use support/shas first-sha second-sha)
 
-(use support/item-drafts added-id added-id-in item-draft
-                         research)
+(use support/item-drafts added-id added-id-in
+                         kind-item-draft research)
 
 (use support/item-moves advanced claimed)
 
@@ -27,11 +28,14 @@
 (use support/report-requests report-as reported-by
                              worker-of)
 
+(use support/references commit-sha-of)
+
 (defn claimed-research (settings)
   (claimed settings (research settings)))
 
 (defn end-reasons (settings)
-  (let (connection (unwrap-ok (open (as-str (:path (:ledger settings)))))
+  (let (connection (unwrap-ok (open (as-str (:value (:path (:ledger
+                                                             settings))))))
         rows (unwrap-ok (query (ref connection)
                                "SELECT end_reason FROM sessions ORDER BY id"
                                (ref (vec)))))
@@ -39,7 +43,8 @@
                  (fn (row) (optional-text-cell row 0))))))
 
 (defn review-end-reasons (settings)
-  (let (connection (unwrap-ok (open (as-str (:path (:ledger settings)))))
+  (let (connection (unwrap-ok (open (as-str (:value (:path (:ledger
+                                                             settings))))))
         rows (unwrap-ok (query (ref connection)
                                "SELECT end_reason FROM sessions WHERE kind = 'review' ORDER BY id"
                                (ref (vec)))))
@@ -244,12 +249,12 @@
 (deftest a-done-report-on-a-build-opens-its-pull-request-and-moves-it-to-review
   (let (settings (scratch-ledger "report-build-done")
         id (claimed (ref settings)
-                    (added-id (ref settings) (item-draft kind/build)))
+                    (added-id (ref settings) (kind-item-draft kind/build)))
         recorded (unwrap-ok (record-report (ref settings)
                                            (pr-report-as (ref id)
                                                          report-kind/done
                                                          (some 12)
-                                                         (some (str
+                                                         (some (commit-sha-of
                                                                  first-sha))))))
     (assert (= (:status (:item recorded)) status/in-review))
     (assert (= (map-some (clone (:pull-request recorded))
@@ -262,7 +267,7 @@
 (deftest a-done-report-on-a-build-without-a-pull-request-is-refused
   (let (settings (scratch-ledger "report-build-no-pr")
         id (claimed (ref settings)
-                    (added-id (ref settings) (item-draft kind/build))))
+                    (added-id (ref settings) (kind-item-draft kind/build))))
     (assert (= (refusal-code-of
                  (record-report
                    (ref settings)
@@ -272,45 +277,48 @@
 (deftest a-pull-request-number-cannot-serve-two-builds
   (let (settings (scratch-ledger "report-build-taken")
         first (claimed (ref settings)
-                       (added-id (ref settings) (item-draft kind/build)))
+                       (added-id (ref settings) (kind-item-draft kind/build)))
         second (claimed (ref settings)
-                        (added-id (ref settings) (item-draft kind/build))))
+                        (added-id (ref settings) (kind-item-draft kind/build))))
     (in-review-build (ref settings) (ref first) 12)
     (assert (= (refusal-code-of (record-report (ref settings)
                                                (pr-report-as (ref second)
                                                              report-kind/done
                                                              (some 12)
-                                                             (some (str second-sha)))))
+                                                             (some (commit-sha-of
+                                                                     second-sha)))))
                (some (str "pr-number-taken"))))))
 
 (deftest a-pull-request-number-of-another-roadmap-is-free
   (let (settings (ledger-with-two-roadmaps "report-build-other-roadmap")
         first (claimed (ref settings)
-                       (added-id (ref settings) (item-draft kind/build)))
+                       (added-id (ref settings) (kind-item-draft kind/build)))
         second (claimed (ref settings)
                         (added-id-in (ref settings)
                                      other-roadmap-name
-                                     (item-draft kind/build))))
+                                     (kind-item-draft kind/build))))
     (in-review-build (ref settings) (ref first) 12)
     (assert (ok? (record-report (ref settings)
                                 (pr-report-as (ref second)
                                               report-kind/done
                                               (some 12)
-                                              (some (str second-sha))))))))
+                                              (some (commit-sha-of
+                                                      second-sha))))))))
 
 (deftest a-fixed-report-moves-the-head-and-the-build-back-to-review
   (let (settings (scratch-ledger "report-build-fixed")
         id (in-review-build (ref settings)
                             (ref (claimed (ref settings)
                                           (added-id (ref settings)
-                                                    (item-draft kind/build))))
+                                                    (kind-item-draft
+                                                      kind/build))))
                             12))
     (advanced (ref settings) (clone id) status/fixing)
     (let (recorded (unwrap-ok (record-report (ref settings)
                                              (pr-report-as (ref id)
                                                            report-kind/fixed
                                                            none
-                                                           (some (str second-sha)))))
+                                                           (some (commit-sha-of second-sha)))))
           payload (last-payload (ref settings)))
       (assert (= (:status (:item recorded)) status/in-review))
       (assert (= (map-some (clone (:pull-request recorded))
@@ -327,7 +335,8 @@
         id (in-review-build (ref settings)
                             (ref (claimed (ref settings)
                                           (added-id (ref settings)
-                                                    (item-draft kind/build))))
+                                                    (kind-item-draft
+                                                      kind/build))))
                             12))
     (review-start-as (ref settings) (ref id) "r1")
     (advanced (ref settings) (clone id) status/fixing)
@@ -335,6 +344,6 @@
                               (pr-report-as (ref id)
                                             report-kind/fixed
                                             none
-                                            (some (str second-sha)))))
+                                            (some (commit-sha-of second-sha)))))
     (assert (= (review-end-reasons (ref settings))
                (vec (some (str "superseded")))))))

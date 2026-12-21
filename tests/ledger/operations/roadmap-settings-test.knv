@@ -1,9 +1,7 @@
+(use ledger/model ->repository ->session)
 (use ledger/model/decisions decision-id-of)
 (use json/value field json->int json->items json->text)
-
-(use ledger/api ->repository ->roadmap-change ->session
-                cap-change failure)
-
+(use ledger/api ->roadmap-change cap-change failure)
 (use ledger/api/decision ->acceptance option-choice)
 (use ledger/refusal item-refusal refusal)
 
@@ -34,6 +32,7 @@
 (use support/ledger-reads all-events refusal-code-of)
 (use support/repositories fresh-repository)
 (use support/scratch scratch-directory)
+(use support/references roadmap-name-of)
 
 (defn set-max-active (settings name cap)
   (change-roadmap settings name
@@ -81,7 +80,7 @@
 (defn roadmap-in (settings)
   (clone (unwrap (find (iter (unwrap-ok (list-roadmaps settings)))
                    (fn (roadmap)
-                     (= (:name roadmap) (str roadmap-name)))))))
+                     (= (:name roadmap) (roadmap-name-of roadmap-name)))))))
 
 (defn cap-events (settings)
   (collect (map (filter (iter (unwrap-ok (all-events settings)))
@@ -112,7 +111,7 @@
       unwrap))
 
 (defn readiness-in (settings)
-  (unwrap-ok (ready-items settings (some (str roadmap-name)))))
+  (unwrap-ok (ready-items settings (some (roadmap-name-of roadmap-name)))))
 
 (defn blocked-capacity (readiness)
   (-> (unwrap (first (:blocked readiness)))
@@ -149,7 +148,7 @@
 
 (defn set-repository (settings name path)
   (change-roadmap settings
-                  (str name)
+                  (roadmap-name-of name)
                   (->roadmap-change :repository (some (->repository :path (str path)))
                                     :max-active cap-change/keep
                                     :manager none
@@ -170,19 +169,21 @@
   (let (settings (scratch-ledger "max-active-setting"))
     (assert (= (stored-cap (ref settings)) none))
     (assert (ok? (set-max-active (ref settings)
-                                 (str roadmap-name)
+                                 (roadmap-name-of roadmap-name)
                                  (some 2))))
     (assert (= (stored-cap (ref settings)) (some 2)))
-    (assert (ok? (set-max-active (ref settings) (str roadmap-name) none)))
+    (assert (ok? (set-max-active (ref settings)
+                                 (roadmap-name-of roadmap-name)
+                                 none)))
     (assert (= (stored-cap (ref settings)) none))))
 
 (deftest each-cap-change-records-one-event-with-old-and-new
   (let (settings (scratch-ledger "max-active-events"))
     (unwrap-ok (set-max-active (ref settings)
-                               (str roadmap-name)
+                               (roadmap-name-of roadmap-name)
                                (some 2)))
     (unwrap-ok (set-max-active (ref settings)
-                               (str roadmap-name)
+                               (roadmap-name-of roadmap-name)
                                (some 3)))
     (let (events (cap-events (ref settings)))
       (assert (= (len events) 2))
@@ -194,7 +195,7 @@
 (deftest a-cap-below-one-is-refused-and-writes-nothing
   (let (settings (scratch-ledger "max-active-refusal"))
     (assert (= (refusal-code-of (set-max-active (ref settings)
-                                                (str roadmap-name)
+                                                (roadmap-name-of roadmap-name)
                                                 (some 0)))
                (some (str "max-active-out-of-range"))))
     (assert (= (stored-cap (ref settings)) none))
@@ -203,7 +204,7 @@
 (deftest an-unknown-roadmap-is-refused
   (let (settings (scratch-ledger "max-active-unknown"))
     (assert (= (refusal-code-of (set-max-active (ref settings)
-                                                (str "nope")
+                                                (roadmap-name-of "nope")
                                                 (some 1)))
                (some (str "roadmap-not-found"))))))
 
@@ -215,7 +216,7 @@
                          (research (ref settings)))
         third (research (ref settings)))
     (unwrap-ok (set-max-active (ref settings)
-                               (str roadmap-name)
+                               (roadmap-name-of roadmap-name)
                                (some 2)))
     (let (readiness (readiness-in (ref settings)))
       (assert (empty? (:ready readiness)))
@@ -243,12 +244,12 @@
 (deftest setting-a-cap-to-its-current-value-writes-nothing
   (let (settings (scratch-ledger "max-active-same"))
     (let (set (unwrap-ok (set-max-active (ref settings)
-                                         (str roadmap-name)
+                                         (roadmap-name-of roadmap-name)
                                          (some 2))))
       (assert (some? (:changed-at set)))
       (let (events-before (len (unwrap-ok (all-events settings)))
             same (unwrap-ok (set-max-active (ref settings)
-                                            (str roadmap-name)
+                                            (roadmap-name-of roadmap-name)
                                             (some 2))))
         (assert (none? (:changed-at same)))
         (assert (= (len (unwrap-ok (all-events settings)))
@@ -258,8 +259,9 @@
 (deftest clearing-an-uncapped-roadmap-writes-nothing
   (let (settings (scratch-ledger "max-active-clear-same"))
     (let (events-before (len (unwrap-ok (all-events settings)))
-          cleared (unwrap-ok
-                    (set-max-active (ref settings) (str roadmap-name) none)))
+          cleared (unwrap-ok (set-max-active (ref settings)
+                                             (roadmap-name-of roadmap-name)
+                                             none)))
       (assert (none? (:changed-at cleared)))
       (assert (= (len (unwrap-ok (all-events settings)))
                  events-before))
@@ -268,7 +270,7 @@
 (deftest changing-the-manager-stores-it-and-records-old-and-new
   (let (settings (scratch-ledger "manager-change"))
     (unwrap-ok (set-manager (ref settings)
-                            (str roadmap-name)
+                            (roadmap-name-of roadmap-name)
                             "new-manager"))
     (assert (= (stored-manager (ref settings))
                (str "new-manager")))
@@ -279,7 +281,7 @@
 (deftest a-manager-and-a-cap-change-together
   (let (settings (scratch-ledger "manager-and-cap"))
     (unwrap-ok (change-roadmap (ref settings)
-                               (str roadmap-name)
+                               (roadmap-name-of roadmap-name)
                                (->roadmap-change
                                  :repository none
                                  :max-active (cap-change/set-to (some 3))
@@ -296,8 +298,9 @@
 (deftest the-current-manager-is-refused-and-writes-nothing
   (let (settings (scratch-ledger "manager-same")
         events-before (len (unwrap-ok (all-events (ref settings)))))
-    (assert (= (refusal-code-of
-                 (set-manager (ref settings) (str roadmap-name) "manager"))
+    (assert (= (refusal-code-of (set-manager (ref settings)
+                                             (roadmap-name-of roadmap-name)
+                                             "manager"))
                (some (str "manager-unchanged"))))
     (assert (= (len (unwrap-ok (all-events (ref settings))))
                events-before))))
@@ -306,7 +309,7 @@
   (let (settings (scratch-ledger "manager-same-cap"))
     (assert (= (refusal-code-of (change-roadmap
                                   (ref settings)
-                                  (str roadmap-name)
+                                  (roadmap-name-of roadmap-name)
                                   (->roadmap-change
                                     :repository none
                                     :max-active (cap-change/set-to (some 3))
@@ -318,8 +321,9 @@
 
 (deftest a-blank-manager-is-refused
   (let (settings (scratch-ledger "manager-blank"))
-    (assert (= (refusal-code-of
-                 (set-manager (ref settings) (str roadmap-name) " "))
+    (assert (= (refusal-code-of (set-manager (ref settings)
+                                             (roadmap-name-of roadmap-name)
+                                             " "))
                (some (str "blank-manager"))))
     (assert (= (stored-manager (ref settings))
                (str "manager")))))
@@ -328,7 +332,7 @@
   (let (settings (scratch-ledger "manager-decision-delivery")
         id (accepted-id (ref settings)))
     (unwrap-ok (set-manager (ref settings)
-                            (str roadmap-name)
+                            (roadmap-name-of roadmap-name)
                             "new-manager"))
     (let (read (unwrap-ok (read-decision (ref settings)
                                          (ref id)
@@ -342,12 +346,12 @@
         first (added-ruling (ref settings) (clone item))
         second (superseding-ruling (ref settings)
                                    (clone item)
-                                   (as-str (:id first))))
+                                   (clone (:id first))))
     (unwrap-ok (set-manager (ref settings)
-                            (str roadmap-name)
+                            (roadmap-name-of roadmap-name)
                             "new-manager"))
     (let (read (unwrap-ok (read-ruling (ref settings)
-                                       (as-str (:id second))
+                                       (clone (:id second))
                                        (->session :name (str "new-manager")))))
       (assert (read-by? (ref (:delivery read)) "new-manager")))))
 
@@ -358,7 +362,7 @@
                                 (ref id)
                                 (->session :name (str "manager"))))
     (unwrap-ok (set-manager (ref settings)
-                            (str roadmap-name)
+                            (roadmap-name-of roadmap-name)
                             "new-manager"))
     (assert (= (:delivery (unwrap-ok (show-decision (ref settings) (clone id))))
                (unnotified-for-new-manager)))))
@@ -371,7 +375,7 @@
                                              (->session :name (str
                                                                 "manager")))))
     (unwrap-ok (set-max-active (ref settings)
-                               (str roadmap-name)
+                               (roadmap-name-of roadmap-name)
                                (some 3)))
     (assert (= (:delivery (unwrap-ok (show-decision (ref settings) (clone id))))
                (:delivery notified)))))
@@ -382,15 +386,15 @@
         first (added-ruling (ref settings) (clone item))
         second (superseding-ruling (ref settings)
                                    (clone item)
-                                   (as-str (:id first))))
+                                   (clone (:id first))))
     (unwrap-ok (notify-ruling (ref settings)
-                              (as-str (:id second))
+                              (clone (:id second))
                               (->session :name (str "manager"))))
     (unwrap-ok (set-manager (ref settings)
-                            (str roadmap-name)
+                            (roadmap-name-of roadmap-name)
                             "new-manager"))
     (assert (= (:delivery (unwrap-ok (show-ruling (ref settings)
-                                                  (as-str (:id second)))))
+                                                  (clone (:id second)))))
                (unnotified-for-new-manager)))))
 
 (deftest a-read-decision-keeps-the-manager-who-read-it
@@ -400,7 +404,7 @@
                               (ref id)
                               (->session :name (str "manager"))))
     (unwrap-ok (set-manager (ref settings)
-                            (str roadmap-name)
+                            (roadmap-name-of roadmap-name)
                             "new-manager"))
     (let (shown (unwrap-ok (read-decision (ref settings)
                                           (ref id)
@@ -415,15 +419,15 @@
         first (added-ruling (ref settings) (clone item))
         second (superseding-ruling (ref settings)
                                    (clone item)
-                                   (as-str (:id first))))
+                                   (clone (:id first))))
     (unwrap-ok (set-manager (ref settings)
-                            (str roadmap-name)
+                            (roadmap-name-of roadmap-name)
                             "new-manager"))
     (let (decision-read (unwrap-ok (read-decision (ref settings)
                                                   (ref decision)
                                                   (->session :name (str "other-manager"))))
           ruling-read (unwrap-ok (read-ruling (ref settings)
-                                              (as-str (:id second))
+                                              (clone (:id second))
                                               (->session :name (str "other-manager")))))
       (assert (read-by? (ref (:delivery decision-read)) "other-manager"))
       (assert (read-by? (ref (:delivery ruling-read)) "other-manager")))))
@@ -432,7 +436,7 @@
   (let (settings (scratch-ledger "manager-redelivered-ids")
         id (accepted-id (ref settings)))
     (unwrap-ok (set-manager (ref settings)
-                            (str roadmap-name)
+                            (roadmap-name-of roadmap-name)
                             "new-manager"))
     (let (event (unwrap (find (iter (unwrap-ok (all-events (ref settings))))
                           (fn (event)
@@ -449,7 +453,9 @@
 (deftest a-manager-change-clears-the-item-notices-sent-to-the-former-manager
   (let (settings (scratch-ledger "manager-clears-item-notices")
         id (notified-research (ref settings)))
-    (unwrap-ok (set-manager (ref settings) (str roadmap-name) "manager-2"))
+    (unwrap-ok (set-manager (ref settings)
+                            (roadmap-name-of roadmap-name)
+                            "manager-2"))
     (assert (empty? (item-notices-of (ref settings) id)))
     (assert (= (cleared-notice-count (ref settings)) 1))))
 
@@ -457,7 +463,7 @@
   (let (settings (scratch-ledger "cap-keeps-item-notices")
         id (notified-research (ref settings)))
     (unwrap-ok (set-max-active (ref settings)
-                               (str roadmap-name)
+                               (roadmap-name-of roadmap-name)
                                (some 3)))
     (assert (= (len (item-notices-of (ref settings) id))
                1))))
@@ -469,7 +475,9 @@
                             (clone id)
                             (->session :name (str "other-manager"))
                             (str "stall")))
-    (unwrap-ok (set-manager (ref settings) (str roadmap-name) "manager-2"))
+    (unwrap-ok (set-manager (ref settings)
+                            (roadmap-name-of roadmap-name)
+                            "manager-2"))
     (assert (= (len (item-notices-of (ref settings) id))
                1))))
 
@@ -481,7 +489,9 @@
                                      (ref id)
                                      (->session :name (str "manager"))
                                      (str "ask")))
-    (unwrap-ok (set-manager (ref settings) (str roadmap-name) "manager-2"))
+    (unwrap-ok (set-manager (ref settings)
+                            (roadmap-name-of roadmap-name)
+                            "manager-2"))
     (assert (empty? (:notices (unwrap-ok (show-decision (ref settings)
                                                         (clone id))))))
     (let (event (unwrap (find (iter (unwrap-ok (all-events (ref settings))))

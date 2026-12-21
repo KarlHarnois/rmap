@@ -1,7 +1,8 @@
+(use ledger/model ->session)
 (use ledger/model/decisions decision-id-of)
 (use json/value copy-of field null?)
 (use ledger/model/reports report-kind)
-(use ledger/api ->roadmap-change ->session cap-change)
+(use ledger/api ->roadmap-change cap-change)
 (use ledger/decision-api propose-decision)
 (use ledger/delivery-api record-report)
 
@@ -15,7 +16,7 @@
 (use ledger/sqlite/connection open run-batch)
 (use support/decisions follow-up-after proposal-with-skips)
 
-(use support/item-drafts added-id item-draft research
+(use support/item-drafts added-id kind-item-draft research
                          research-in)
 
 (use support/item-moves claimed)
@@ -32,14 +33,15 @@
 (use support/pull-requests in-review-build reviewed)
 (use support/shas first-sha)
 (use support/report-requests report-as worker-of)
+(use support/references roadmap-name-of)
 
 (defn export-fixture (name)
   (let (settings (scratch-ledger name)
         reported (reported-research (ref settings)))
     (build-with-review (ref settings))
     (dropped-design (ref settings))
-    (let (open (added-id (ref settings) (item-draft kind/research))
-          blocker (added-id (ref settings) (item-draft kind/design)))
+    (let (open (added-id (ref settings) (kind-item-draft kind/research))
+          blocker (added-id (ref settings) (kind-item-draft kind/design)))
       (unwrap-ok (add-dep settings (clone open) (clone blocker)))
       (unwrap-ok (add-external-blocker settings
                                        (clone open)
@@ -53,10 +55,8 @@
                        (->session :name (str "manager"))
                        (vec (follow-up-after "p2" (vec))
                             (follow-up-after "p1" (vec))
-                            (follow-up-after "p4"
-                                             (vec (str "p2") (str "p1")))
-                            (follow-up-after "p3"
-                                             (vec (str "p2") (str "p1")))))
+                            (follow-up-after "p4" (vec "p2" "p1"))
+                            (follow-up-after "p3" (vec "p2" "p1"))))
         (insert-ruling (ref settings) (ref reported))
         decision)
       settings)))
@@ -71,21 +71,22 @@
     id))
 
 (defn build-with-review (settings)
-  (let (id (in-review-build settings
-                            (ref (claimed settings
-                                          (added-id settings
-                                                    (item-draft kind/build))))
-                            12))
+  (let (id (in-review-build
+             settings
+             (ref (claimed settings
+                           (added-id settings (kind-item-draft kind/build))))
+             12))
     (reviewed settings (ref id) "r1" verdict/approve first-sha)
     id))
 
 (defn dropped-design (settings)
   (unwrap-ok (drop-item settings
-                        (added-id settings (item-draft kind/design))
+                        (added-id settings (kind-item-draft kind/design))
                         (str "not needed"))))
 
 (defn insert-ruling (settings item)
-  (let (connection (unwrap-ok (open (as-str (:path (:ledger settings))))))
+  (let (connection (unwrap-ok (open (as-str (:value (:path (:ledger
+                                                             settings)))))))
     (unwrap-ok (run-batch (ref connection)
                           (as-str (str "INSERT INTO rulings (id,item_id,question,choice,reason,supersedes_id,ruled_by,created_at) VALUES ('rm-r001','"
                                        (:value item)
@@ -143,7 +144,8 @@
 
 (defn exported-roadmap-names (document)
   (collect (map (iter (:export-roadmaps document))
-             (fn (roadmap) (clone (:name roadmap))))))
+             (fn (roadmap)
+               (clone (:value (:name roadmap)))))))
 
 (deftest the-snapshot-holds-every-record-kind
   (let (settings (export-fixture "export-kinds")
@@ -312,7 +314,8 @@
 
 (deftest the-snapshot-orders-pull-requests-by-item
   (let (settings (scratch-ledger "export-pr-order")
-        connection (unwrap-ok (open (as-str (:path (:ledger settings))))))
+        connection (unwrap-ok (open (as-str (:value (:path (:ledger
+                                                             settings)))))))
     (unwrap-ok (run-batch (ref connection)
                           "INSERT INTO items (id, roadmap_id, title, kind, status, origin, priority, created_at) SELECT 'rm-0001', id, 'a', 'build', 'open', 'planned', 0, '2026-01-01T00:00:00Z' FROM roadmaps LIMIT 1; INSERT INTO items (id, roadmap_id, title, kind, status, origin, priority, created_at) SELECT 'rm-0002', id, 'b', 'build', 'open', 'planned', 0, '2026-01-01T00:00:00Z' FROM roadmaps LIMIT 1; INSERT INTO pull_requests (item_id, roadmap_id, number, head_sha, opened_at) SELECT id, roadmap_id, CASE id WHEN 'rm-0001' THEN 2 ELSE 1 END, '1111111111111111111111111111111111111111', '2026-01-01T00:00:00Z' FROM items WHERE id IN ('rm-0001', 'rm-0002');"))
     (let (records (:export-pull-requests
@@ -334,9 +337,9 @@
                         (research (ref settings)))
         _second (claimed (ref settings)
                          (research (ref settings)))
-        open (added-id (ref settings) (item-draft kind/research)))
+        open (added-id (ref settings) (kind-item-draft kind/research)))
     (unwrap-ok (change-roadmap (ref settings)
-                               (str roadmap-name)
+                               (roadmap-name-of roadmap-name)
                                (->roadmap-change
                                  :repository none
                                  :max-active (cap-change/set-to (some 2))
@@ -374,7 +377,8 @@
         _own (research (ref settings))
         elsewhere (research-in (ref settings) other-roadmap-name)
         document (unwrap-ok (export-ledger (ref settings)
-                                           (some (str other-roadmap-name)))))
+                                           (some (roadmap-name-of
+                                                   other-roadmap-name)))))
     (assert (= (exported-roadmap-names (ref document))
                (vec (str other-roadmap-name))))
     (assert (= (exported-item-ids (ref document))

@@ -1,11 +1,11 @@
 (module
   "Records a ruling in one transaction with its event, and lists and shows rulings.")
 
-(use ledger/model/rulings ->ruling ->ruling-id ruling)
+(use ledger/model/rulings ruling text->ruling-id)
 
-(use ledger/core/rulings ->new-ruling ->ruling-query
-                         ->ruling-stamp check-not-superseded
-                         new-ruling ruling-from)
+(use ledger/core/rulings ->ruling-query ->ruling-stamp
+                         check-not-superseded ruling-draft
+                         ruling-from)
 
 (use ledger/operations/lookups existing-item existing-ruling
                                optional-roadmap-id
@@ -25,16 +25,10 @@
 
 (export add-ruling list-rulings show-ruling)
 
-(defn add-ruling (settings item question choice reason supersedes)
+(defn add-ruling (settings draft)
   (in-transaction settings
     (fn (transaction)
-      (store-ruling transaction
-                    (->new-ruling :item (clone item)
-                                  :question (str question)
-                                  :choice (str choice)
-                                  :reason (str reason)
-                                  :supersedes (map-some (clone supersedes)
-                                                        text->ruling-id))))))
+      (store-ruling transaction (ref draft)))))
 
 (defn list-rulings (settings roadmap item visibility)
   (in-read-transaction settings
@@ -47,23 +41,21 @@
 (defn show-ruling (settings id)
   (in-read-transaction settings
     (fn (transaction)
-      (existing-ruling (ref (:connection transaction))
-                       (->ruling-id :value (str id))))))
+      (existing-ruling (ref (:connection transaction)) id))))
 
 (type store-ruling
-  (fn ((ref transaction) (ref new-ruling))
+  (fn ((ref transaction) (ref ruling-draft))
     (result ruling failure)))
 
 (defn store-ruling (transaction request)
   (let (connection (ref (:connection transaction)))
     (let-try (item (existing-item connection (ref (:item request)))
-              roadmap (roadmap-required connection
-                                        (as-str (:roadmap-name item)))
+              roadmap (roadmap-required connection (ref (:roadmap-name item)))
               _ (check-supersedes connection (ref (:supersedes request)))
               id (fresh-id connection))
       (let (ruling (ruling-from request
                                 (->ruling-stamp
-                                  :id (->ruling-id :value id)
+                                  :id (text->ruling-id id)
                                   :roadmap-id (clone (:roadmap-id item))
                                   :ruled-by (clone (:actor (:stamp
                                                              transaction)))
@@ -98,5 +90,3 @@
      (map-ok (existing-item connection (ref id))
        (fn (_) (do))))
     (none (ok (do)))))
-
-(defn text->ruling-id (text) (->ruling-id :value text))

@@ -1,3 +1,8 @@
+(use ledger/model/follow-ups follow-up-draft)
+
+(use ledger/model/references ->follow-up-target
+                             ->proposal-key)
+
 (use support/factories/decisions a-decision)
 
 (use ledger/model ->decision-id ->decision-reach
@@ -16,11 +21,13 @@
 (use ledger/model/linked-decisions ->linked-decision
                                    decision-link)
 
-(use ledger/core/decisions ->new-decision)
+(use ledger/core/decisions ->decision-draft)
 (use ledger/operations/decisions propose-decision)
 (use ledger/operations/decision-moves reject-decision)
 (use ledger/sqlite/connection open run-batch)
 (use support/ledger roadmap-name)
+(use support/references roadmap-name-of)
+(use support/references proposal-key-of)
 
 (export accepted-blocking blocking-id decision-id-named
         follow-up-after mark-status option-titled
@@ -48,7 +55,7 @@
                                     :raised-by none
                                     :blocks (vec))
            :roadmap-id (->roadmap-id :value (str "rm-road"))
-           :roadmap-name (str "road")
+           :roadmap-name (roadmap-name-of "road")
            :created-at (->timestamp :value (str "2026-01-01T00:00:00Z"))
            :title (clone (:title proposal))
            :context (clone (:context proposal))
@@ -98,14 +105,15 @@
                                                              :blocks (vec item)))))))
 
 (defn proposal-in (roadmap)
-  (->new-decision :roadmap (str roadmap)
-                  :item none
-                  :blocks (vec)
-                  :supersedes none
-                  :proposal (sample-proposal)))
+  (->decision-draft :roadmap (roadmap-name-of roadmap)
+                    :item none
+                    :blocks (vec)
+                    :supersedes none
+                    :proposal (sample-proposal)))
 
 (defn mark-status (settings id status)
-  (let (connection (unwrap-ok (open (as-str (:path (:ledger settings))))))
+  (let (connection (unwrap-ok (open (as-str (:value (:path (:ledger
+                                                             settings)))))))
     (unwrap-ok (run-batch (ref connection)
                           (as-str (str "UPDATE decisions SET status = '"
                                        status
@@ -113,14 +121,20 @@
                                        (:value id)
                                        "';"))))))
 
+(type follow-up-after
+  (fn ((ref str) (vec (ref str)))
+    follow-up-draft))
+
 (defn follow-up-after (id after)
-  (->follow-up-draft :id (str id)
+  (->follow-up-draft :id (->proposal-key :value (str id))
                      :title (str id)
                      :kind kind/build
                      :priority 2
                      :description (str "d")
                      :criteria (vec (str "c") (str "c2"))
-                     :after after
+                     :after (collect (map (iter after)
+                                       (fn (target)
+                                         (->follow-up-target :value (str target)))))
                      :decision none))
 
 (defn proposal-with-skips (roadmap)
@@ -148,4 +162,5 @@
 
 (defn skipping (option first-skip second-skip)
   (assoc (clone option)
-         :skips (vec (str first-skip) (str second-skip))))
+         :skips (vec (proposal-key-of first-skip)
+                     (proposal-key-of second-skip))))

@@ -1,7 +1,7 @@
 (module
   "Reads the flags of `item add` and `item edit`, with their criteria and description flags, into the new item or the edit each one makes.")
 
-(use ledger/api/item ->item-edit ->new-item criteria-input
+(use ledger/api/item ->item-draft ->item-edit criteria-input
                      description-input exclusivity
                      kind-names origin origin-names
                      parent-edit)
@@ -9,19 +9,24 @@
 (use knave-commandant switch-state)
 (use cli/command-line/item-content-commands item-edit-args)
 (use cli/choices choice-of optional-choice-of)
-(use cli/item-ids item-ids-of text->item-id)
+(use ledger/api/identifiers parse-item-id)
+(use cli/item-ids item-ids-of)
+(use cli/parsed-options parsed-option)
 
-(export item-edit-of new-item-of)
+(export item-draft-of item-edit-of)
 
 (def default-priority 2)
 
-(defn new-item-of (args)
+(defn item-draft-of (args)
   (let-try (kind (choice-of kind-names "--kind" (clone (:kind args)))
             origin (optional-choice-of origin-names
                                        "--origin"
-                                       (clone (:origin args))))
-    (ok (->new-item
-          :parent (map-some (clone (:parent args)) text->item-id)
+                                       (clone (:origin args)))
+            parent (parsed-option (clone (:parent args)) parse-item-id)
+            blocked-by (item-ids-of (clone (:after args)))
+            discovered-from (parsed-option (clone (:from args)) parse-item-id))
+    (ok (->item-draft
+          :parent parent
           :title (clone (:title args))
           :description (description-of (clone (:description args))
                                        (clone (:description-file args)))
@@ -31,28 +36,32 @@
           :origin (unwrap-or origin origin/planned)
           :priority (unwrap-or (clone (:priority args)) default-priority)
           :exclusive (exclusivity-of (clone (:exclusive args)))
-          :blocked-by (item-ids-of (clone (:after args)))
-          :discovered-from (map-some (clone (:from args)) text->item-id)))))
+          :blocked-by blocked-by
+          :discovered-from discovered-from))))
 
 (type item-edit-of
   (fn ((ref item-edit-args))
     (result _ string)))
 
 (defn item-edit-of (args)
-  (let (edit (->item-edit
-               :title (clone (:title args))
-               :priority (clone (:priority args))
-               :description (description-of (clone (:description args))
-                                            (clone (:description-file args)))
-               :criteria (criteria-of (clone (:criterion args))
-                                      (clone (:criteria-file args)))
-               :exclusive (exclusive-edit-of (clone (:exclusive args))
-                                             (clone (:not-exclusive args)))
-               :parent (parent-edit-of (clone (:parent args))
-                                       (clone (:no-parent args)))))
-    (if (changes-something? (ref edit))
-      (ok edit)
-      (err (str "item edit needs at least one of --title, --priority, --description, --description-file, --criterion, --criteria-file, --exclusive, --not-exclusive, --parent or --no-parent")))))
+  (let-try (parent (parent-edit-of (clone (:parent args))
+                                   (clone (:no-parent args))))
+    (requested-edit
+      (->item-edit :title (clone (:title args))
+                   :priority (clone (:priority args))
+                   :description (description-of (clone (:description args))
+                                                (clone (:description-file
+                                                         args)))
+                   :criteria (criteria-of (clone (:criterion args))
+                                          (clone (:criteria-file args)))
+                   :exclusive (exclusive-edit-of (clone (:exclusive args))
+                                                 (clone (:not-exclusive args)))
+                   :parent parent))))
+
+(defn requested-edit (edit)
+  (if (changes-something? (ref edit))
+    (ok edit)
+    (err (str "item edit needs at least one of --title, --priority, --description, --description-file, --criterion, --criteria-file, --exclusive, --not-exclusive, --parent or --no-parent"))))
 
 (defn criteria-of (criteria file)
   (match file
@@ -87,8 +96,9 @@
 (defn parent-edit-of (parent no-parent)
   (match parent
     ((some epic-id)
-     (parent-edit/move-under (text->item-id epic-id)))
-    (none (leave-epic-edit-of no-parent))))
+     (map-ok (parse-item-id epic-id)
+       (fn (epic) (parent-edit/move-under epic))))
+    (none (ok (leave-epic-edit-of no-parent)))))
 
 (defn leave-epic-edit-of (no-parent)
   (match no-parent

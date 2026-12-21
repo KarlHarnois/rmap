@@ -2,13 +2,18 @@
   "Reads and writes the `rulings` table: the rulings a roadmap or an item narrows to, one ruling, and the ruling that supersedes one.")
 
 (use ledger/sqlite/values optional-text->sql text->sql)
-(use ledger/model ->item-id ->roadmap-id item-id roadmap-id)
-(use ledger/model/rulings ->ruling ->ruling-id)
+(use ledger/model item-id roadmap-id)
 (use ledger/core/rulings ruling-visibility)
 (use ledger/sqlite/connection execute query)
 (use ledger/sqlite/rows rows->values text-cell)
 (use ledger/sqlite/ruling-rows row->ruling selected-columns)
 (use ledger/sqlite/deliveries with-delivery)
+
+(use ledger/model/rulings optional-ruling-id-text
+                          text->ruling-id)
+
+(use ledger/model/item-ids optional-item-id-text
+                           optional-roadmap-id-text)
 
 (export ->ruling-filter all-rulings insert-ruling
         mark-ruling-delivery ruling-filter ruling-with-id
@@ -63,20 +68,22 @@
            "INSERT INTO rulings (id, item_id, question, choice, reason, supersedes_id, ruled_by, created_at, deliver_to, read_at, notified_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
            (ref (with-delivery
                   (ref (:delivery ruling))
-                  (vec (text->sql (as-str (:id ruling)))
+                  (vec (text->sql (as-str (:value (:id ruling))))
                        (text->sql (as-str (:value (:item ruling))))
                        (text->sql (as-str (:question ruling)))
                        (text->sql (as-str (:choice ruling)))
                        (text->sql (as-str (:reason ruling)))
-                       (optional-text->sql (ref (:supersedes ruling)))
-                       (text->sql (as-str (:ruled-by ruling)))
+                       (optional-text->sql (ref (optional-ruling-id-text (ref (:supersedes
+                                                                                ruling)))))
+                       (text->sql (as-str (:name (:ruled-by ruling))))
                        (text->sql (as-str (:value (:created-at ruling)))))))))
 
 (defn mark-ruling-delivery (connection ruling)
   (execute connection
            "UPDATE rulings SET deliver_to = ?2, read_at = ?3, notified_at = ?4 WHERE id = ?1"
            (ref (with-delivery (ref (:delivery ruling))
-                               (vec (text->sql (as-str (:id ruling))))))))
+                               (vec (text->sql (as-str (:value (:id
+                                                                 ruling)))))))))
 
 (defn filter->where (filter)
   (str " (?1 IS NULL OR i.roadmap_id = ?1)"
@@ -89,14 +96,13 @@
     (all (str "1 = 1"))))
 
 (defn filter->row (filter)
-  (vec (optional-text->sql (map-some (clone (:roadmap-id filter))
-                             (fn (id) (clone (:value id)))))
-       (optional-text->sql (map-some (clone (:item filter))
-                             (fn (id) (clone (:value id)))))))
+  (vec (optional-text->sql (optional-roadmap-id-text (ref (:roadmap-id
+                                                            filter))))
+       (optional-text->sql (optional-item-id-text (ref (:item filter))))))
 
 (defn ruling-id->sql (id)
   (text->sql (as-str (:value id))))
 
 (defn row->ruling-id (row)
   (let-try (id (text-cell row 0))
-    (ok (->ruling-id :value id))))
+    (ok (text->ruling-id id))))

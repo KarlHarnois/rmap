@@ -1,7 +1,7 @@
 (module
   "Creates roadmaps, each recording the repository it is created in, and lists them.")
 
-(use ledger/model ->roadmap ->roadmap-id design-gate roadmap
+(use ledger/model ->roadmap design-gate roadmap
                   roadmap-status session)
 
 (use ledger/refusal refusal roadmap-refusal)
@@ -14,21 +14,24 @@
 
 (use ledger/operations/transaction in-read-transaction
                                    in-transaction now record
-                                   settings transaction)
+                                   resolved-settings
+                                   transaction)
 
 (use ledger/failure failure)
 (use ledger/events roadmap-created)
+(use ledger/model/references roadmap-name)
 (use ledger/operations/repository-holders check-repository-free)
 (use ledger/operations/repository-locations located-repository)
+(use ledger/model/items text->roadmap-id)
 
 (export list-roadmaps new-roadmap)
 
 (type new-roadmap
-  (fn ((ref settings) string session)
+  (fn ((ref resolved-settings) roadmap-name session)
     (result roadmap failure)))
 
 (defn new-roadmap (settings name manager)
-  (let (repository (located-repository (as-str (:repository settings))))
+  (let (repository (located-repository (ref (:repository settings))))
     (in-transaction settings
       (fn (transaction)
         (create-roadmap transaction name manager (clone repository))))))
@@ -40,14 +43,14 @@
 
 (defn create-roadmap (transaction name manager repository)
   (let-try (_ (check-name-free (ref (:connection transaction))
-                               (as-str name))
+                               (ref name))
             _ (check-repository-free (ref (:connection transaction))
                                      (ref repository)
                                      none)
             id (fresh-id (ref (:connection transaction))))
     (store-roadmap transaction
-                   (->roadmap :id (->roadmap-id :value id)
-                              :name name
+                   (->roadmap :id (text->roadmap-id id)
+                              :name (clone name)
                               :manager manager
                               :repository repository
                               :status roadmap-status/active
@@ -67,14 +70,14 @@
     (ok roadmap)))
 
 (type check-name-free
-  (fn ((ref connection) (ref str))
+  (fn ((ref connection) (ref roadmap-name))
     (result unit failure)))
 
 (defn check-name-free (connection name)
   (let-try (existing (roadmap-named connection name))
     (match existing
       ((some _)
-       (err (failure/refused (refusal/roadmap (roadmap-refusal/roadmap-exists (str
+       (err (failure/refused (refusal/roadmap (roadmap-refusal/roadmap-exists (clone
                                                                                 name))))))
       (none (ok (do))))))
 
