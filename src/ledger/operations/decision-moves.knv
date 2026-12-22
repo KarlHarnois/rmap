@@ -1,134 +1,100 @@
 (module
-  "Asks, accepts, rejects and deprecates decisions, each in one transaction that also records its event.")
+  "Declares the rows that asking, rejecting and deprecating a decision read, and decides from them whether the decision may make the move and what it leaves.")
 
-(use ledger/model decision-id)
-(use ledger/model/decisions decision)
+(use ledger/core/decided decided)
 
-(use ledger/core/decision-moves acceptance accepted-decision
-                                asked-decision
+(use ledger/core/decision-moves asked-decision
                                 awaiting-manager
                                 check-askable
                                 deprecated-decision
-                                rejected-decision takeover)
+                                rejected-decision)
 
-(use ledger/core/option-choices chosen-option)
+(use ledger/core/decision-surroundings ->decision-scope
+                                       decision-surroundings)
 
 (use ledger/core/decision-transitions approved-decision-move
                                       decision-move-type)
 
-(use ledger/operations/effect-applications applied-effect)
+(use ledger/core/facts existing-decision facts)
+(use ledger/core/read-set rows)
+(use ledger/core/snapshot roadmap-named)
 
-(use ledger/operations/decision-supersession supersede
-                                             superseded-target)
-
-(use ledger/core/decision-changes decision-edited)
-(use ledger/sqlite/changes apply-changes)
-
-(use ledger/operations/transaction in-transaction now record
-                                   transaction)
-
-(use ledger/operations/lookups existing-decision
-                               roadmap-required)
-
-(use ledger/decision-events decision-accepted decision-asked
+(use ledger/decision-events changed-decision decision-asked
                             decision-deprecated
                             decision-rejected)
 
-(use ledger/failure failure)
+(use ledger/model decision-id)
+(use ledger/model/decisions decision)
+(use ledger/model/events event-stamp)
+(use ledger/refusal refusal)
 
-(export accept-decision ask-decision deprecate-decision
-        reject-decision)
+(export decide-ask decide-deprecation decide-rejection
+        decision-reads rejection-reads)
 
-(defn ask-decision (settings id)
-  (in-transaction settings
-    (fn (transaction) (apply-ask transaction id))))
+(type rejection-reads
+  (fn ((ref decision-id)) (vec rows)))
 
-(defn accept-decision (settings id acceptance)
-  (in-transaction settings
-    (fn (transaction) (apply-accept transaction id acceptance))))
+(defn rejection-reads (id)
+  (let (reads (decision-reads id))
+    (push! reads
+           (rows/around-decisions (decision-surroundings/roadmap-of (clone
+                                                                      id))))
+    reads))
 
-(defn reject-decision (settings id reason)
-  (in-transaction settings
-    (fn (transaction) (apply-reject transaction id reason))))
+(type decision-reads
+  (fn ((ref decision-id)) (vec rows)))
 
-(defn deprecate-decision (settings id reason)
-  (in-transaction settings
-    (fn (transaction) (apply-deprecate transaction id reason))))
+(defn decision-reads (id)
+  (vec (rows/decision (clone id))
+       (rows/around-decisions (decision-surroundings/notices
+                                (->decision-scope :decisions (vec (clone id))
+                                                  :items (vec))))))
 
-(defn apply-ask (transaction id)
-  (let (connection (ref (:connection transaction)))
-    (let-try (before (existing-decision connection id)
-              _ (check-askable (ref before)))
-      (let (after (asked-decision (ref before) (now transaction)))
-        (let-try (_ (apply-changes connection
-                                   (ref (vec (decision-edited (ref before)
-                                                              (ref after)))))
-                  _ (record transaction
-                            (decision-asked (ref before) (ref after))))
-          (ok after))))))
+(type decide-ask
+  (fn ((ref facts)
+       (ref decision-id)
+       (ref event-stamp))
+    (result (decided decision) refusal)))
 
-(type apply-accept
-  (fn ((ref transaction) (ref decision-id) acceptance)
-    (result decision failure)))
+(defn decide-ask (facts id stamp)
+  (let-try (before (existing-decision facts id)
+            _ (check-askable (ref before)))
+    (let (after (asked-decision (ref before)
+                                (clone (:at stamp))))
+      (ok (changed-decision (ref (decision-asked))
+                            (ref before)
+                            after)))))
 
-(defn apply-accept (transaction id acceptance)
-  (let (connection (ref (:connection transaction)))
-    (let-try (before (existing-decision connection id)
-              _ (approved-decision-move (ref before)
-                                        decision-move-type/accept)
-              chosen (chosen-option (ref before)
-                                    (ref (:option acceptance)))
-              target (superseded-target connection (ref before))
-              roadmap (decision-roadmap connection (ref before)))
-      (let (after (-> (accepted-decision (ref before)
-                                         (ref acceptance)
-                                         (ref chosen)
-                                         (clone (:actor (:stamp transaction)))
-                                         (now transaction))
-                      (awaiting-manager (ref (:manager roadmap))))
-            taken (takeover (ref after) target))
-        (let-try (_ (apply-changes connection
-                                   (ref (vec (decision-edited (ref before)
-                                                              (ref taken)))))
-                  _ (supersede transaction (ref before) target)
-                  effect (applied-effect transaction (ref taken))
-                  _ (record transaction
-                            (decision-accepted (ref before)
-                                               (ref taken)
-                                               target
-                                               effect)))
-          (ok taken))))))
+(type decide-rejection
+  (fn ((ref facts)
+       (ref decision-id)
+       string
+       (ref event-stamp))
+    (result (decided decision) refusal)))
 
-(defn apply-reject (transaction id reason)
-  (let (connection (ref (:connection transaction)))
-    (let-try (before (existing-decision connection id)
-              _ (approved-decision-move (ref before)
-                                        decision-move-type/reject)
-              roadmap (decision-roadmap connection (ref before)))
-      (let (after (-> (rejected-decision (ref before)
-                                         reason
-                                         (clone (:actor (:stamp transaction)))
-                                         (now transaction))
-                      (awaiting-manager (ref (:manager roadmap)))))
-        (let-try (_ (apply-changes connection
-                                   (ref (vec (decision-edited (ref before)
-                                                              (ref after)))))
-                  _ (record transaction
-                            (decision-rejected (ref before) (ref after))))
-          (ok after))))))
+(defn decide-rejection (facts id reason stamp)
+  (let-try (before (existing-decision facts id)
+            _ (approved-decision-move (ref before)
+                                      decision-move-type/reject)
+            roadmap (roadmap-named (ref (:roadmaps facts))
+                                   (ref (:roadmap-name before))))
+    (let (after (-> (rejected-decision (ref before)
+                                       reason
+                                       (clone (:actor stamp))
+                                       (clone (:at stamp)))
+                    (awaiting-manager (ref (:manager roadmap)))))
+      (ok (changed-decision (ref (decision-rejected))
+                            (ref before)
+                            after)))))
 
-(defn apply-deprecate (transaction id reason)
-  (let (connection (ref (:connection transaction)))
-    (let-try (before (existing-decision connection id)
-              _ (approved-decision-move (ref before)
-                                        decision-move-type/deprecate))
-      (let (after (deprecated-decision (ref before) reason))
-        (let-try (_ (apply-changes connection
-                                   (ref (vec (decision-edited (ref before)
-                                                              (ref after)))))
-                  _ (record transaction
-                            (decision-deprecated (ref before) (ref after))))
-          (ok after))))))
+(type decide-deprecation
+  (fn ((ref facts) (ref decision-id) string)
+    (result (decided decision) refusal)))
 
-(defn decision-roadmap (connection decision)
-  (roadmap-required connection (ref (:roadmap-name decision))))
+(defn decide-deprecation (facts id reason)
+  (let-try (before (existing-decision facts id)
+            _ (approved-decision-move (ref before)
+                                      decision-move-type/deprecate))
+    (ok (changed-decision (ref (decision-deprecated))
+                          (ref before)
+                          (deprecated-decision (ref before) reason)))))

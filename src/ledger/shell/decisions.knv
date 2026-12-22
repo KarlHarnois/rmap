@@ -1,0 +1,118 @@
+(module
+  "Runs each command that writes a decision: gives the kernel the rows the command reads and its decide function, and returns the decision the command leaves.")
+
+(use ledger/core/decisions decision-draft decision-revision)
+(use ledger/failure failure)
+(use ledger/model/decision-ids text->decision-id)
+(use ledger/model/decision-rows ->decision-block)
+(use ledger/model/decisions decision)
+
+(use ledger/operations/decision-acceptances acceptance-reads
+                                            decide-acceptance)
+
+(use ledger/operations/decision-blocks block-reads
+                                       decide-block
+                                       decide-unblock
+                                       unblock-reads)
+
+(use ledger/operations/decision-deliveries decide-decision-delivery-notice
+                                           decide-decision-read)
+
+(use ledger/operations/decision-moves decide-ask
+                                      decide-deprecation
+                                      decide-rejection
+                                      decision-reads
+                                      rejection-reads)
+
+(use ledger/operations/decision-notices decide-decision-notice
+                                        decision-notice-reads)
+
+(use ledger/operations/decision-revisions decide-revision
+                                          revision-reads)
+
+(use ledger/operations/decisions decide-new-decision
+                                 new-decision-reads)
+
+(use ledger/operations/transaction resolved-settings)
+(use ledger/shell/runs run-insert run-write)
+
+(export accept-decision add-decision-block ask-decision
+        deprecate-decision notify-decision
+        notify-decision-kind propose-decision read-decision
+        reject-decision remove-decision-block
+        revise-decision)
+
+(type propose-decision
+  (fn ((ref resolved-settings) decision-draft)
+    (result decision failure)))
+
+(defn propose-decision (settings draft)
+  (run-insert settings (new-decision-reads (ref draft))
+    (fn (facts id stamp)
+      (decide-new-decision facts
+                           (clone draft)
+                           (text->decision-id id)
+                           stamp))))
+
+(type revise-decision
+  (fn ((ref resolved-settings) decision-revision)
+    (result decision failure)))
+
+(defn revise-decision (settings revision)
+  (run-write settings (revision-reads (ref revision))
+    (fn (facts _)
+      (decide-revision facts (clone revision)))))
+
+(defn ask-decision (settings id)
+  (run-write settings (decision-reads (ref id))
+    (fn (facts stamp)
+      (decide-ask facts (ref id) stamp))))
+
+(defn accept-decision (settings id acceptance)
+  (run-write settings (acceptance-reads (ref id))
+    (fn (facts stamp)
+      (decide-acceptance facts (ref id) (ref acceptance) stamp))))
+
+(defn reject-decision (settings id reason)
+  (run-write settings (rejection-reads (ref id))
+    (fn (facts stamp)
+      (decide-rejection facts (ref id) (clone reason) stamp))))
+
+(defn deprecate-decision (settings id reason)
+  (run-write settings (decision-reads (ref id))
+    (fn (facts _)
+      (decide-deprecation facts (ref id) (clone reason)))))
+
+(defn add-decision-block (settings decision item)
+  (let (block (->decision-block :decision decision :item item))
+    (run-write settings (block-reads (ref block))
+      (fn (facts stamp)
+        (decide-block facts (ref block) stamp)))))
+
+(defn remove-decision-block (settings decision item)
+  (let (block (->decision-block :decision decision :item item))
+    (run-write settings (unblock-reads (ref block))
+      (fn (facts _)
+        (decide-unblock facts (ref block))))))
+
+(defn read-decision (settings id reader)
+  (run-write settings (decision-reads (ref id))
+    (fn (facts stamp)
+      (decide-decision-read facts (ref id) (ref reader) stamp))))
+
+(defn notify-decision (settings id notified)
+  (run-write settings (decision-reads (ref id))
+    (fn (facts stamp)
+      (decide-decision-delivery-notice facts
+                                       (ref id)
+                                       (ref notified)
+                                       stamp))))
+
+(defn notify-decision-kind (settings id notified kind)
+  (run-write settings (decision-notice-reads (ref id))
+    (fn (facts stamp)
+      (decide-decision-notice facts
+                              (ref id)
+                              (ref notified)
+                              (ref kind)
+                              stamp))))

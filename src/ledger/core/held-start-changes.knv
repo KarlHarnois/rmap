@@ -1,0 +1,51 @@
+(module
+  "Gives the changes that record each started item a decision newly holds, with its live session and status, so rmap next can list a resume once the hold clears.")
+
+(use collections/lists appended)
+(use ledger/core/decided change stored-record)
+(use ledger/core/facts facts live-worker-on)
+(use ledger/core/started-holds newly-held-starts)
+(use ledger/model decision-reach item snapshot timestamp)
+(use ledger/model/held-starts ->new-held-start)
+
+(export held-start-changes)
+
+(type held-start-changes
+  (fn ((ref facts)
+       (ref decision-reach)
+       (ref timestamp))
+    (vec change)))
+
+(defn held-start-changes (facts reach at)
+  (let (before (ref (:surroundings facts)))
+    (reduce (iter (newly-held-starts before (ref (reaching before reach))))
+            (vec)
+            (fn (changes item)
+              (match (held-start-of facts item at)
+                ((some held) (appended changes held))
+                (none changes))))))
+
+(type reaching
+  (fn ((ref snapshot) (ref decision-reach))
+    snapshot))
+
+(defn reaching (snapshot reach)
+  (let (others (collect (map (filter (iter (:decision-reaches snapshot))
+                               (fn (known)
+                                 (not= (:decision known) (:decision reach))))
+                             clone)))
+    (assoc (clone snapshot)
+           :decision-reaches (appended others (clone reach)))))
+
+(type held-start-of
+  (fn ((ref facts) (ref item) (ref timestamp))
+    (option change)))
+
+(defn held-start-of (facts item at)
+  (map-some (live-worker-on facts (ref (:id item)))
+    (fn (session)
+      (change/insert (stored-record/held-start (->new-held-start
+                                                 :item (clone (:id item))
+                                                 :session-id session
+                                                 :status (:status item)
+                                                 :held-at (clone at)))))))

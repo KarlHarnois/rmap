@@ -4,12 +4,14 @@
                              delivery notice)
 
 (use ledger/model/events event-type)
+(use ledger/core/manager-reads due-to)
 (use ledger/core/decision-moves ->acceptance)
 (use ledger/core/option-choices option-choice)
-(use ledger/operations/decision-moves accept-decision)
-(use ledger/operations/manager-reads read-decision)
+
+(use ledger/shell/decisions accept-decision notify-decision
+                            read-decision)
+
 (use ledger/operations/decision-queries show-decision)
-(use ledger/operations/manager-notices notify-decision)
 (use support/ledger scratch-ledger session-named)
 (use support/ledger-reads all-events refusal-code-of)
 (use support/decisions decision-id-named proposed-id)
@@ -37,6 +39,14 @@
 
 (defn fixed-clock ()
   (->timestamp :value (str "2026-03-03T00:00:00Z")))
+
+(defn event-count (settings)
+  (len (unwrap-ok (all-events settings))))
+
+(defn read-at-fixed-clock ()
+  (delivery/read (->manager-read :session (session-named "manager")
+                                 :at (fixed-clock)
+                                 :notice notice/unsent)))
 
 (deftest a-notice-to-the-manager-records-its-time-and-an-event
   (let (settings (scratch-ledger "notify-decision-manager")
@@ -110,4 +120,47 @@
                                                  (ref (decision-id-named
                                                         "rm-ffff"))
                                                  (session-named "manager")))
+               (some (str "decision-not-found"))))))
+
+(deftest the-managers-read-of-a-settled-decision-marks-it-read
+  (let (settings (scratch-ledger "read-decision-manager")
+        id (accepted-id (ref settings))
+        read (unwrap-ok (read-decision (ref settings)
+                                       (ref id)
+                                       (session-named "manager"))))
+    (assert (= (:delivery read) (read-at-fixed-clock)))
+    (assert (= (:delivery (unwrap-ok (show-decision (ref settings) (clone id))))
+               (read-at-fixed-clock)))
+    (assert (= (last-event-type (ref settings))
+               event-type/decision-read))))
+
+(deftest a-second-read-of-a-decision-records-nothing
+  (let (settings (scratch-ledger "read-decision-twice")
+        id (accepted-id (ref settings)))
+    (unwrap-ok (read-decision (ref settings)
+                              (ref id)
+                              (session-named "manager")))
+    (let (before (event-count (ref settings)))
+      (unwrap-ok (read-decision (ref settings)
+                                (ref id)
+                                (session-named "manager")))
+      (assert (= (event-count (ref settings)) before)))))
+
+(deftest a-read-of-a-decision-by-another-session-records-nothing
+  (let (settings (scratch-ledger "read-decision-other")
+        id (accepted-id (ref settings))
+        before (event-count (ref settings))
+        read (unwrap-ok (read-decision (ref settings)
+                                       (ref id)
+                                       (session-named "worker"))))
+    (assert (= (:delivery read)
+               (due-to (ref (session-named "manager")))))
+    (assert (= (event-count (ref settings)) before))))
+
+(deftest reading-an-unknown-decision-is-refused
+  (let (settings (scratch-ledger "read-decision-unknown"))
+    (assert (= (refusal-code-of (read-decision (ref settings)
+                                               (ref (decision-id-named
+                                                      "rm-ffff"))
+                                               (session-named "manager")))
                (some (str "decision-not-found"))))))

@@ -1,21 +1,23 @@
 (module
-  "Declares an event type by the ids it is about, the columns whose change its payload records and the fields it records beside them, and builds the event of a new or a changed record from that declaration.")
+  "Declares an event type by the ids it is about, the columns whose change its payload records and the fields it records beside them, and builds the event of a new, a changed or a deleted record from that declaration.")
 
 (use collections/lists joined)
-(use json/value int->json json text->json)
+(use json/value json)
 
-(use ledger/changes column-change payload-with-changes
+(use ledger/changes column-change deleted-columns
+                    inserted-columns payload-with-changes
                     row-changes)
 
-(use ledger/core/columns cell column column-cells)
+(use ledger/core/columns column column-cells)
+(use ledger/json-values cells->json)
 (use ledger/model decision-id item-id roadmap-id)
 
 (use ledger/model/events ->event-draft event-draft
                          event-type)
 
 (export ->event-additions ->event-declaration
-        ->event-subject cells->json change-event
-        change-event-with event-additions event-declaration
+        ->event-subject change-event change-event-with
+        delete-event event-additions event-declaration
         event-subject insert-event insert-event-with
         record-changes)
 
@@ -51,7 +53,22 @@
       event-draft)))
 
 (defn insert-event-with (declaration record additions)
-  (declared-event declaration none record additions))
+  (declared-event declaration record
+                  (inserted-columns
+                    (ref (payload-columns (ref (:columns declaration)) record)))
+                  additions))
+
+(type delete-event
+  (where (record)
+    (fn ((ref (event-declaration record))
+         (ref record))
+      event-draft)))
+
+(defn delete-event (declaration record)
+  (declared-event declaration record
+                  (deleted-columns
+                    (ref (payload-columns (ref (:columns declaration)) record)))
+                  (no-additions)))
 
 (type change-event
   (where (record)
@@ -72,19 +89,9 @@
       event-draft)))
 
 (defn change-event-with (declaration before after additions)
-  (declared-event declaration
-                  (some (payload-columns (ref (:columns declaration)) before))
-                  after additions))
-
-(type cells->json
-  (fn ((ref (vec (pair string cell))))
-    (vec (pair string json))))
-
-(defn cells->json (cells)
-  (collect (map (iter cells)
-             (fn (named)
-               (pair (clone (first named))
-                     (cell->json (second named)))))))
+  (declared-event declaration after
+                  (record-changes (ref (:columns declaration)) before after)
+                  additions))
 
 (type record-changes
   (where (record)
@@ -103,19 +110,16 @@
 (type declared-event
   (where (record)
     (fn ((ref (event-declaration record))
-         (option (vec (pair string json)))
          (ref record)
+         (vec column-change)
          event-additions)
       event-draft)))
 
-(defn declared-event (declaration before after additions)
+(defn declared-event (declaration record changes additions)
   (let-match ((event-additions :changes more-changes
                                :context more-context) additions)
-    (let (subject ((:subject declaration) after)
-          changes (row-changes
-                    (ref before)
-                    (ref (payload-columns (ref (:columns declaration)) after)))
-          context (payload-columns (ref (:context declaration)) after))
+    (let (subject ((:subject declaration) record)
+          context (payload-columns (ref (:context declaration)) record))
       (->event-draft :roadmap-id (clone (:roadmap-id subject))
                      :item-id (clone (:item-id subject))
                      :decision-id (clone (:decision-id subject))
@@ -132,11 +136,3 @@
 
 (defn payload-columns (columns record)
   (cells->json (ref (column-cells columns record))))
-
-(type cell->json (fn ((ref cell)) json))
-
-(defn cell->json (value)
-  (match value
-    (null json/null)
-    ((integer number) (int->json (deref number)))
-    ((text content) (text->json (as-str content)))))

@@ -1,97 +1,101 @@
 (module
-  "Adds and removes the items a decision blocks, each in one transaction with its event.")
+  "Declares the rows that adding and removing an item a decision blocks read, and decides from them whether the item may be added or removed and what that changes.")
 
-(use ledger/model item-id)
-(use ledger/model/decisions decision decision-id-of)
-(use ledger/refusal decision-refusal refusal)
-(use ledger/core/decision-placement check-block-add)
-(use ledger/core/index index-of)
-(use ledger/core/snapshot existing)
+(use collections/lists joined)
+
+(use ledger/core/blocked-items blocking-too
+                               check-block-missing
+                               check-block-present
+                               no-longer-blocking)
+
+(use ledger/core/decided ->decided decided)
 
 (use ledger/core/decision-changes block-deletes
                                   block-inserts)
 
-(use ledger/sqlite/changes apply-changes)
+(use ledger/core/decision-placement check-block-add)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction record)
+(use ledger/core/decision-surroundings ->decision-scope
+                                       decision-surroundings)
 
-(use ledger/failure failure)
-(use ledger/operations/lookups existing-decision)
+(use ledger/core/facts existing-decision existing-item
+                       facts)
+
+(use ledger/core/held-start-changes held-start-changes)
+(use ledger/core/index index-of)
+(use ledger/core/read-set item-key rows)
 
 (use ledger/decision-block-events decision-block-added
                                   decision-block-removed)
 
-(export add-decision-block remove-decision-block)
+(use ledger/model/decision-rows ->decision-block
+                                decision-block)
 
-(defn add-decision-block (settings decision item)
-  (in-transaction settings
-    (fn (transaction) (add-in transaction decision item))))
+(use ledger/model/decisions decision)
+(use ledger/model/events event-stamp)
+(use ledger/refusal refusal)
 
-(defn remove-decision-block (settings decision item)
-  (in-transaction settings
-    (fn (transaction) (remove-in transaction decision item))))
+(export block-reads decide-block decide-unblock
+        unblock-reads)
 
-(defn add-in (transaction decision item)
-  (let (connection (ref (:connection transaction)))
-    (let-try (found (existing-decision connection decision)
-              snapshot (current-snapshot transaction))
-      (let (index (index-of (ref snapshot)))
-        (let-try (_ (check-block-add (ref snapshot)
-                                     (ref index)
-                                     (ref found)
-                                     item)
-                  _ (check-block-missing (ref found) item))
-          (let-try (_ (apply-changes connection
-                                     (ref (block-inserts (decision-id-of found)
-                                                         (ref (vec (clone
-                                                                     item))))))
-                    _ (record transaction
-                              (decision-block-added (ref found) item)))
-            (updated-decision connection (ref found))))))))
+(type block-reads
+  (fn ((ref decision-block)) (vec rows)))
 
-(defn remove-in (transaction decision item)
-  (let (connection (ref (:connection transaction)))
-    (let-try (found (existing-decision connection decision)
-              snapshot (current-snapshot transaction)
-              _ (existing (ref snapshot) item)
-              _ (check-block-present (ref found) item))
-      (let-try (_ (apply-changes connection
-                                 (ref (block-deletes (decision-id-of found)
-                                                     (ref (vec (clone item))))))
-                _ (record transaction
-                          (decision-block-removed (ref found) item)))
-        (updated-decision connection (ref found))))))
+(defn block-reads (block)
+  (vec (rows/decision (clone (:decision block)))
+       (rows/around-decisions (decision-surroundings/items (scope-of block)))
+       (rows/around-decisions (decision-surroundings/workers (scope-of block)))
+       (rows/around-decisions (decision-surroundings/notices (scope-of
+                                                               block)))))
 
-(type check-block-missing
-  (fn ((ref decision) (ref item-id))
-    (result unit failure)))
+(type unblock-reads
+  (fn ((ref decision-block)) (vec rows)))
 
-(defn check-block-missing (decision item)
-  (let-try (taken (the (result bool failure)
-                       (ok (contains? (ref (:blocks (:reach decision)))
-                                      (clone item)))))
-    (if taken
-      (err (failure/refused (refusal/decision (decision-refusal/decision-block-exists
-                                                (clone (decision-id-of
-                                                         decision))
-                                                (clone item)))))
-      (ok (do)))))
+(defn unblock-reads (block)
+  (vec (rows/decision (clone (:decision block)))
+       (rows/item (item-key/named (clone (:item block))))
+       (rows/around-decisions (decision-surroundings/notices (scope-of
+                                                               block)))))
 
-(type check-block-present
-  (fn ((ref decision) (ref item-id))
-    (result unit failure)))
+(type decide-block
+  (fn ((ref facts)
+       (ref decision-block)
+       (ref event-stamp))
+    (result (decided decision) refusal)))
 
-(defn check-block-present (decision item)
-  (let-try (taken (the (result bool failure)
-                       (ok (contains? (ref (:blocks (:reach decision)))
-                                      (clone item)))))
-    (if taken
-      (ok (do))
-      (err (failure/refused (refusal/decision (decision-refusal/decision-block-not-found
-                                                (clone (decision-id-of
-                                                         decision))
-                                                (clone item))))))))
+(defn decide-block (facts block stamp)
+  (let-try (before (existing-decision facts (ref (:decision block)))
+            _ (check-block-add (ref (:surroundings facts))
+                               (ref (index-of (ref (:surroundings facts))))
+                               (ref before)
+                               (ref (:item block)))
+            _ (check-block-missing (ref before)
+                                   (ref (:item block))))
+    (let (after (blocking-too (ref before)
+                              (ref (:item block))))
+      (ok (->decided :changes (joined (block-inserts (ref (:decision block))
+                                                     (ref (vec (clone (:item block)))))
+                                      (held-start-changes facts
+                                                          (ref (:reach after))
+                                                          (ref (:at stamp))))
+                     :events (vec (decision-block-added (ref before) block))
+                     :reply after)))))
 
-(defn updated-decision (connection decision)
-  (existing-decision connection (decision-id-of decision)))
+(type decide-unblock
+  (fn ((ref facts) (ref decision-block))
+    (result (decided decision) refusal)))
+
+(defn decide-unblock (facts block)
+  (let-try (before (existing-decision facts (ref (:decision block)))
+            _ (existing-item facts (ref (:item block)))
+            _ (check-block-present (ref before)
+                                   (ref (:item block))))
+    (ok (->decided :changes (block-deletes (ref (:decision block))
+                                           (ref (vec (clone (:item block)))))
+                   :events (vec (decision-block-removed (ref before) block))
+                   :reply (no-longer-blocking (ref before)
+                                              (ref (:item block)))))))
+
+(defn scope-of (block)
+  (->decision-scope :decisions (vec (clone (:decision block)))
+                    :items (vec (clone (:item block)))))

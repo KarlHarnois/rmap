@@ -1,68 +1,86 @@
 (module
-  "Records that the roadmap's manager was sent a notice of some kind about a proposed decision, or a replan notice about a rejected decision that rmap next lists for replan, in one transaction with its event, and shows the decision.")
+  "Declares the rows that a notice of some kind about a decision reads, and decides from them whether the roadmap's manager may be sent it: a notice about a proposed decision, or a replan notice about a rejected decision that rmap next lists for replan.")
 
-(use ledger/model/decisions decision decision-id-of)
-(use ledger/model/notices decision-notice notice-kind)
+(use ledger/core/decided ->decided decided)
+(use ledger/core/decision-notice-changes notice-stored)
 
 (use ledger/core/decision-notices ->decision-notice-request
                                   check-decision-notice
                                   next-decision-notice)
 
+(use ledger/core/decision-surroundings ->decision-scope
+                                       decision-surroundings)
+
+(use ledger/core/facts existing-decision facts)
+(use ledger/core/read-set rows)
+(use ledger/core/snapshot roadmap-named)
 (use ledger/decision-notice-events decision-kind-notified)
-(use ledger/core/decision-notice-changes notice-stored)
-(use ledger/sqlite/changes apply-changes)
+(use ledger/model decision-id session)
+(use ledger/model/decisions decision decision-id-of)
+(use ledger/model/events event-stamp)
+(use ledger/model/notices decision-notice notice-kind)
+(use ledger/refusal refusal)
 
-(use ledger/operations/lookups existing-decision
-                               roadmap-required)
+(export decide-decision-notice decision-notice-reads)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
+(type decision-notice-reads
+  (fn ((ref decision-id)) (vec rows)))
 
-(use ledger/failure failure)
+(defn decision-notice-reads (id)
+  (let (scope (->decision-scope :decisions (vec (clone id))
+                                :items (vec)))
+    (vec (rows/decision (clone id))
+         (rows/around-decisions (decision-surroundings/roadmap-of (clone id)))
+         (rows/around-decisions (decision-surroundings/items (clone scope)))
+         (rows/around-decisions (decision-surroundings/notices scope)))))
 
-(export notify-decision-kind)
+(type decide-decision-notice
+  (fn ((ref facts)
+       (ref decision-id)
+       (ref session)
+       (ref notice-kind)
+       (ref event-stamp))
+    (result (decided decision) refusal)))
 
-(defn notify-decision-kind (settings id notified kind)
-  (in-transaction settings
-    (fn (transaction)
-      (let-try (owner (notifiable-decision transaction id notified (ref kind))
-                _ (store-notice transaction (ref owner) (ref kind)))
-        (existing-decision (ref (:connection transaction)) id)))))
-
-(defn notifiable-decision (transaction id notified kind)
-  (let-try (found (existing-decision (ref (:connection transaction)) id)
-            roadmap (roadmap-required (ref (:connection transaction))
-                                      (ref (:roadmap-name found)))
-            snapshot (current-snapshot transaction)
-            _ (check-decision-notice (ref snapshot)
+(defn decide-decision-notice (facts id notified kind stamp)
+  (let-try (decision (existing-decision facts id)
+            roadmap (roadmap-named (ref (:roadmaps facts))
+                                   (ref (:roadmap-name decision)))
+            _ (check-decision-notice (ref (:surroundings facts))
                                      (ref (->decision-notice-request
-                                            :decision (clone found)
+                                            :decision (clone decision)
                                             :kind (clone kind)
                                             :manager (clone (:manager roadmap))
-                                            :notified notified))))
-    (ok found)))
-
-(type store-notice
-  (fn ((ref transaction)
-       (ref decision)
-       (ref notice-kind))
-    (result decision-notice failure)))
-
-(defn store-notice (transaction owner kind)
-  (let-try (earlier (the (result (option decision-notice) failure)
-                         (ok (map-some (find (iter (:notices owner))
-                                         (fn (sent)
-                                           (= (ref (:kind sent)) kind)))
-                                       clone))))
-    (let (notice (next-decision-notice (ref earlier)
-                                       (decision-id-of owner)
+                                            :notified (clone notified)))))
+    (let (earlier (notice-of (ref decision) kind)
+          notice (next-decision-notice (ref earlier)
+                                       (decision-id-of (ref decision))
                                        kind
-                                       (ref (now transaction))))
-      (let-try (_ (apply-changes (ref (:connection transaction))
-                                 (ref (vec (notice-stored (ref earlier)
-                                                          (ref notice)))))
-                _ (record
-                    transaction
-                    (decision-kind-notified owner (ref earlier) (ref notice))))
-        (ok notice)))))
+                                       (ref (:at stamp))))
+      (ok (->decided :changes (vec (notice-stored (ref earlier) (ref notice)))
+                     :events (vec (decision-kind-notified (ref decision)
+                                                          (ref earlier)
+                                                          (ref notice)))
+                     :reply (with-notice decision notice))))))
+
+(type notice-of
+  (fn ((ref decision) (ref notice-kind))
+    (option decision-notice)))
+
+(defn notice-of (decision kind)
+  (map-some (find (iter (:notices decision))
+              (fn (sent) (= (ref (:kind sent)) kind)))
+            clone))
+
+(type with-notice (fn (decision decision-notice) decision))
+
+(defn with-notice (decision notice)
+  (let (notices (collect (map (filter (iter (:notices decision))
+                                (fn (sent)
+                                  (not= (:kind sent) (:kind notice))))
+                              clone)))
+    (push! notices notice)
+    (sort-by! notices
+      (fn (sent)
+        (clone (:value (:kind sent)))))
+    (assoc decision :notices notices)))

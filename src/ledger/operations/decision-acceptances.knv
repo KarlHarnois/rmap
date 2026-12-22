@@ -1,0 +1,136 @@
+(module
+  "Declares the rows that accepting a decision reads, and decides from them whether it may be accepted and what that changes. The drop effect of the chosen option drops the raising item. The design effects change nothing more, because the next actions and the approval read them from the accepted decision.")
+
+(use ledger/core/applied-moves applied)
+(use ledger/core/decided ->decided decided)
+
+(use ledger/core/decision-acceptances ->decision-acceptance
+                                      acceptance-changes
+                                      decision-acceptance)
+
+(use ledger/core/decision-moves acceptance accepted-decision
+                                awaiting-manager takeover)
+
+(use ledger/core/decision-surroundings ->decision-scope
+                                       decision-surroundings)
+
+(use ledger/core/decision-transitions approved-decision-move
+                                      decision-move-type)
+
+(use ledger/core/facts existing-decision facts
+                       live-worker-id)
+
+(use ledger/core/item-closings ->item-closing item-closing)
+(use ledger/core/move move)
+(use ledger/core/option-choices chosen-option)
+(use ledger/core/read-set item-key rows)
+(use ledger/core/session-endings superseded-review)
+(use ledger/core/snapshot existing roadmap-named)
+(use ledger/core/stop-decisions chosen-effect)
+(use ledger/core/supersede-targets supersede-target)
+(use ledger/core/transitions approved-move)
+(use ledger/decision-acceptance-events acceptance-recorded)
+(use ledger/model decision-id item-id timestamp)
+(use ledger/model/decisions decision option-effect)
+(use ledger/model/events event-stamp)
+(use ledger/refusal option-refusal refusal)
+
+(export acceptance-reads decide-acceptance)
+
+(type acceptance-reads
+  (fn ((ref decision-id)) (vec rows)))
+
+(defn acceptance-reads (id)
+  (let (scope (->decision-scope :decisions (vec (clone id))
+                                :items (vec)))
+    (vec (rows/decision (clone id))
+         (rows/around-decisions (decision-surroundings/superseded-by (clone
+                                                                       id)))
+         (rows/around-decisions (decision-surroundings/roadmap-of (clone id)))
+         (rows/around-decisions (decision-surroundings/items (clone scope)))
+         (rows/worker-session (item-key/raising (clone id)))
+         (rows/review-session (item-key/raising (clone id)))
+         (rows/around-decisions (decision-surroundings/notices scope)))))
+
+(type decide-acceptance
+  (fn ((ref facts)
+       (ref decision-id)
+       (ref acceptance)
+       (ref event-stamp))
+    (result (decided decision) refusal)))
+
+(defn decide-acceptance (facts id acceptance stamp)
+  (let-try (before (existing-decision facts id)
+            _ (approved-decision-move (ref before)
+                                      decision-move-type/accept)
+            chosen (chosen-option (ref before)
+                                  (ref (:option acceptance)))
+            target (supersede-target facts
+                                     (ref (:supersedes before))
+                                     (ref (:roadmap-id before)))
+            roadmap (roadmap-named (ref (:roadmaps facts))
+                                   (ref (:roadmap-name before))))
+    (let (accepted (-> (accepted-decision (ref before)
+                                          acceptance
+                                          (ref chosen)
+                                          (clone (:actor stamp))
+                                          (clone (:at stamp)))
+                       (awaiting-manager (ref (:manager roadmap)))))
+      (let-try (dropped (dropped-raiser facts
+                                        (ref accepted)
+                                        (ref (:at stamp))))
+        (ok (settled (->decision-acceptance
+                       :before before
+                       :after (takeover (ref accepted) (ref target))
+                       :superseded target
+                       :effect (chosen-effect (ref accepted))
+                       :dropped dropped)))))))
+
+(type dropped-raiser
+  (fn ((ref facts)
+       (ref decision)
+       (ref timestamp))
+    (result (option item-closing) refusal)))
+
+(defn dropped-raiser (facts decision at)
+  (match (chosen-effect decision)
+    ((some option-effect/drop)
+     (let-try (raiser (ok-or (clone (:raised-by (:reach decision)))
+                             (refusal/option
+                               option-refusal/effect-without-item))
+               dropped (dropped-item facts
+                                     (ref raiser)
+                                     (justification-of decision)
+                                     at))
+       (ok (some dropped))))
+    (_ (ok none))))
+
+(type dropped-item
+  (fn ((ref facts)
+       (ref item-id)
+       string
+       (ref timestamp))
+    (result item-closing refusal)))
+
+(defn dropped-item (facts id reason at)
+  (let (surroundings (ref (:surroundings facts)))
+    (let-try (item (existing surroundings id)
+              move (approved-move surroundings (ref item) (move/drop reason)))
+      (ok (->item-closing
+            :applied (applied (ref item) move at)
+            :worker (live-worker-id facts)
+            :ended-review (superseded-review (ref (:review-sessions facts)) at)
+            :application none)))))
+
+(defn justification-of (decision)
+  (match (:outcome decision)
+    ((some outcome) (clone (:justification outcome)))
+    (none (str ""))))
+
+(type settled
+  (fn (decision-acceptance) (decided decision)))
+
+(defn settled (acceptance)
+  (->decided :changes (acceptance-changes (ref acceptance))
+             :events (vec (acceptance-recorded (ref acceptance)))
+             :reply (clone (:after acceptance))))
