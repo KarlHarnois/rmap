@@ -1,0 +1,62 @@
+(module
+  "Reads and writes the `fix_request_findings` table: each finding a fix request names.")
+
+(use ledger/model/findings finding-id number->finding-id)
+
+(use ledger/model/fix-requests fix-request-id
+                               number->fix-request-id)
+
+(use ledger/sqlite/values int->sql)
+
+(use ledger/sqlite/connection connection database-error
+                              execute query)
+
+(use ledger/sqlite/rows int-cell rows->values try-each)
+
+(export all-named-findings findings-named-by
+        insert-named-findings named-finding)
+
+(defstruct named-finding
+  :request fix-request-id
+  :finding finding-id)
+
+(type insert-named-findings
+  (fn ((ref connection)
+       (ref fix-request-id)
+       (ref (vec finding-id)))
+    (result unit database-error)))
+
+(defn insert-named-findings (connection request findings)
+  (try-each findings
+    (fn (finding)
+      (insert-named-finding connection request finding))))
+
+(defn all-named-findings (connection)
+  (let-try (rows (query connection
+                        "SELECT fix_request_id, finding_id FROM fix_request_findings ORDER BY fix_request_id, finding_id"
+                        (ref (vec))))
+    (rows->values (ref rows) row->named-finding)))
+
+(type findings-named-by
+  (fn ((ref (vec named-finding))
+       (ref fix-request-id))
+    (vec finding-id)))
+
+(defn findings-named-by (named request)
+  (-> (iter named)
+      (filter (fn (entry)
+                (= (ref (:request entry)) request)))
+      (map (fn (entry) (clone (:finding entry))))
+      collect))
+
+(defn insert-named-finding (connection request finding)
+  (execute connection
+           "INSERT INTO fix_request_findings (fix_request_id, finding_id) VALUES (?1, ?2)"
+           (ref (vec (int->sql (:value request))
+                     (int->sql (:value finding))))))
+
+(defn row->named-finding (row)
+  (let-try (request (int-cell row 0)
+            finding (int-cell row 1))
+    (ok (->named-finding :request (number->fix-request-id request)
+                         :finding (number->finding-id finding)))))
