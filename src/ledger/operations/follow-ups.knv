@@ -1,93 +1,140 @@
 (module
-  "Records the proposals a research or design item's report makes, and lists the proposals of any item.")
+  "Declares the rows that recording and listing the proposals of an item read, and decides what each gives from them.")
 
-(use ledger/model/follow-ups ->proposal-submission
-                             decision-linked-to follow-up
-                             proposal-submission)
+(use ledger/core/accepted-proposals accepted-proposals)
+(use ledger/core/decided ->decided decided nothing-changed)
+
+(use ledger/core/facts existing-decision existing-home
+                       existing-item facts)
 
 (use ledger/core/follow-up-checks check-decision-raised-by
                                   check-source check-writer)
 
-(use ledger/core/accepted-proposals accepted-proposals)
 (use ledger/core/option-choices chosen-option option-choice)
-(use ledger/core/snapshot existing)
-
-(use ledger/sqlite/follow-ups follow-ups-of
-                              replace-follow-ups)
-
-(use ledger/operations/lookups existing-decision)
-(use ledger/operations/managers manager-of)
-
-(use ledger/operations/transaction current-snapshot
-                                   in-read-transaction
-                                   in-transaction record
-                                   transaction)
-
+(use ledger/core/proposal-changes replaced-proposals)
+(use ledger/core/read-set item-key rows)
 (use ledger/follow-up-events proposals-recorded)
-(use ledger/failure failure)
+(use ledger/model item item-id)
 
-(export add-proposals list-proposals)
+(use ledger/model/follow-ups decision-linked-to follow-up
+                             follow-up-decision
+                             proposal-submission)
 
-(defn add-proposals (settings source session drafts)
-  (in-transaction settings
-    (fn (transaction)
-      (store-proposals transaction
-                       (ref (->proposal-submission :source (clone source)
-                                                   :session (clone session)
-                                                   :proposals drafts))))))
+(use ledger/model/items text->item-id)
+(use ledger/refusal refusal)
+(use collections/lists concatenated joined option->vec)
 
-(defn list-proposals (settings id)
-  (in-read-transaction settings
-    (fn (transaction)
-      (let-try (snapshot (current-snapshot transaction)
-                _ (existing (ref snapshot) (ref id)))
-        (map-err (follow-ups-of (ref (:connection transaction))
-                                (ref id))
-                 (fn (error) (failure/database error)))))))
+(export decide-new-proposals decide-proposal-list
+        new-proposal-reads proposal-reads)
 
-(type store-proposals
-  (fn ((ref transaction) (ref proposal-submission))
-    (result (vec follow-up) failure)))
+(type proposal-reads
+  (fn ((ref item-id)) (vec rows)))
 
-(defn store-proposals (transaction submission)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              source (existing (ref snapshot)
-                               (ref (:source submission)))
-              _ (check-source (ref source))
-              manager (manager-of (ref snapshot) (ref source))
-              _ (check-writer (ref source)
-                              (ref manager)
-                              (ref (:session submission)))
-              accepted (accepted-proposals (ref (:proposals submission))
-                                           (ref (:items snapshot))
-                                           (ref (:parent source)))
-              _ (check-links connection
-                             (ref source)
-                             (ref (:proposals submission)))
-              _ (replace-follow-ups connection
-                                    (ref (:source submission))
-                                    (ref accepted))
-              _ (record transaction
-                        (proposals-recorded (ref source) (ref accepted))))
-      (ok accepted))))
+(defn proposal-reads (source)
+  (vec (rows/item-home (clone source))
+       (rows/proposals-of (clone source))))
 
-(defn check-links (connection source drafts)
+(type decide-proposal-list
+  (fn ((ref facts) (ref item-id))
+    (result (decided (vec follow-up)) refusal)))
+
+(defn decide-proposal-list (facts source)
+  (let-try (_ (existing-home facts source))
+    (ok (nothing-changed (clone (:follow-ups facts))))))
+
+(type new-proposal-reads
+  (fn ((ref proposal-submission))
+    (vec rows)))
+
+(defn new-proposal-reads (submission)
+  (let (source (ref (:source submission)))
+    (joined (vec (rows/item (item-key/named (clone source)))
+                 (rows/item-home (clone source))
+                 (rows/proposals-of (clone source))
+                 (rows/items-named (awaited-ids (ref (:proposals submission)))))
+            (linked-decision-rows (ref (:proposals submission))))))
+
+(type decide-new-proposals
+  (fn ((ref facts) (ref proposal-submission))
+    (result (decided (vec follow-up)) refusal)))
+
+(defn decide-new-proposals (facts submission)
+  (let-try (source (existing-item facts (ref (:source submission)))
+            _ (check-source (ref source))
+            home (existing-home facts (ref (:source submission)))
+            _ (check-writer (ref source)
+                            (ref (:manager (:roadmap home)))
+                            (ref (:session submission)))
+            accepted (accepted-proposals (ref (:proposals submission))
+                                         (ref (:items facts))
+                                         (ref (:parent source)))
+            _ (check-links facts
+                           (ref source)
+                           (ref (:proposals submission))))
+    (ok (->decided :changes (replaced-proposals (ref (:id source))
+                                                (ref (:follow-ups facts))
+                                                (ref accepted))
+                   :events (vec (proposals-recorded (ref source)
+                                                    (ref accepted)))
+                   :reply accepted))))
+
+(type awaited-ids
+  (fn ((ref (vec follow-up)))
+    (vec item-id)))
+
+(defn awaited-ids (proposals)
+  (concatenated (ref (collect (map (iter proposals)
+                                (fn (proposal)
+                                  (collect (map (iter (:after proposal))
+                                             (fn (target)
+                                               (text->item-id (clone (:value target))))))))))))
+
+(type linked-decision-rows
+  (fn ((ref (vec follow-up))) (vec rows)))
+
+(defn linked-decision-rows (proposals)
+  (concatenated (ref (collect
+                       (map (iter proposals)
+                         (fn (proposal)
+                           (option->vec (map-some (decision-linked-to proposal)
+                                          (fn (link)
+                                            (rows/decision (clone (:decision link))))))))))))
+
+(type check-links
+  (fn ((ref facts)
+       (ref item)
+       (ref (vec follow-up)))
+    (result unit refusal)))
+
+(defn check-links (facts source proposals)
   (loop (index 0)
-    (if (< index (len drafts))
-      (let-try (_ (check-link connection source (at drafts index)))
+    (if (< index (len proposals))
+      (let-try (_ (check-link facts source
+                              (decision-linked-to (at proposals index))))
         (recur (inc index)))
       (ok (do)))))
 
-(defn check-link (connection source draft)
-  (match (decision-linked-to draft)
-    ((some link)
-     (check-existing-link connection source (ref link)))
+(type check-link
+  (fn ((ref facts)
+       (ref item)
+       (option follow-up-decision))
+    (result unit refusal)))
+
+(defn check-link (facts source link)
+  (match link
+    ((some present)
+     (check-linked-option facts source (ref present)))
     (none (ok (do)))))
 
-(defn check-existing-link (connection source link)
-  (let-try (found (existing-decision connection (:decision link))
-            _ (check-decision-raised-by source found)
+(type check-linked-option
+  (fn ((ref facts)
+       (ref item)
+       (ref follow-up-decision))
+    (result unit refusal)))
+
+(defn check-linked-option (facts source link)
+  (let-try (found (existing-decision facts (ref (:decision link)))
+            _ (check-decision-raised-by source (ref found))
             _ (chosen-option (ref found)
                              (ref (option-choice/by-id (clone (:option
                                                                 link))))))
