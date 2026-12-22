@@ -1,0 +1,47 @@
+(use ledger/operations/transaction connect)
+(use ledger/sqlite/connection run-batch)
+
+(use ledger/sqlite/touched-rows touched-ids touched-part
+                                track-touched-rows)
+
+(use support/item-drafts research)
+(use support/ledger scratch-ledger)
+
+(defn touched-after (name part write)
+  (let (settings (scratch-ledger name)
+        item (research (ref settings))
+        connection (unwrap-ok (connect (ref settings))))
+    (unwrap-ok (track-touched-rows (ref connection)))
+    (unwrap-ok (run-batch (ref connection)
+                          (as-str (write (as-str (:value item))))))
+    (pair (clone (:value item))
+          (unwrap-ok (touched-ids (ref connection) part)))))
+
+(deftest an-updated-row-is-noted-once
+  (let (noted (touched-after "touched-update" touched-part/items
+                (fn (id)
+                  (str "UPDATE items SET priority = 1 WHERE id = '"
+                       id "';"
+                       "UPDATE items SET priority = 2 WHERE id = '"
+                       id "';"))))
+    (assert (= (second noted)
+               (vec (clone (first noted)))))))
+
+(deftest a-deleted-row-is-noted
+  (let (noted (touched-after "touched-delete" touched-part/items
+                (fn (id)
+                  (str "DELETE FROM item_criteria WHERE item_id = '" id "';"))))
+    (assert (= (second noted)
+               (vec (clone (first noted)))))))
+
+(deftest a-session-of-no-item-is-not-noted
+  (let (noted (touched-after "touched-no-item" touched-part/items
+                (fn (_)
+                  (str "INSERT INTO sessions (name, started_at) VALUES ('s', '2026-01-01T00:00:00Z');"))))
+    (assert (empty? (second noted)))))
+
+(deftest a-write-is-noted-for-its-own-part-alone
+  (let (noted (touched-after "touched-other-part" touched-part/deps
+                (fn (id)
+                  (str "UPDATE items SET priority = 1 WHERE id = '" id "';"))))
+    (assert (empty? (second noted)))))

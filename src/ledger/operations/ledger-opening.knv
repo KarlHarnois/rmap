@@ -1,0 +1,60 @@
+(module
+  "Opens the ledger at a location, bringing its schema up to date, and creates or refuses an absent one as the location asks.")
+
+(use ledger/failure failure)
+
+(use ledger/sqlite/connection connection database-failure
+                              open-existing)
+
+(use ledger/sqlite/migrations migrate)
+(use ledger/sqlite/migration-sources migration-sources)
+(use git/main-checkout main-checkout-holding)
+(use files/presence file-presence file-presence-at)
+
+(use ledger/operations/ledger-location absent-ledger-policy
+                                       ledger-location)
+
+(use ledger/operations/ledger-file migrated-ledger
+                                   opened-ledger)
+
+(export ledger-connection)
+
+(type ledger-connection
+  (fn ((ref ledger-location))
+    (result connection failure)))
+
+(defn ledger-connection (location)
+  (let-try (presence (map-err (file-presence-at (as-str (:value (:path
+                                                                  location))))
+                              database-failure))
+    (match presence
+      (file-presence/present (open-ledger location))
+      (file-presence/absent (absent-ledger location)))))
+
+(type open-ledger
+  (fn ((ref ledger-location))
+    (result connection failure)))
+
+(defn open-ledger (location)
+  (let (path (as-str (:value (:path location))))
+    (let-try (connection (open-existing path)
+              _ (migrate (ref connection) (migration-sources)
+                  (fn () (main-checkout-holding path))))
+      (ok connection))))
+
+(type absent-ledger
+  (fn ((ref ledger-location))
+    (result connection failure)))
+
+(defn absent-ledger (location)
+  (match (:absent-ledger-policy location)
+    (absent-ledger-policy/refuse (err (failure/no-ledger (clone (:value (:path location))))))
+    (absent-ledger-policy/create (map-ok (migrated-ledger location)
+                                         opened-ledger->connection))))
+
+(type opened-ledger->connection
+  (fn (opened-ledger) connection))
+
+(defn opened-ledger->connection (opened)
+  (let-match ((opened-ledger :ledger-connection connection) opened)
+    connection))

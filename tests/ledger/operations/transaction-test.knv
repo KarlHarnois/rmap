@@ -4,19 +4,21 @@
 
 (use ledger/refusal item-refusal refusal)
 (use ledger/events roadmap-created)
-(use ledger/sqlite/connection query)
+(use ledger/sqlite/connection query run-batch)
 (use ledger/sqlite/roadmaps insert-roadmap)
 
-(use ledger/operations/transaction connect in-transaction
-                                   record transaction)
+(use ledger/operations/transaction connect current-snapshot
+                                   in-transaction record
+                                   transaction)
 
 (use ledger/failure failure)
 (use files/presence file-presence file-presence-at)
 
 (use support/ledger initialized-settings
-                    machine-wide-settings)
+                    machine-wide-settings scratch-ledger)
 
 (use support/references roadmap-name-of)
+(use support/item-drafts research)
 
 (type write-then-refuse
   (fn ((ref transaction))
@@ -60,6 +62,16 @@
                            (as-str (str "SELECT * FROM " table))
                            (ref (vec)))))))
 
+(type priorities-after
+  (fn ((ref transaction) (ref str))
+    (result (vec int) failure)))
+
+(defn priorities-after (transaction sql)
+  (let-try (_ (run-batch (ref (:connection transaction)) sql)
+            snapshot (current-snapshot transaction))
+    (ok (collect (map (iter (:items snapshot))
+                   (fn (item) (:priority item)))))))
+
 (deftest a-write-that-succeeds-keeps-its-row-and-its-event
   (let (settings (initialized-settings "transaction-commit"))
     (assert (ok? (in-transaction (ref settings)
@@ -85,3 +97,22 @@
     (assert (ok? (connect (ref settings))))
     (assert (= (file-presence-at (as-str (:value (:path (:ledger settings)))))
                (ok file-presence/present)))))
+
+(deftest the-current-snapshot-shows-what-the-write-changed
+  (let (settings (scratch-ledger "transaction-current")
+        _ (research (ref settings)))
+    (assert (= (unwrap-ok (in-transaction (ref settings)
+                            (fn (transaction)
+                              (priorities-after
+                                transaction
+                                "UPDATE items SET priority = 3"))))
+               (vec 3)))))
+
+(deftest a-write-loads-the-whole-snapshot-only-once
+  (let (settings (scratch-ledger "transaction-one-load")
+        _ (research (ref settings)))
+    (assert (= (unwrap-ok (in-transaction (ref settings)
+                            (fn (transaction)
+                              (priorities-after transaction
+                                                "UPDATE items SET priority = 3; DELETE FROM touched_rows"))))
+               (vec 0)))))

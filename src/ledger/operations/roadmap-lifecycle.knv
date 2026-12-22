@@ -5,15 +5,16 @@
 (use ledger/model/roadmap-moves ->moved-roadmap)
 (use ledger/refusal refusal)
 (use ledger/roadmap-events roadmap-status-changed)
-(use ledger/sqlite/connection connection)
 (use ledger/sqlite/roadmaps update-roadmap-status)
-(use ledger/operations/snapshot load-snapshot)
 
 (use ledger/sqlite/decisions ->decision-filter
                              decisions-matching)
 
 (use ledger/operations/lookups roadmap-required)
-(use ledger/operations/transaction in-transaction record)
+
+(use ledger/operations/transaction current-snapshot
+                                   in-transaction record
+                                   transaction)
 
 (use ledger/core/roadmap-moves move-condition
                                move-event-type move-refusal
@@ -31,9 +32,7 @@
 
 (defn apply-status-change (transaction name change)
   (let-try (before (roadmap-required (ref (:connection transaction)) name)
-            _ (check-move (ref (:connection transaction))
-                          (ref before)
-                          change))
+            _ (check-move transaction (ref before) change))
     (let (after (assoc (clone before) :status (moved-status change)))
       (let-try (_ (update-roadmap-status (ref (:connection transaction))
                                          (ref after))
@@ -43,23 +42,23 @@
                                                   (move-event-type change))))
         (ok (->moved-roadmap :move change :roadmap after))))))
 
-(defn check-move (connection roadmap change)
+(defn check-move (transaction roadmap change)
   (match (move-refusal roadmap change)
     ((some refused) (refuse refused))
-    (none (check-finished connection roadmap change))))
+    (none (check-finished transaction roadmap change))))
 
-(defn check-finished (connection roadmap change)
+(defn check-finished (transaction roadmap change)
   (match (move-condition change)
     (status-only (ok (do)))
-    (no-unfinished-work (check-unfinished-work connection roadmap))))
+    (no-unfinished-work (check-unfinished-work transaction roadmap))))
 
 (type check-unfinished-work
-  (fn ((ref connection) (ref roadmap))
+  (fn ((ref transaction) (ref roadmap))
     (result unit failure)))
 
-(defn check-unfinished-work (connection roadmap)
-  (let-try (snapshot (load-snapshot connection)
-            decisions (decisions-matching connection
+(defn check-unfinished-work (transaction roadmap)
+  (let-try (snapshot (current-snapshot transaction)
+            decisions (decisions-matching (ref (:connection transaction))
                                           (ref (->decision-filter
                                                  :roadmap-id (some (clone (:id roadmap)))
                                                  :status none
