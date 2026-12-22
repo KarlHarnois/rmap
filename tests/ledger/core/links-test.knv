@@ -1,0 +1,67 @@
+(use ledger/model ->dep decision-status dep-type kind
+                  status)
+
+(use ledger/core/links blocked-by child-ids-of links-of
+                       reach-of reaches-blocking
+                       reaches-raised-by)
+
+(use support/decisions decision-id-named)
+
+(use support/items blocking-reach blocks-dep child-of
+                   epic-item id-of snapshot-of work-item)
+
+(defn linked-snapshot ()
+  (assoc (snapshot-of (vec (epic-item "rm-epic")
+                           (child-of (open-item "rm-0001") "rm-epic")
+                           (child-of (open-item "rm-0002") "rm-epic"))
+                      (vec (blocks-dep "rm-0002" "rm-0001")
+                           (->dep :item (id-of "rm-0002")
+                                  :on (id-of "rm-epic")
+                                  :type dep-type/discovered-from)))
+         :decision-reaches (vec (assoc (blocking-reach "rm-d1"
+                                                       "rm-0002"
+                                                       decision-status/proposed)
+                                       :raised-by (some (id-of "rm-0001"))))))
+
+(defn open-item (id) (work-item id kind/build status/open))
+
+(defn id-names (ids)
+  (collect (map (iter ids)
+             (fn (id) (clone (:value id))))))
+
+(defn reach-names (reaches)
+  (collect (map (iter reaches)
+             (fn (reach)
+               (clone (:value (:decision reach)))))))
+
+(deftest an-epic-links-to-its-children-in-order
+  (let (links (links-of (ref (linked-snapshot))))
+    (assert (= (id-names (child-ids-of (ref links)
+                                       (ref (id-of "rm-epic"))))
+               (vec (str "rm-0001") (str "rm-0002"))))))
+
+(deftest only-a-blocking-dependency-blocks-an-item
+  (let (links (links-of (ref (linked-snapshot))))
+    (assert (= (id-names (blocked-by (ref links)
+                                     (ref (id-of "rm-0002"))))
+               (vec (str "rm-0001"))))))
+
+(deftest a-reach-is-found-by-its-decision
+  (let (links (links-of (ref (linked-snapshot))))
+    (assert (some? (reach-of (ref links)
+                             (ref (decision-id-named "rm-d1")))))
+    (assert (none? (reach-of (ref links)
+                             (ref (decision-id-named "rm-d2")))))))
+
+(deftest a-reach-is-found-by-its-raiser-and-by-the-item-it-blocks
+  (let (links (links-of (ref (linked-snapshot))))
+    (assert (= (reach-names (reaches-raised-by (ref links)
+                                               (ref (id-of "rm-0001"))))
+               (vec (str "rm-d1"))))
+    (assert (empty? (reaches-raised-by (ref links)
+                                       (ref (id-of "rm-0002")))))
+    (assert (= (reach-names (reaches-blocking (ref links)
+                                              (ref (id-of "rm-0002"))))
+               (vec (str "rm-d1"))))
+    (assert (empty? (reaches-blocking (ref links)
+                                      (ref (id-of "rm-0001")))))))

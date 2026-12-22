@@ -1,41 +1,46 @@
 (use ledger/model ->item-id kind status)
-(use ledger/core/item-scope covers? unfinished-covered)
+(use ledger/core/index index-of)
+(use ledger/core/item-scope covered-ids unfinished-items)
 (use support/items child-of epic-item snapshot-of work-item)
 
-(defn open-item ()
-  (work-item "rm-0001" kind/build status/open))
+(defn covered-names (id)
+  (collect (map (iter (covered-ids (ref (epic-with-child))
+                                   (ref (ids id))))
+                (fn (covered) (clone (:value covered))))))
+
+(defn epic-with-child ()
+  (index-of (ref (snapshot-of (vec (epic-item "rm-epic")
+                                   (child-of (open-item "rm-0001") "rm-epic")
+                                   (open-item "rm-0002"))
+                              (vec)))))
+
+(defn unfinished-names (status id)
+  (let (index (index-of (ref (snapshot-of
+                               (vec (work-item "rm-0001" kind/build status))
+                               (vec)))))
+    (collect (map (iter (unfinished-items (ref index)
+                                          (ref (ids id))))
+                  (fn (item) (clone (:value (:id item))))))))
 
 (defn ids (value)
   (vec (->item-id :value (str value))))
 
-(defn item-names (items)
-  (collect (map (iter items)
-             (fn (item) (clone (:value (:id item)))))))
+(defn open-item (id) (work-item id kind/build status/open))
 
-(deftest ids-cover-the-item-they-name
-  (assert (covers? (ref (open-item))
-                   (ref (ids "rm-0001")))))
+(deftest an-item-covers-itself-alone
+  (assert (= (covered-names "rm-0002")
+             (vec (str "rm-0002")))))
 
-(deftest ids-cover-the-children-of-the-epic-they-name
-  (assert (covers? (ref (child-of (open-item) "rm-epic"))
-                   (ref (ids "rm-epic")))))
+(deftest an-epic-covers-itself-and-its-children
+  (assert (= (covered-names "rm-epic")
+             (vec (str "rm-epic") (str "rm-0001")))))
 
-(deftest ids-do-not-cover-another-item
-  (assert (not (covers? (ref (open-item))
-                        (ref (ids "rm-0002"))))))
+(deftest an-open-item-is-unfinished
+  (assert (= (unfinished-names status/open "rm-0001")
+             (vec (str "rm-0001")))))
 
-(deftest ids-cover-the-unfinished-children-of-the-epic-they-name
-  (let (snapshot (snapshot-of (vec (epic-item "rm-epic")
-                                   (child-of (open-item) "rm-epic")
-                                   (work-item "rm-0002" kind/build status/open))
-                              (vec)))
-    (assert (= (item-names (unfinished-covered (ref snapshot)
-                                               (ref (ids "rm-epic"))))
-               (vec (str "rm-epic") (str "rm-0001"))))))
+(deftest a-merged-item-is-not-unfinished
+  (assert (empty? (unfinished-names status/merged "rm-0001"))))
 
-(deftest ids-cover-no-finished-item
-  (let (snapshot (snapshot-of (vec
-                                (work-item "rm-0001" kind/build status/merged))
-                              (vec)))
-    (assert (empty? (unfinished-covered (ref snapshot)
-                                        (ref (ids "rm-0001")))))))
+(deftest an-unknown-id-names-no-unfinished-item
+  (assert (empty? (unfinished-names status/open "rm-0009"))))

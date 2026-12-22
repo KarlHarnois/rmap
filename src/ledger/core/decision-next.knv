@@ -1,8 +1,7 @@
 (module
   "Builds the next entries for proposed decisions, with the notices about them sent to the manager, for rejected decisions awaiting a replan while they hold an unfinished item, with the replan notice on the replan line, and for settled decisions the manager has not read.")
 
-(use ledger/model decision-id decision-status roadmap
-                  snapshot)
+(use ledger/model decision-id decision-status roadmap)
 
 (use ledger/model/decisions decision decision-id-of
                             decision-option
@@ -13,6 +12,8 @@
 (use ledger/core/actions action next-action planned
                          planned-delivery)
 
+(use ledger/core/decision-statuses pending?)
+(use ledger/core/index ledger-index)
 (use ledger/core/manager-reads awaited-read-of)
 
 (use ledger/core/decision-replans notices-besides-replan
@@ -29,14 +30,14 @@
   :actions (vec next-action)
   :notices (vec decision-notice))
 
-(defn decision-entries (snapshot roadmap decisions)
-  (collect (map (iter (listed-in snapshot roadmap decisions))
-             (fn (decision) (entry-of snapshot roadmap decision)))))
+(defn decision-entries (index roadmap decisions)
+  (collect (map (iter (listed-in index roadmap decisions))
+             (fn (decision) (entry-of index roadmap decision)))))
 
-(defn listed-in (snapshot roadmap decisions)
+(defn listed-in (index roadmap decisions)
   (let (chosen (collect (map (filter (iter decisions)
                                (fn (decision)
-                                 (and (listed? snapshot decision)
+                                 (and (listed? index decision)
                                       (= (:roadmap-id decision)
                                          (:id roadmap)))))
                              clone)))
@@ -45,29 +46,33 @@
         (clone (:value (:created-at decision)))))
     chosen))
 
-(defn listed? (snapshot decision)
-  (not (empty? (listed-actions snapshot decision))))
+(defn listed? (index decision)
+  (not (empty? (listed-actions index decision))))
 
 (type entry-of
-  (fn ((ref snapshot)
+  (fn ((ref ledger-index)
        (ref roadmap)
        (ref decision))
     decision-next))
 
-(defn entry-of (snapshot roadmap decision)
+(defn entry-of (index roadmap decision)
   (->decision-next :decision (clone (decision-id-of decision))
                    :roadmap (clone roadmap)
                    :status (decision-status-of decision)
                    :title (clone (:title decision))
                    :options (clone (:options decision))
-                   :actions (listed-actions snapshot decision)
+                   :actions (listed-actions index decision)
                    :notices (notices-besides-replan decision)))
 
-(defn listed-actions (snapshot decision)
-  (match (decision-status-of decision)
-    (proposed (or-asked (delivery-actions decision) decision))
-    (rejected (with-replan (delivery-actions decision) snapshot decision))
-    (_ (delivery-actions decision))))
+(defn listed-actions (index decision)
+  (if (pending? (decision-status-of decision))
+    (pending-actions index decision)
+    (delivery-actions decision)))
+
+(defn pending-actions (index decision)
+  (if (= (decision-status-of decision) decision-status/proposed)
+    (or-asked (delivery-actions decision) decision)
+    (with-replan (delivery-actions decision) index decision)))
 
 (defn delivery-actions (decision)
   (match (awaited-read-of (ref (:delivery decision)))

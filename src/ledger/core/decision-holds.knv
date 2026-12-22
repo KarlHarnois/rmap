@@ -1,105 +1,103 @@
 (module
   "States which items a decision holds: while it is proposed or rejected, it holds the item that raised it and each item it blocks, directly or through its epic. Reads that one rule, over the items each decision reaches, from an item to the decisions that hold it, to those that block it and to those it raised, and from a decision to the unfinished items it holds. Refuses a move while a decision the item raised still holds it.")
 
-(use ledger/model decision-id decision-reach decision-status
-                  item item-id snapshot)
-
-(use ledger/core/item-scope covers? unfinished-covered)
+(use collections/lists distinct joined)
+(use ledger/model decision-id decision-reach item item-id)
 (use ledger/core/decision-ids sorted-ids)
+(use ledger/core/decision-statuses pending?)
+(use ledger/core/index ledger-index)
+(use ledger/core/item-scope covered-ids unfinished-items)
+
+(use ledger/core/links reach-of reaches-blocking
+                       reaches-raised-by)
+
 (use ledger/refusal proposal-refusal refusal)
 
 (export blocking-decisions check-raised-decisions-settled
         held-items holding-decisions)
 
-(defn holding-decisions (snapshot item)
-  (holding-ids (:decision-reaches snapshot)
-    (fn (reach) (reaches? reach item))))
-
-(type blocking-decisions
-  (fn ((ref snapshot) (ref item))
+(type holding-decisions
+  (fn ((ref ledger-index) (ref item))
     (vec decision-id)))
 
-(defn blocking-decisions (snapshot item)
-  (holding-ids (:decision-reaches snapshot)
-    (fn (reach) (blocks? reach item))))
+(defn holding-decisions (index item)
+  (pending-ids (joined (reaches-raised-by (ref (:links index))
+                                          (ref (:id item)))
+                       (blocking-reaches index item))))
+
+(type blocking-decisions
+  (fn ((ref ledger-index) (ref item))
+    (vec decision-id)))
+
+(defn blocking-decisions (index item)
+  (pending-ids (blocking-reaches index item)))
 
 (type check-raised-decisions-settled
   (fn ((ref (vec decision-reach)) (ref item))
     (result unit refusal)))
 
 (defn check-raised-decisions-settled (reaches item)
-  (let (holding (holding-ids reaches
-                  (fn (reach) (raised? reach item))))
+  (let (holding (pending-ids (reaches-raised-in reaches item)))
     (if (empty? holding)
       (ok (do))
       (err (refusal/proposal (proposal-refusal/decisions-pending holding))))))
 
-(defn held-items (snapshot decision-id)
-  (match (reach-named snapshot decision-id)
-    ((some reach) (items-held-by snapshot (ref reach)))
-    (none (vec))))
-
-(defn holding-ids (reaches links?)
-  (sorted-ids (collect (map (filter (iter reaches)
-                              (fn (reach)
-                                (and (holding? reach) (links? reach))))
-                            (fn (reach) (clone (:decision reach)))))))
-
-(type reach-named
-  (fn ((ref snapshot) (ref decision-id))
-    (option decision-reach)))
-
-(defn reach-named (snapshot decision-id)
-  (map-some (find (iter (:decision-reaches snapshot))
-              (fn (reach)
-                (= (ref (:decision reach)) decision-id)))
-            clone))
-
-(type items-held-by
-  (fn ((ref snapshot) (ref decision-reach))
+(type held-items
+  (fn ((ref ledger-index) (ref decision-id))
     (vec item)))
 
-(defn items-held-by (snapshot reach)
-  (let (covered (unfinished-covered snapshot (ref (named-ids reach))))
-    (collect (map (filter (iter covered)
-                    (fn (item) (holds? reach item)))
-                  clone))))
+(defn held-items (index decision)
+  (match (reach-of (ref (:links index)) decision)
+    ((some reach) (items-held-by index (ref reach)))
+    (none (vec))))
 
-(type named-ids
-  (fn ((ref decision-reach))
+(type blocking-reaches
+  (fn ((ref ledger-index) (ref item))
+    (vec decision-reach)))
+
+(defn blocking-reaches (index item)
+  (let (links (ref (:links index))
+        direct (reaches-blocking links (ref (:id item))))
+    (match (:parent item)
+      ((some epic) (joined direct (reaches-blocking links epic)))
+      (none direct))))
+
+(type reaches-raised-in
+  (fn ((ref (vec decision-reach)) (ref item))
+    (vec decision-reach)))
+
+(defn reaches-raised-in (reaches item)
+  (collect (map (filter (iter reaches)
+                  (fn (reach)
+                    (= (:raised-by reach)
+                       (some (clone (:id item))))))
+                clone)))
+
+(type pending-ids
+  (fn ((vec decision-reach))
+    (vec decision-id)))
+
+(defn pending-ids (reaches)
+  (sorted-ids (collect (map (filter (iter reaches)
+                              (fn (reach) (pending? (:status reach))))
+                            (fn (reach) (clone (:decision reach)))))))
+
+(type items-held-by
+  (fn ((ref ledger-index) (ref decision-reach))
+    (vec item)))
+
+(defn items-held-by (index reach)
+  (if (pending? (:status reach))
+    (unfinished-items index (ref (reached-ids index reach)))
+    (vec)))
+
+(type reached-ids
+  (fn ((ref ledger-index) (ref decision-reach))
     (vec item-id)))
 
-(defn named-ids (reach)
-  (let (ids (clone (:blocks reach)))
+(defn reached-ids (index reach)
+  (let (ids (covered-ids index (ref (:blocks reach))))
     (match (:raised-by reach)
       ((some raiser) (push! ids (clone raiser)))
       (none (do)))
-    ids))
-
-(defn holds? (reach item)
-  (and (holding? reach) (reaches? reach item)))
-
-(type holding?
-  (fn ((ref decision-reach)) bool))
-
-(defn holding? (reach)
-  (or (= (:status reach) decision-status/proposed)
-      (= (:status reach) decision-status/rejected)))
-
-(type reaches?
-  (fn ((ref decision-reach) (ref item))
-    bool))
-
-(defn reaches? (reach item)
-  (or (raised? reach item) (blocks? reach item)))
-
-(defn raised? (reach item)
-  (= (:raised-by reach)
-     (some (clone (:id item)))))
-
-(type blocks?
-  (fn ((ref decision-reach) (ref item))
-    bool))
-
-(defn blocks? (reach item)
-  (covers? item (ref (:blocks reach))))
+    (distinct (ref ids))))
