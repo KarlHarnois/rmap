@@ -1,16 +1,30 @@
 (module
   "Replaces a source item's proposals, their criteria and dependencies, and records the item each became.")
 
-(use ledger/sqlite/values int->sql optional-text->sql
-                          text->sql)
+(use ledger/sqlite/values int->sql optional-int->sql
+                          optional-text->sql text->sql)
+
+(use ledger/model/follow-ups decision-linked-to
+                             finding-linked-to)
 
 (use ledger/names case-name kind-names)
 (use ledger/sqlite/connection execute)
 (use ledger/sqlite/proposal-criteria insert-criteria)
 (use ledger/sqlite/proposal-deps insert-deps)
 
-(export delete-follow-ups insert-follow-ups
-        mark-created-item)
+(export mark-created-item replace-follow-ups)
+
+(defn replace-follow-ups (connection source follow-ups)
+  (let-try (_ (delete-follow-ups connection source))
+    (insert-follow-ups connection source follow-ups)))
+
+(defn mark-created-item (connection source proposal created)
+  (map-ok (execute connection
+                   "UPDATE item_proposals SET created_item_id = ?3 WHERE source_item_id = ?1 AND proposal_id = ?2"
+                   (ref (vec (text->sql (as-str (:value source)))
+                             (text->sql (as-str (:value proposal)))
+                             (text->sql (as-str (:value created))))))
+          (fn (_) (do))))
 
 (defn delete-follow-ups (connection source)
   (let-try (_ (execute
@@ -25,14 +39,6 @@
                        "DELETE FROM item_proposals WHERE source_item_id = ?1"
                        (ref (vec (text->sql (as-str (:value source)))))))
     (ok (do))))
-
-(defn mark-created-item (connection source proposal created)
-  (map-ok (execute connection
-                   "UPDATE item_proposals SET created_item_id = ?3 WHERE source_item_id = ?1 AND proposal_id = ?2"
-                   (ref (vec (text->sql (as-str (:value source)))
-                             (text->sql (as-str (:value proposal)))
-                             (text->sql (as-str (:value created))))))
-          (fn (_) (do))))
 
 (defn insert-follow-ups (connection source follow-ups)
   (loop (index 0)
@@ -49,20 +55,25 @@
       (insert-deps connection source follow-up))))
 
 (defn insert-proposal (connection source follow-up position)
-  (let (decision (ref (:decision follow-up)))
-    (map-ok (execute
-              connection
-              "INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, priority, description, decision_id, decision_option_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
-              (ref (vec (text->sql (as-str (:value source)))
-                        (text->sql (as-str (:value (:id follow-up))))
-                        (int->sql position)
-                        (text->sql (as-str (:title follow-up)))
-                        (text->sql (case-name kind-names (:kind follow-up)))
-                        (int->sql (:priority follow-up))
-                        (text->sql (as-str (:description follow-up)))
-                        (optional-text->sql (decision-id-text decision))
-                        (optional-text->sql (decision-option-text decision)))))
+  (let (decision (ref (decision-linked-to follow-up)))
+    (map-ok (execute connection
+                     "INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, priority, description, decision_id, decision_option_id, finding_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+                     (ref (vec
+                            (text->sql (as-str (:value source)))
+                            (text->sql (as-str (:value (:id follow-up))))
+                            (int->sql position)
+                            (text->sql (as-str (:title follow-up)))
+                            (text->sql (case-name kind-names (:kind follow-up)))
+                            (int->sql (:priority follow-up))
+                            (text->sql (as-str (:description follow-up)))
+                            (optional-text->sql (decision-id-text decision))
+                            (optional-text->sql (decision-option-text decision))
+                            (optional-int->sql (finding-number follow-up)))))
             (fn (_) (do)))))
+
+(defn finding-number (follow-up)
+  (map-some (finding-linked-to follow-up)
+    (fn (finding) (:value finding))))
 
 (defn decision-id-text (decision)
   (map-some (clone decision)

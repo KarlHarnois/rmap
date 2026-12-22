@@ -3,17 +3,16 @@
 
 (use collections/lists appended)
 
-(use ledger/api ->follow-up ->follow-up-decision named
-                parse-text)
+(use ledger/api ->follow-up-decision parse-text
+                proposal-link)
 
-(use json/value array field int->json json->int json->items
-                object text->json)
+(use json/value array field json->items object text->json)
 
 (use cli/documents check-object owner-prefixed present-field
                    text-field)
 
-(use cli/parsed-options parsed-each)
-(use cli/document-text-fields json->texts texts-field)
+(use cli/proposal-draft-json json->proposal-draft
+                             proposal-draft-entries)
 
 (export json->proposal-drafts proposal-add-document-shape)
 
@@ -27,20 +26,14 @@
     (json->drafts (ref items))))
 
 (defn proposal-shape ()
-  (object (vec (pair (str "id") (placeholder "<text>"))
-               (pair (str "title") (placeholder "<text>"))
-               (pair (str "kind") (placeholder "build"))
-               (pair (str "priority") (int->json 2))
-               (pair (str "description") (placeholder "<text>"))
-               (pair (str "criteria")
-                     (array (vec (placeholder "<text>"))))
-               (pair (str "after")
-                     (array (vec (placeholder "<proposal id or item id>"))))
-               (pair (str "decision")
-                     (object (vec (pair (str "id")
-                                        (placeholder "<decision id>"))
-                                  (pair (str "option_id")
-                                        (placeholder "<option id>"))))))))
+  (let (entries (proposal-draft-entries))
+    (push! entries
+           (pair (str "decision") (decision-shape)))
+    (object entries)))
+
+(defn decision-shape ()
+  (object (vec (pair (str "id") (text->json "<decision id>"))
+               (pair (str "option_id") (text->json "<option id>")))))
 
 (defn proposals-field (document)
   (let-try (found (ok-or (field document "proposals")
@@ -59,48 +52,14 @@
 
 (defn json->draft (value number)
   (let (owner (str "proposal " number))
-    (let-try (_ (check-object value (as-str owner))
-              id (text-field value "id" (as-str owner))
-              title (text-field value "title" (as-str owner))
-              kind (kind-field value (as-str owner))
-              priority (int-field value "priority" (as-str owner))
-              description (text-field value "description" (as-str owner))
-              criteria (required-texts-field value "criteria" (as-str owner))
-              after (texts-field value "after" (as-str owner))
-              key (parse-text id)
-              targets (parsed-each after parse-text)
-              decision (decision-field value (as-str owner)))
-      (ok (->follow-up :id key
-                       :title title
-                       :kind kind
-                       :priority priority
-                       :description description
-                       :criteria criteria
-                       :after targets
-                       :decision decision
-                       :created-item none)))))
-
-(defn int-field (value key owner)
-  (ok-or (then-some (field value key)
-           (fn (found) (json->int (ref found))))
-         (str owner " needs \"" key "\" as a whole number")))
-
-(defn kind-field (value owner)
-  (let-try (text (text-field value "kind" owner))
-    (map-err (named (as-str text))
-      (fn (_)
-        (str owner
-             " needs \"kind\" as one of epic, research, design or build")))))
-
-(defn required-texts-field (value key owner)
-  (match (present-field value key)
-    ((some found) (json->texts (ref found) key owner))
-    (none (err (str owner " needs \"" key "\" as a list of texts")))))
+    (let-try (draft (json->proposal-draft value (as-str owner))
+              link (decision-field value (as-str owner)))
+      (ok (assoc draft :linked-to link)))))
 
 (defn decision-field (value owner)
   (match (present-field value "decision")
     ((some found) (json->decision (ref found) owner))
-    (none (ok none))))
+    (none (ok proposal-link/unlinked))))
 
 (defn json->decision (value owner)
   (let-try (_ (check-object (ref value) (str owner " decision"))
@@ -110,6 +69,5 @@
                                      (as-str (str owner " decision")))
             chosen (owner-prefixed (parse-text option)
                                    (as-str (str owner " decision"))))
-    (ok (some (->follow-up-decision :decision decision :option chosen)))))
-
-(defn placeholder (text) (text->json text))
+    (ok (proposal-link/to-decision (->follow-up-decision :decision decision
+                                                         :option chosen)))))

@@ -1,11 +1,13 @@
 (module
-  "Decides whether a finding may take an outcome: who decides it, why, whether its kind lets that decider waive it, and whether the pull request's head moved past its review for a fold.")
+  "Decides whether a finding may take an outcome: who decides it, why, whether its kind lets that decider waive it or turn it into a follow-up, and whether the pull request's head moved past its review for a fold.")
 
 (use ledger/model session)
 (use ledger/model/findings finding finding-kind)
 (use ledger/model/pull-requests head)
 (use ledger/core/located-findings located-finding)
-(use ledger/model/decided-findings finding-decision)
+
+(use ledger/model/decided-findings finding-decision
+                                   requested-outcome-kind)
 
 (use ledger/model/finding-outcomes ->finding-outcome
                                    decider-kind
@@ -32,16 +34,17 @@
     (result finding-decider refusal)))
 
 (defn approved-decider (request located manager authority current-head)
-  (let-try (_ (check-reason (ref (:reason request)))
-            decider (decider-of (ref (:by request)) manager authority)
-            _ (check-waiver (:outcome request)
-                            (ref (:finding located))
-                            (ref decider))
-            _ (check-fold (:outcome request) located current-head))
-    (ok decider)))
+  (let (kind (requested-outcome-kind (ref (:outcome request))))
+    (let-try (_ (check-reason (ref (:reason request)))
+              decider (decider-of (ref (:by request)) manager authority)
+              _ (check-blocking kind
+                                (ref (:finding located))
+                                (ref decider))
+              _ (check-fold kind located current-head))
+      (ok decider))))
 
 (defn outcome-of (request decider now)
-  (->finding-outcome :kind (:outcome request)
+  (->finding-outcome :kind (requested-outcome-kind (ref (:outcome request)))
                      :reason (clone (:reason request))
                      :decider decider
                      :at now))
@@ -77,16 +80,22 @@
     (user (ok (user-decider)))
     (manager (refused finding-refusal/decider-not-named))))
 
-(type check-waiver
+(type check-blocking
   (fn (outcome-kind (ref finding) (ref finding-decider))
     (result unit refusal)))
 
-(defn check-waiver (outcome finding decider)
-  (if (and (= outcome outcome-kind/waived)
-           (= (:kind finding) finding-kind/blocking)
+(defn check-blocking (outcome finding decider)
+  (if (and (= (:kind finding) finding-kind/blocking)
            (not= (:kind decider) decider-kind/user))
-    (refused (finding-refusal/blocking-waived-by-manager (clone (:id finding))))
+    (check-manager-outcome outcome finding)
     (ok (do))))
+
+(defn check-manager-outcome (outcome finding)
+  (match outcome
+    (folded (ok (do)))
+    (follow-up (refused (finding-refusal/blocking-follow-up-by-manager (clone (:id
+                                                                                finding)))))
+    (waived (refused (finding-refusal/blocking-waived-by-manager (clone (:id finding)))))))
 
 (type check-fold
   (fn (outcome-kind (ref located-finding) (ref head))
