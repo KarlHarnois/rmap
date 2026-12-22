@@ -1,0 +1,65 @@
+(module
+  "Decides what the manager's read of a ruling and a notice of it sent to the manager change.")
+
+(use ledger/core/decided ->decided change decided
+                         nothing-changed stored-record)
+
+(use ledger/core/manager-reads first-read noticed
+                               unlisted-delivery)
+
+(use ledger/core/rulings existing-ruling)
+
+(use ledger/event-declaration change-event
+                              event-declaration)
+
+(use ledger/model session)
+(use ledger/model/deliveries delivery)
+(use ledger/model/events event-stamp)
+(use ledger/model/rulings ruling ruling-id)
+(use ledger/refusal refusal)
+(use ledger/ruling-events ruling-notified ruling-read)
+
+(export decide-ruling-notice decide-ruling-read)
+
+(type decide-ruling-read
+  (fn ((ref (vec ruling))
+       (ref ruling-id)
+       (ref session)
+       (ref event-stamp))
+    (result (decided ruling) refusal)))
+
+(defn decide-ruling-read (rulings id reader stamp)
+  (let-try (before (existing-ruling rulings id))
+    (ok (match (first-read (ref (:delivery before))
+                           reader
+                           (ref (:at stamp)))
+          ((some delivery)
+           (updated-ruling (ref (ruling-read)) before delivery))
+          (none (nothing-changed before))))))
+
+(type decide-ruling-notice
+  (fn ((ref (vec ruling))
+       (ref ruling-id)
+       (ref session)
+       (ref event-stamp))
+    (result (decided ruling) refusal)))
+
+(defn decide-ruling-notice (rulings id notified stamp)
+  (let-try (before (existing-ruling rulings id)
+            delivery (noticed (ref (:delivery before))
+                              (unlisted-delivery (ref (:id before)))
+                              notified
+                              (ref (:at stamp))))
+    (ok (updated-ruling (ref (ruling-notified)) before delivery))))
+
+(type updated-ruling
+  (fn ((ref (event-declaration ruling)) ruling delivery)
+    (decided ruling)))
+
+(defn updated-ruling (declaration before delivery)
+  (let (after (assoc (clone before) :delivery delivery))
+    (->decided :changes (vec (change/update :before (stored-record/ruling (clone
+                                                                            before))
+                                            :after (stored-record/ruling (clone after))))
+               :events (vec (change-event declaration (ref before) (ref after)))
+               :reply after)))

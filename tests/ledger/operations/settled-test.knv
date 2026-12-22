@@ -1,62 +1,43 @@
-(use ledger/model/decisions decision-id-of)
-(use ledger/operations/settled read-settled)
-(use support/decisions mark-status proposed-id)
-(use support/item-drafts research research-in)
+(use ledger/model ->roadmap-id)
 
-(use support/ledger ledger-with-two-roadmaps
-                    other-roadmap-name roadmap-name)
+(use ledger/operations/settled ->settled-facts
+                               decide-settled)
 
-(use support/ledger-reads refusal-code-of)
-(use support/rulings added-ruling superseding-ruling)
+(use support/decided refused-message)
+(use support/factories/decisions a-decision)
+(use support/items roadmap-of)
 (use support/references roadmap-name-of)
+(use support/rulings ruling-id-of sample-ruling)
 
-(defn decision-ids (decisions)
-  (collect (map (iter decisions)
-             (fn (decision)
-               (clone (decision-id-of decision))))))
+(defn facts ()
+  (->settled-facts
+    :roadmaps (vec (assoc (roadmap-of "rm-road" "boss")
+                          :name (roadmap-name-of "road")))
+    :accepted (vec (a-decision)
+                   (assoc (a-decision) :roadmap-id (elsewhere)))
+    :rulings (vec (sample-ruling none)
+                  (assoc (sample-ruling none)
+                         :superseded-by (some (ruling-id-of "rm-r002")))
+                  (assoc (sample-ruling none) :roadmap-id (elsewhere)))))
 
-(defn ruling-ids (rulings)
-  (collect (map (iter rulings)
-             (fn (ruling) (clone (:id ruling))))))
+(defn elsewhere ()
+  (->roadmap-id :value (str "rm-other")))
 
-(deftest settled-holds-accepted-decisions-and-live-rulings
-  (let (settings (ledger-with-two-roadmaps "settled-default")
-        accepted (proposed-id (ref settings))
-        proposed (proposed-id (ref settings))
-        item (research (ref settings))
-        target (added-ruling (ref settings) (clone item))
-        successor (superseding-ruling (ref settings)
-                                      (clone item)
-                                      (clone (:id target)))
-        elsewhere (research-in (ref settings) other-roadmap-name)
-        other (added-ruling (ref settings) (clone elsewhere))
-        _ (mark-status (ref settings) (ref accepted) "accepted")
-        settled (unwrap-ok (read-settled (ref settings) none)))
-    (assert (= (decision-ids (:decisions settled))
-               (vec (clone accepted))))
-    (assert (= (ruling-ids (:rulings settled))
-               (vec (clone (:id successor))
-                    (clone (:id other)))))
-    (assert (not (contains? (decision-ids (:decisions settled))
-                            (clone proposed))))))
+(deftest settled-holds-every-accepted-decision-and-live-ruling
+  (let (settled (:reply (unwrap-ok (decide-settled (ref (facts))
+                                                   (ref none)))))
+    (assert (= (len (:decisions settled)) 2))
+    (assert (= (len (:rulings settled)) 2))))
 
-(deftest settled-narrows-to-a-roadmap
-  (let (settings (ledger-with-two-roadmaps "settled-roadmap")
-        accepted (proposed-id (ref settings))
-        item (research (ref settings))
-        _ (added-ruling (ref settings) (clone item))
-        elsewhere (research-in (ref settings) other-roadmap-name)
-        _ (added-ruling (ref settings) (clone elsewhere))
-        _ (mark-status (ref settings) (ref accepted) "accepted")
-        settled (unwrap-ok (read-settled (ref settings)
-                                         (some (roadmap-name-of
-                                                 roadmap-name)))))
+(deftest settled-narrows-to-the-named-roadmap
+  (let (settled (:reply (unwrap-ok (decide-settled (ref (facts))
+                                                   (ref (some (roadmap-name-of
+                                                                "road")))))))
     (assert (= (len (:decisions settled)) 1))
     (assert (= (len (:rulings settled)) 1))))
 
 (deftest settled-refuses-an-unknown-roadmap
-  (let (settings (ledger-with-two-roadmaps "settled-no-roadmap"))
-    (assert (= (refusal-code-of (read-settled (ref settings)
-                                              (some (roadmap-name-of
-                                                      "nowhere"))))
-               (some (str "roadmap-not-found"))))))
+  (assert (= (refused-message (decide-settled (ref (facts))
+                                              (ref (some (roadmap-name-of
+                                                           "nowhere")))))
+             "no roadmap is named nowhere")))

@@ -1,174 +1,111 @@
-(use ledger/model ->item-id ->session)
-(use ledger/model/deliveries delivery)
-(use ledger/core/manager-reads due-to)
-(use ledger/model/events event-type)
+(use ledger/core/decided change stored-record)
+(use ledger/core/rulings ->ruling-query ruling-visibility)
+(use ledger/model ->timestamp kind status)
+(use ledger/model/events ->event-stamp event-type)
 
-(use ledger/operations/rulings add-ruling list-rulings
-                               show-ruling)
+(use ledger/operations/rulings ->new-ruling-facts
+                               ->ruling-facts
+                               decide-new-ruling
+                               decide-ruling-list
+                               decide-shown-ruling)
 
-(use ledger/operations/items show-item)
-(use ledger/core/rulings ruling-visibility)
-(use support/item-drafts research research-in)
-
-(use support/ledger ledger-with-two-roadmaps
-                    other-roadmap-name roadmap-name
-                    scratch-ledger)
-
-(use support/ledger-reads all-events refusal-code-of)
-
-(use support/rulings added-ruling ruling-draft-for
-                     ruling-id-of superseding-ruling)
-
+(use support/decided refused-message)
+(use support/items id-of roadmap-of snapshot-of work-item)
 (use support/references actor-of roadmap-name-of)
 
-(defn ids (rulings)
-  (collect (map (iter rulings)
-             (fn (ruling) (clone (:id ruling))))))
+(use support/rulings ruling-draft-for ruling-id-of
+                     sample-ruling)
 
-(deftest a-ruling-records-its-item-question-choice-and-reason
-  (let (settings (scratch-ledger "ruling-add")
-        item (research (ref settings))
-        detail (unwrap-ok (show-item (ref settings) (clone item)))
-        made (added-ruling (ref settings) (clone item)))
-    (assert (= (:item made) item))
-    (assert (= (:roadmap-id made)
-               (:roadmap-id (:item detail))))
-    (assert (= (:question made) (str "Which store?")))
-    (assert (= (:choice made) (str "Postgres")))
-    (assert (= (:reason made) (str "It already runs")))
+(defn refusal-of (item supersedes rulings)
+  (refused-message (decide-new-ruling (ref (new-ruling-facts rulings))
+                                      (ref (draft-on item supersedes))
+                                      (ref (stamp)))))
+
+(defn listed-count (roadmap item visibility)
+  (len (:reply (unwrap-ok (decide-ruling-list
+                            (ref (facts (vec (superseded))))
+                            (ref (->ruling-query :roadmap roadmap
+                                                 :item item
+                                                 :visibility visibility)))))))
+
+(defn new-ruling-facts (rulings)
+  (->new-ruling-facts :known (facts rulings)
+                      :free-id (ruling-id-of "rm-r009")))
+
+(defn facts (rulings)
+  (->ruling-facts
+    :ledger (assoc (snapshot-of (vec
+                                  (work-item "rm-0001" kind/build status/open))
+                                (vec))
+                   :roadmaps (vec (assoc (roadmap-of "rm-road" "boss")
+                                         :name (roadmap-name-of "road"))))
+    :rulings rulings))
+
+(defn superseded ()
+  (assoc (sample-ruling none)
+         :superseded-by (some (ruling-id-of "rm-r002"))))
+
+(defn draft-on (item supersedes)
+  (ruling-draft-for (id-of item) "q" "c" "r" supersedes))
+
+(defn stamp ()
+  (->event-stamp :at (->timestamp :value (str "2026-03-03T00:00:00Z"))
+                 :actor (actor-of "tester")))
+
+(deftest a-new-ruling-is-inserted-with-one-event
+  (let (outcome (unwrap-ok (decide-new-ruling (ref (new-ruling-facts (vec)))
+                                              (ref (draft-on "rm-0001" none))
+                                              (ref (stamp))))
+        made (clone (:reply outcome)))
+    (assert (= (:id made) (ruling-id-of "rm-r009")))
     (assert (= (:ruled-by made) (actor-of "tester")))
-    (assert (none? (:supersedes made)))
-    (assert (none? (:superseded-by made)))))
+    (assert (= (:changes outcome)
+               (vec (change/insert (stored-record/ruling made)))))
+    (assert (= (len (:events outcome)) 1))
+    (assert (= (:type (unwrap (first (:events outcome))))
+               event-type/ruling-recorded))))
 
-(deftest a-ruling-records-one-event-on-its-item
-  (let (settings (scratch-ledger "ruling-event")
-        item (research (ref settings))
-        before (len (unwrap-ok (all-events (ref settings))))
-        _made (added-ruling (ref settings) (clone item))
-        events (unwrap-ok (all-events (ref settings)))
-        event (unwrap (last events)))
-    (assert (= (len events) (inc before)))
-    (assert (= (:type event) event-type/ruling-recorded))
-    (assert (= (:item-id event) (some item)))
-    (assert (none? (:decision-id event)))))
+(deftest a-missing-item-is-refused-before-a-missing-target
+  (assert (= (refusal-of "rm-ffff"
+                         (some (ruling-id-of "rm-eeee"))
+                         (vec))
+             "no item has the id rm-ffff")))
 
-(deftest a-ruling-on-a-missing-item-is-refused
-  (let (settings (scratch-ledger "ruling-no-item"))
-    (assert (= (refusal-code-of (add-ruling (ref settings)
-                                            (ruling-draft-for
-                                              (->item-id :value (str "rm-ffff"))
-                                              "q" "c" "r"
-                                              none)))
-               (some (str "item-not-found"))))))
+(deftest a-missing-target-is-refused
+  (assert (= (refusal-of "rm-0001"
+                         (some (ruling-id-of "rm-eeee"))
+                         (vec))
+             "no ruling has the id rm-eeee")))
 
-(deftest superseding-records-both-links
-  (let (settings (scratch-ledger "ruling-supersede")
-        item (research (ref settings))
-        target (added-ruling (ref settings) (clone item))
-        successor (superseding-ruling (ref settings)
-                                      (clone item)
-                                      (clone (:id target))))
-    (assert (= (:supersedes successor)
-               (some (clone (:id target)))))
-    (assert (= (:superseded-by (unwrap-ok (show-ruling (ref settings)
-                                                       (clone (:id target)))))
-               (some (clone (:id successor)))))))
+(deftest a-superseded-target-is-refused
+  (assert (= (refusal-of "rm-0001"
+                         (some (ruling-id-of "rm-r001"))
+                         (vec (superseded)))
+             "the ruling rm-r001 is already superseded")))
 
-(deftest superseding-a-missing-ruling-is-refused
-  (let (settings (scratch-ledger "ruling-supersede-missing")
-        item (research (ref settings)))
-    (assert (= (refusal-code-of (add-ruling (ref settings)
-                                            (ruling-draft-for
-                                              (clone item)
-                                              "q" "c" "r"
-                                              (some (ruling-id-of "rm-ffff")))))
-               (some (str "ruling-not-found"))))))
+(deftest a-list-hides-a-superseded-ruling-unless-all
+  (assert (= (listed-count none none ruling-visibility/live) 0))
+  (assert (= (listed-count none none ruling-visibility/all) 1)))
 
-(deftest superseding-a-superseded-ruling-is-refused
-  (let (settings (scratch-ledger "ruling-supersede-twice")
-        item (research (ref settings))
-        target (added-ruling (ref settings) (clone item))
-        _ (superseding-ruling (ref settings)
-                              (clone item)
-                              (clone (:id target))))
-    (assert (= (refusal-code-of (add-ruling (ref settings)
-                                            (ruling-draft-for
-                                              (clone item)
-                                              "q" "c" "r"
-                                              (some (clone (:id target))))))
-               (some (str "ruling-superseded"))))))
+(deftest a-list-narrows-to-a-roadmap-and-an-item
+  (assert (= (listed-count (some (roadmap-name-of "road"))
+                           (some (id-of "rm-0001"))
+                           ruling-visibility/all)
+             1)))
 
-(deftest the-list-hides-superseded-rulings-unless-all
-  (let (settings (scratch-ledger "ruling-list")
-        item (research (ref settings))
-        target (added-ruling (ref settings) (clone item))
-        successor (superseding-ruling (ref settings)
-                                      (clone item)
-                                      (clone (:id target)))
-        live (unwrap-ok (list-rulings (ref settings)
-                                      none none
-                                      ruling-visibility/live))
-        all (unwrap-ok (list-rulings (ref settings)
-                                     none none
-                                     ruling-visibility/all)))
-    (assert (= (ids (ref live))
-               (vec (clone (:id successor)))))
-    (assert (= (ids (ref all))
-               (vec (clone (:id target))
-                    (clone (:id successor)))))))
+(deftest a-list-names-an-unknown-roadmap-before-an-unknown-item
+  (assert (= (refused-message (decide-ruling-list (ref (facts (vec)))
+                                                  (ref (->ruling-query
+                                                         :roadmap (some (roadmap-name-of
+                                                                          "nowhere"))
+                                                         :item (some (id-of "rm-ffff"))
+                                                         :visibility ruling-visibility/all))))
+             "no roadmap is named nowhere")))
 
-(deftest the-list-narrows-to-a-roadmap-and-an-item
-  (let (settings (ledger-with-two-roadmaps "ruling-list-narrow")
-        here (research (ref settings))
-        elsewhere (research-in (ref settings) other-roadmap-name)
-        made (added-ruling (ref settings) (clone here))
-        _ (added-ruling (ref settings) (clone elsewhere))
-        by-roadmap (unwrap-ok (list-rulings (ref settings)
-                                            (some (roadmap-name-of
-                                                    roadmap-name))
-                                            none
-                                            ruling-visibility/live))
-        by-item (unwrap-ok (list-rulings (ref settings)
-                                         none
-                                         (some (clone here))
-                                         ruling-visibility/live)))
-    (assert (= (ids (ref by-roadmap))
-               (vec (clone (:id made)))))
-    (assert (= (ids (ref by-item))
-               (vec (clone (:id made)))))))
-
-(deftest listing-an-unknown-roadmap-is-refused
-  (let (settings (scratch-ledger "ruling-list-no-roadmap"))
-    (assert (= (refusal-code-of (list-rulings (ref settings)
-                                              (some (roadmap-name-of "nowhere"))
-                                              none
-                                              ruling-visibility/live))
-               (some (str "roadmap-not-found"))))))
-
-(deftest listing-an-unknown-item-is-refused
-  (let (settings (scratch-ledger "ruling-list-no-item"))
-    (assert (= (refusal-code-of (list-rulings (ref settings)
-                                              none
-                                              (some (->item-id :value (str "rm-ffff")))
-                                              ruling-visibility/live))
-               (some (str "item-not-found"))))))
-
-(deftest showing-a-missing-ruling-is-refused
-  (let (settings (scratch-ledger "ruling-show-missing"))
-    (assert (= (refusal-code-of (show-ruling (ref settings)
-                                             (ruling-id-of "rm-ffff")))
-               (some (str "ruling-not-found"))))))
-
-(deftest a-superseding-ruling-waits-for-the-roadmaps-manager-to-read-it
-  (let (settings (scratch-ledger "ruling-delivery")
-        item (research (ref settings))
-        first (added-ruling (ref settings) (clone item))
-        second (superseding-ruling (ref settings)
-                                   (clone item)
-                                   (clone (:id first))))
-    (assert (= (:delivery first) delivery/not-due))
-    (assert (= (:delivery second)
-               (due-to (ref (->session :name (str "manager"))))))
-    (assert (= (:delivery (unwrap-ok (show-ruling (ref settings)
-                                                  (clone (:id second)))))
-               (due-to (ref (->session :name (str "manager"))))))))
+(deftest showing-a-ruling-changes-nothing
+  (let (outcome (unwrap-ok (decide-shown-ruling (ref (vec (sample-ruling none)))
+                                                (ref (ruling-id-of
+                                                       "rm-r001")))))
+    (assert (= (:reply outcome) (sample-ruling none)))
+    (assert (empty? (:changes outcome)))
+    (assert (empty? (:events outcome)))))

@@ -1,0 +1,67 @@
+(module
+  "Declares the `rulings` table and turns each of its rows, with its item's roadmap and its successor, into a ruling.")
+
+(use ledger/core/columns cell)
+(use ledger/core/ruling-columns ruling-columns ruling-key)
+(use ledger/model/item-ids text->item-id text->roadmap-id)
+(use ledger/model/items text->timestamp)
+(use ledger/model/references text->command-actor)
+(use ledger/model/rulings ->ruling ruling text->ruling-id)
+(use ledger/sqlite/connection database-error)
+
+(use ledger/sqlite/named-cells optional-text-named
+                               text-named)
+
+(use ledger/sqlite/deliveries cells->delivery)
+
+(use ledger/sqlite/tables ->derived-column ->table
+                          select-rows table)
+
+(export all-rulings ruling-table)
+
+(defn all-rulings (connection)
+  (select-rows connection (ref (ruling-table))))
+
+(type ruling-table
+  (fn () (table ruling)))
+
+(defn ruling-table ()
+  (->table :name (str "rulings")
+           :key (ruling-key)
+           :columns (ruling-columns)
+           :derived (vec (->derived-column :name (str "roadmap_id")
+                                           :expression (str "(SELECT items.roadmap_id FROM items WHERE items.id = rulings.item_id)"))
+                         (->derived-column :name (str "superseded_by")
+                                           :expression (str "(SELECT successors.id FROM rulings successors WHERE successors.supersedes_id = rulings.id)")))
+           :order (str "created_at, rowid")
+           :row->record row->ruling))
+
+(type row->ruling
+  (fn ((ref (vec (pair string cell))))
+    (result ruling database-error)))
+
+(defn row->ruling (cells)
+  (let-try (id (text-named cells "id")
+            item (text-named cells "item_id")
+            roadmap (text-named cells "roadmap_id")
+            question (text-named cells "question")
+            choice (text-named cells "choice")
+            reason (text-named cells "reason")
+            supersedes (optional-text-named cells "supersedes_id")
+            superseded-by (optional-text-named cells "superseded_by")
+            ruled-by (text-named cells "ruled_by")
+            created-at (text-named cells "created_at")
+            deliver-to (optional-text-named cells "deliver_to")
+            read-at (optional-text-named cells "read_at")
+            notified-at (optional-text-named cells "notified_at"))
+    (ok (->ruling :id (text->ruling-id id)
+                  :item (text->item-id item)
+                  :roadmap-id (text->roadmap-id roadmap)
+                  :question question
+                  :choice choice
+                  :reason reason
+                  :supersedes (map-some supersedes text->ruling-id)
+                  :superseded-by (map-some superseded-by text->ruling-id)
+                  :ruled-by (text->command-actor ruled-by)
+                  :delivery (cells->delivery deliver-to read-at notified-at)
+                  :created-at (text->timestamp created-at)))))

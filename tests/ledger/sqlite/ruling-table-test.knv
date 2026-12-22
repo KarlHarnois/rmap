@@ -1,0 +1,59 @@
+(use ledger/operations/transaction connect)
+(use ledger/sqlite/ruling-table all-rulings ruling-table)
+(use ledger/sqlite/tables update-row)
+(use support/item-drafts research)
+(use support/ledger scratch-ledger session-named)
+
+(use support/rulings added-ruling notify-ruling read-ruling
+                     superseding-ruling)
+
+(defn stored-rulings (settings)
+  (unwrap-ok (all-rulings (ref (unwrap-ok (connect settings))))))
+
+(deftest a-ruling-reads-back-as-it-was-inserted
+  (let (settings (scratch-ledger "ruling-table-insert")
+        made (added-ruling (ref settings)
+                           (research (ref settings))))
+    (assert (= (stored-rulings (ref settings))
+               (vec made)))))
+
+(deftest a-row-names-its-successor-and-reads-oldest-first
+  (let (settings (scratch-ledger "ruling-table-successor")
+        item (research (ref settings))
+        target (added-ruling (ref settings) (clone item))
+        successor (superseding-ruling (ref settings)
+                                      (clone item)
+                                      (clone (:id target)))
+        superseded (assoc (clone target)
+                          :superseded-by (some (clone (:id successor)))))
+    (assert (= (stored-rulings (ref settings))
+               (vec superseded successor)))))
+
+(deftest an-update-stores-each-delivery-the-manager-is-given
+  (let (settings (scratch-ledger "ruling-table-delivery")
+        item (research (ref settings))
+        target (added-ruling (ref settings) (clone item))
+        successor (superseding-ruling (ref settings)
+                                      (clone item)
+                                      (clone (:id target)))
+        notified (unwrap-ok (notify-ruling (ref settings)
+                                           (clone (:id successor))
+                                           (session-named "manager"))))
+    (assert (= (last (stored-rulings (ref settings)))
+               (some (ref notified))))
+    (let (read (unwrap-ok (read-ruling (ref settings)
+                                       (clone (:id successor))
+                                       (session-named "manager"))))
+      (assert (= (last (stored-rulings (ref settings)))
+                 (some (ref read)))))))
+
+(deftest an-update-of-an-unmoved-record-writes-no-row
+  (let (settings (scratch-ledger "ruling-table-unmoved")
+        made (added-ruling (ref settings)
+                           (research (ref settings)))
+        connection (unwrap-ok (connect (ref settings))))
+    (assert (= (unwrap-ok (update-row (ref connection)
+                                      (ref (ruling-table))
+                                      (ref made)
+                                      (ref made)))
+               0))))

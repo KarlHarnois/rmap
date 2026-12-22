@@ -1,0 +1,85 @@
+(use ledger/core/decided change stored-record)
+(use ledger/core/manager-reads due-to)
+(use ledger/model ->session ->timestamp)
+
+(use ledger/model/deliveries ->awaited-read ->manager-read
+                             delivery notice)
+
+(use ledger/model/events ->event-stamp event-type)
+
+(use ledger/operations/ruling-deliveries decide-ruling-notice
+                                         decide-ruling-read)
+
+(use support/decided refused-message)
+(use support/references actor-of)
+(use support/rulings ruling-id-of sample-ruling)
+
+(defn unread-ruling ()
+  (assoc (sample-ruling (some (ruling-id-of "rm-r000")))
+         :delivery (due-to (ref (manager)))))
+
+(defn manager ()
+  (->session :name (str "boss")))
+
+(defn stamp ()
+  (->event-stamp :at (now) :actor (actor-of "tester")))
+
+(defn now ()
+  (->timestamp :value (str "2026-03-03T00:00:00Z")))
+
+(deftest the-managers-read-updates-the-ruling-and-records-one-event
+  (let (before (unread-ruling)
+        after (assoc (unread-ruling)
+                     :delivery (delivery/read (->manager-read
+                                                :session (manager)
+                                                :at (now)
+                                                :notice notice/unsent)))
+        outcome (unwrap-ok (decide-ruling-read (ref (vec (unread-ruling)))
+                                               (ref (:id before))
+                                               (ref (manager))
+                                               (ref (stamp)))))
+    (assert (= (:changes outcome)
+               (vec (change/update :before (stored-record/ruling before)
+                                   :after (stored-record/ruling (clone
+                                                                  after))))))
+    (assert (= (len (:events outcome)) 1))
+    (assert (= (:type (unwrap (first (:events outcome))))
+               event-type/ruling-read))
+    (assert (= (:reply outcome) after))))
+
+(deftest another-sessions-read-changes-nothing
+  (let (ruling (unread-ruling)
+        outcome (unwrap-ok (decide-ruling-read (ref (vec (unread-ruling)))
+                                               (ref (:id ruling))
+                                               (ref (->session :name (str "worker")))
+                                               (ref (stamp)))))
+    (assert (empty? (:changes outcome)))
+    (assert (empty? (:events outcome)))
+    (assert (= (:reply outcome) ruling))))
+
+(deftest reading-an-unknown-ruling-is-refused
+  (assert (= (refused-message (decide-ruling-read (ref (vec (unread-ruling)))
+                                                  (ref (ruling-id-of "rm-ffff"))
+                                                  (ref (manager))
+                                                  (ref (stamp))))
+             "no ruling has the id rm-ffff")))
+
+(deftest a-notice-updates-the-ruling-and-records-one-event
+  (let (ruling (unread-ruling)
+        outcome (unwrap-ok (decide-ruling-notice (ref (vec (unread-ruling)))
+                                                 (ref (:id ruling))
+                                                 (ref (manager))
+                                                 (ref (stamp)))))
+    (assert (= (:delivery (:reply outcome))
+               (delivery/unread (->awaited-read :manager (manager)
+                                                :notice (notice/sent (now))))))
+    (assert (= (len (:changes outcome)) 1))
+    (assert (= (:type (unwrap (first (:events outcome))))
+               event-type/ruling-notified))))
+
+(deftest a-notice-of-a-ruling-no-one-waits-for-is-refused
+  (let (ruling (sample-ruling none))
+    (assert (err? (decide-ruling-notice (ref (vec (sample-ruling none)))
+                                        (ref (:id ruling))
+                                        (ref (manager))
+                                        (ref (stamp)))))))

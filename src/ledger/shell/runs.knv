@@ -1,0 +1,83 @@
+(module
+  "Runs one command: loads the facts it decides from, calls its decide function, and applies the changes and records the events that function gives, in one transaction.")
+
+(use ledger/core/decided decided)
+(use ledger/failure failure)
+(use ledger/model/events event-draft event-stamp)
+
+(use ledger/operations/transaction in-read-transaction
+                                   in-transaction record
+                                   resolved-settings
+                                   transaction)
+
+(use ledger/refusal refusal)
+(use ledger/sqlite/changes apply-changes)
+(use ledger/sqlite/connection connection)
+
+(export run-read run-write)
+
+(type run-write
+  (where (facts reply)
+    (fn ((ref resolved-settings)
+         (fn ((ref connection))
+           (result facts failure))
+         (fn ((ref facts) (ref event-stamp))
+           (result (decided reply) refusal)))
+      (result reply failure))))
+
+(defn run-write (settings load decide)
+  (in-transaction settings
+    (fn (transaction) (decided-reply transaction load decide))))
+
+(type run-read
+  (where (facts reply)
+    (fn ((ref resolved-settings)
+         (fn ((ref connection))
+           (result facts failure))
+         (fn ((ref facts) (ref event-stamp))
+           (result (decided reply) refusal)))
+      (result reply failure))))
+
+(defn run-read (settings load decide)
+  (in-read-transaction settings
+    (fn (transaction) (decided-reply transaction load decide))))
+
+(type decided-reply
+  (where (facts reply)
+    (fn ((ref transaction)
+         (fn ((ref connection))
+           (result facts failure))
+         (fn ((ref facts) (ref event-stamp))
+           (result (decided reply) refusal)))
+      (result reply failure))))
+
+(defn decided-reply (transaction load decide)
+  (let-try (facts (load (ref (:connection transaction)))
+            outcome (decide (ref facts)
+                            (ref (:stamp transaction)))
+            _ (apply-changes (ref (:connection transaction))
+                             (ref (:changes outcome))))
+    (recorded-reply transaction outcome)))
+
+(type recorded-reply
+  (where (reply)
+    (fn ((ref transaction) (decided reply))
+      (result reply failure))))
+
+(defn recorded-reply (transaction outcome)
+  (let-match ((decided :changes _ :events events :reply reply) outcome)
+    (let-try (_ (record-events transaction events))
+      (ok reply))))
+
+(type record-events
+  (fn ((ref transaction) (vec event-draft))
+    (result unit failure)))
+
+(defn record-events (transaction events)
+  (loop (pending events)
+    (if (empty? pending)
+      (ok (do))
+      (let (rest pending
+            next (remove-at! rest 0))
+        (let-try (_ (record transaction next))
+          (recur rest))))))

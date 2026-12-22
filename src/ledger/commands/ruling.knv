@@ -1,17 +1,29 @@
 (module
-  "Names each ruling request the ledger runs, and calls the ledger for each one and names the reply it gives.")
+  "Names each ruling request the ledger runs, runs its decide function and names the reply it gives.")
 
-(use ledger/operations/rulings add-ruling list-rulings
-                               show-ruling)
+(use ledger/operations/rulings decide-new-ruling
+                               decide-ruling-list
+                               decide-shown-ruling)
 
-(use ledger/operations/settled read-settled)
-(use ledger/core/rulings ->ruling-draft ruling-visibility)
-(use ledger/operations/manager-reads read-ruling)
-(use ledger/operations/manager-notices notify-ruling)
+(use ledger/operations/ruling-deliveries decide-ruling-notice
+                                         decide-ruling-read)
+
+(use ledger/operations/settled decide-settled)
+
+(use ledger/core/rulings ->ruling-draft ->ruling-query
+                         ruling-visibility)
+
 (use ledger/model item-id session)
 (use ledger/model/references roadmap-name)
 (use ledger/commands/replies reply)
 (use ledger/model/rulings ruling-id)
+
+(use ledger/shell/ruling-facts load-new-ruling-facts
+                               load-ruling-facts
+                               load-rulings
+                               load-settled-facts)
+
+(use ledger/shell/runs run-read run-write)
 
 (export perform-ruling ruling-request)
 
@@ -36,25 +48,40 @@
                          :choice choice
                          :reason reason
                          :supersedes supersedes)
-     (map-ok (add-ruling settings
-                         (->ruling-draft :item item
-                                         :question question
-                                         :choice choice
-                                         :reason reason
-                                         :supersedes supersedes))
-             (fn (ruling) (reply/ruling-recorded ruling))))
+     (let (draft (->ruling-draft :item item
+                                 :question question
+                                 :choice choice
+                                 :reason reason
+                                 :supersedes supersedes))
+       (map-ok (run-write settings load-new-ruling-facts
+                 (fn (facts stamp)
+                   (decide-new-ruling facts (ref draft) stamp)))
+               (fn (ruling) (reply/ruling-recorded ruling)))))
     ((ruling-request/list roadmap item visibility)
-     (map-ok (list-rulings settings roadmap item visibility)
-       (fn (rulings) (reply/rulings-listed rulings))))
+     (let (query (->ruling-query :roadmap roadmap
+                                 :item item
+                                 :visibility visibility))
+       (map-ok (run-read settings load-ruling-facts
+                 (fn (facts _)
+                   (decide-ruling-list facts (ref query))))
+               (fn (rulings) (reply/rulings-listed rulings)))))
     ((ruling-request/show id)
-     (map-ok (show-ruling settings id)
-       (fn (ruling) (reply/ruling-shown ruling))))
+     (map-ok (run-read settings load-rulings
+               (fn (rulings _)
+                 (decide-shown-ruling rulings (ref id))))
+             (fn (ruling) (reply/ruling-shown ruling))))
     ((ruling-request/read id reader)
-     (map-ok (read-ruling settings id reader)
-       (fn (ruling) (reply/ruling-shown ruling))))
+     (map-ok (run-write settings load-rulings
+               (fn (rulings stamp)
+                 (decide-ruling-read rulings (ref id) (ref reader) stamp)))
+             (fn (ruling) (reply/ruling-shown ruling))))
     ((ruling-request/notify id notified)
-     (map-ok (notify-ruling settings id notified)
-       (fn (ruling) (reply/ruling-shown ruling))))
+     (map-ok (run-write settings load-rulings
+               (fn (rulings stamp)
+                 (decide-ruling-notice rulings (ref id) (ref notified) stamp)))
+             (fn (ruling) (reply/ruling-shown ruling))))
     ((ruling-request/settled roadmap)
-     (map-ok (read-settled settings roadmap)
-       (fn (settled) (reply/settled settled))))))
+     (map-ok (run-read settings load-settled-facts
+               (fn (facts _)
+                 (decide-settled facts (ref roadmap))))
+             (fn (settled) (reply/settled settled))))))
