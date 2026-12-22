@@ -1,8 +1,10 @@
 (module
-  "Describes the events of a report: the report a session records with the move it makes, and the manager reading it.")
+  "Describes the events of a report: the report a session records with the move it makes and the findings it folds, and the manager reading it.")
 
 (use json/value int->json json text->json)
+(use ledger/model item)
 (use ledger/model/reports report)
+(use ledger/model/findings finding-id)
 (use ledger/model/sessions session-end)
 
 (use ledger/model/events ->event-draft event-draft
@@ -14,7 +16,8 @@
 (use ledger/session-events optional-ended-session-columns
                            session-changes)
 
-(use ledger/json-values id->json optional-timestamp->json)
+(use ledger/json-values finding-ids->json id->json
+                        optional-timestamp->json)
 
 (use ledger/changes column-change copy-change inserted
                     payload-with-changes updated)
@@ -25,10 +28,11 @@
   (fn ((ref applied-move)
        (ref report)
        (ref (option session-end))
-       (ref (vec column-change)))
+       (ref (vec column-change))
+       (ref (vec finding-id)))
     event-draft))
 
-(defn item-reported (applied report review-end pr-changes)
+(defn item-reported (applied report review-end pr-changes folded)
   (let (changes (report-insert-changes report))
     (for-each (move-changes applied)
       (fn (change)
@@ -41,7 +45,8 @@
         (push! changes (copy-change change))))
     (report-event (ref (:after applied))
                   report event-type/item-reported
-                  (ref changes))))
+                  (ref changes)
+                  (vec (pair (str "folded") (finding-ids->json folded))))))
 
 (defn report-read (before report change)
   (let (changes (vec (updated "read_at" json/null
@@ -51,7 +56,8 @@
       (fn (change)
         (push! changes (copy-change change))))
     (report-event before report event-type/report-read
-                  (ref changes))))
+                  (ref changes)
+                  (vec))))
 
 (type report-insert-changes
   (fn ((ref report)) (vec column-change)))
@@ -70,14 +76,26 @@
        (inserted "read_at"
                  (optional-timestamp->json (ref (:read-at report))))))
 
-(defn report-event (item report type changes)
+(type report-event
+  (fn ((ref item)
+       (ref report)
+       event-type
+       (ref (vec column-change))
+       (vec (pair string json)))
+    event-draft))
+
+(defn report-event (item report type changes context)
   (->event-draft :roadmap-id (some (clone (:roadmap-id item)))
                  :item-id (some (clone (:id item)))
                  :decision-id none
                  :type type
                  :payload (payload-with-changes changes
-                                                (report-context report))))
+                                                (with-report-id report
+                                                                context))))
 
-(defn report-context (report)
-  (vec (pair (str "report_id")
-             (int->json (:value (:id report))))))
+(defn with-report-id (report context)
+  (let (entries context)
+    (push! entries
+           (pair (str "report_id")
+                 (int->json (:value (:id report)))))
+    entries))
