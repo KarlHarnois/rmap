@@ -4,13 +4,12 @@
 (use ledger/model ->dep ->item dep-type item item-id origin
                   roadmap-id status timestamp)
 
-(use ledger/core/criteria check-criteria numbered-criteria)
+(use ledger/core/criteria check-criteria normalized-criteria
+                          numbered-criteria)
 
 (use ledger/core/new-items check-description check-new-item
                            item-draft normalized)
 
-(use ledger/operations/criteria resolve-criteria)
-(use ledger/operations/descriptions resolve-description)
 (use ledger/sqlite/items insert-item)
 
 (use ledger/sqlite/criteria insert-criteria
@@ -43,27 +42,25 @@
     (result item failure)))
 
 (defn add-item (settings roadmap request)
-  (let-try (description (resolve-description (clone (:description request)))
-            criteria (add-criteria (clone (:criteria request))))
-    (in-transaction settings
-      (fn (transaction)
-        (insert-new-item transaction roadmap
-                         (normalized request)
-                         description criteria)))))
+  (in-transaction settings
+    (fn (transaction)
+      (let (draft (normalized request)
+            criteria (criteria-asked-for (ref draft)))
+        (insert-new-item transaction roadmap draft criteria)))))
 
-(defn add-criteria (input)
-  (map-ok (resolve-criteria input)
-    (fn (resolved)
-      (unwrap-or resolved (vec)))))
+(defn criteria-asked-for (request)
+  (match (:criteria request)
+    ((some criteria) (normalized-criteria criteria))
+    (none (vec))))
 
-(defn insert-new-item (transaction roadmap request description criteria)
+(defn insert-new-item (transaction roadmap request criteria)
   (let-try (roadmap-id (roadmap-id-named (ref (:connection transaction))
                                          (ref roadmap))
             snapshot (load-snapshot (ref (:connection transaction)))
             _ (check-new-item (ref snapshot)
                               (ref roadmap-id)
                               (ref request))
-            _ (check-description (ref description))
+            _ (check-description (ref (:description request)))
             _ (check-criteria (ref criteria))
             id (fresh-id (ref (:connection transaction)))
             first-criterion (next-criterion-id (ref (:connection transaction))))
@@ -73,7 +70,6 @@
                                              :roadmap-id roadmap-id
                                              :roadmap-name (clone roadmap)
                                              :created-at (now transaction))
-                               description
                                (numbered-criteria (ref criteria)
                                                   (ref first-criterion)))
                 (ref request))))
@@ -93,7 +89,7 @@
             _ (record transaction (item-added (ref item) request)))
     (ok item)))
 
-(defn request->item (request stamp description criteria)
+(defn request->item (request stamp criteria)
   (let-match ((item-stamp :id id
                           :roadmap-id roadmap-id
                           :roadmap-name roadmap-name
@@ -103,7 +99,7 @@
             :roadmap-name roadmap-name
             :parent (clone (:parent request))
             :title (clone (:title request))
-            :description description
+            :description (clone (:description request))
             :criteria criteria
             :kind (:kind request)
             :status status/open
