@@ -5,7 +5,8 @@
 (use cli/invocations invocation)
 
 (use cli/ledger-calls ->ledger-call document-call
-                      document-call->ledger-call)
+                      document-call->ledger-call
+                      ledger-call)
 
 (use cli/proposal-document proposal-document->ledger-call
                            proposal-document-call
@@ -47,39 +48,42 @@
 (type call-with-document (fn (document-call) response))
 
 (defn call-with-document (call)
-  (match (read-proposal (ref (:source call)))
-    ((ok proposal)
-     (call-ledger (document-call->ledger-call call proposal)))
-    ((err message)
-     (response/misused (misuse/unusable-arguments message)))))
+  (call-with-read (read-proposal (ref (:source call)))
+    (fn (document) (document-call->ledger-call call document))))
 
 (type call-with-proposal-document
   (fn (proposal-document-call) response))
 
 (defn call-with-proposal-document (call)
-  (match (read-proposal-drafts (ref (:source call)))
-    ((ok drafts)
-     (call-ledger (proposal-document->ledger-call call drafts)))
-    ((err message)
-     (response/misused (misuse/unusable-arguments message)))))
+  (call-with-read (read-proposal-drafts (ref (:source call)))
+    (fn (document)
+      (proposal-document->ledger-call call document))))
 
 (type call-with-findings-document
   (fn (findings-document-call) response))
 
 (defn call-with-findings-document (call)
-  (match (read-finding-drafts (ref (:source call)))
-    ((ok drafts)
-     (call-ledger (findings-document->ledger-call call drafts)))
-    ((err message)
-     (response/misused (misuse/unusable-arguments message)))))
+  (call-with-read (read-finding-drafts (ref (:source call)))
+    (fn (document)
+      (findings-document->ledger-call call document))))
 
 (type call-with-finding-proposal
   (fn (finding-proposal-call) response))
 
 (defn call-with-finding-proposal (call)
-  (match (read-finding-proposal (ref (:source call)))
-    ((ok proposal)
-     (call-ledger (finding-proposal->ledger-call call proposal)))
+  (call-with-read (read-finding-proposal (ref (:source call)))
+    (fn (document)
+      (finding-proposal->ledger-call call document))))
+
+(type call-with-read
+  (where (document)
+    (fn ((result document string)
+         (fn (document) ledger-call))
+      response)))
+
+(defn call-with-read (read ledger-call-of)
+  (match read
+    ((ok document) (call-ledger (ledger-call-of document)))
     ((err message)
      (response/misused (misuse/unusable-arguments message)))))
 
@@ -101,16 +105,10 @@
 (defn call-with-body (settings pending)
   (match (read-body (ref pending))
     ((ok text)
-     (call-completed settings
-                     (with-file-text (clone (:owner pending)) text)))
+     (call-with-read (with-file-text (clone (:owner pending)) text)
+       (fn (request)
+         (->ledger-call :settings (clone settings) :request request))))
     ((err unreadable) (response/unread unreadable))))
-
-(defn call-completed (settings completed)
-  (match completed
-    ((ok request)
-     (call-ledger (->ledger-call :settings settings :request request)))
-    ((err message)
-     (response/misused (misuse/unusable-arguments message)))))
 
 (defn call-ledger (call)
   (match (ledger-result call)
