@@ -9,8 +9,9 @@
 (use ledger/sqlite/rows rows->values text-cell)
 (use ledger/sqlite/values text->sql)
 
-(export touched-ids touched-part touched-where
-        track-touched-rows watched-table-names)
+(export touched-part touched-rows touched-rows-of
+        touched-where track-touched-rows
+        watched-table-names)
 
 (def part-names
   (vec (pair touched-part/items "items")
@@ -26,6 +27,10 @@
   deps
   decision-reaches
   external-blockers)
+
+(defstruct (touched-rows row)
+  :touched-ids (vec string)
+  :fresh-rows (vec row))
 
 (defstruct watched-table
   :name string
@@ -43,16 +48,20 @@
                                                    table-triggers)))
                                 "")))))
 
-(type touched-ids
-  (fn ((ref connection) touched-part)
-    (result (vec string) database-error)))
+(type touched-rows-of
+  (where (row)
+    (fn ((ref connection)
+         touched-part
+         (ref str)
+         (fn ((ref connection) (ref str))
+           (result (vec row) database-error)))
+      (result (touched-rows row) database-error))))
 
-(defn touched-ids (connection part)
-  (let-try (rows (query connection
-                        "SELECT DISTINCT id FROM touched_rows WHERE part = ?1 AND id IS NOT NULL"
-                        (ref (vec (text->sql (case-name part-names part))))))
-    (rows->values (ref rows)
-      (fn (row) (text-cell row 0)))))
+(defn touched-rows-of (connection part key-column rows-where)
+  (let-try (ids (touched-ids connection part)
+            rows (rows-where connection
+                             (as-str (touched-where part key-column))))
+    (ok (->touched-rows :touched-ids ids :fresh-rows rows))))
 
 (type touched-where
   (fn (touched-part (ref str)) string))
@@ -66,6 +75,17 @@
 (defn watched-table-names ()
   (collect (map (iter (watched-tables))
              (fn (table) (clone (:name table))))))
+
+(type touched-ids
+  (fn ((ref connection) touched-part)
+    (result (vec string) database-error)))
+
+(defn touched-ids (connection part)
+  (let-try (rows (query connection
+                        "SELECT DISTINCT id FROM touched_rows WHERE part = ?1 AND id IS NOT NULL"
+                        (ref (vec (text->sql (case-name part-names part))))))
+    (rows->values (ref rows)
+      (fn (row) (text-cell row 0)))))
 
 (defn watched-tables ()
   (vec (watched "items" "id" touched-part/items)
