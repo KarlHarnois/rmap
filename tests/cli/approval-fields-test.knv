@@ -1,7 +1,13 @@
-(use json/value field json->text)
+(use json/value field json->source json->text)
+(use support/refusal-json refusal-approval->json)
 (use cli/approval-fields approval-fields)
 (use cli/output-fields record->json)
 (use ledger/core/approvals approval-of)
+(use ledger/model ->decision-id ->session)
+(use ledger/model/approvals ->approval ->kind-approval)
+(use ledger/model/design-gates design-gate)
+(use ledger/model/items review-kind)
+(use ledger/model/pull-requests ->head ->pr-number)
 
 (use support/factories/pull-requests a-pull-request
                                      a-review)
@@ -10,6 +16,12 @@
   (record->json (ref approval-fields)
                 (ref (approval-of (ref (assoc (a-pull-request)
                                               :reviews (vec (a-review))))))))
+
+(defn session-named (name)
+  (->session :name (str name)))
+
+(defn head-of (sha)
+  (->head :sha (str sha)))
 
 (deftest an-approval-shows-the-design-review-setting
   (assert (= (json->text (ref (unwrap (field (ref (approval-json))
@@ -20,3 +32,27 @@
   (let (shown (approval-json)
         design (unwrap (field (ref shown) "design")))
     (assert (none? (json->text (ref (unwrap (field design "waived_by"))))))))
+
+(deftest the-refusal-shows-an-approval-with-the-same-json
+  (let (approval (->approval
+                   :pr-number (->pr-number :value 7)
+                   :head (head-of "aaaa")
+                   :approved false
+                   :approved-by (vec (session-named "r1"))
+                   :changes-requested (vec (session-named "r2"))
+                   :stale-heads (vec (head-of "bbbb") (head-of "cccc"))
+                   :design-review design-gate/required
+                   :behavior (->kind-approval :approved false
+                                              :approved-by (vec)
+                                              :changes-requested (vec (session-named
+                                                                        "r2"))
+                                              :waived-by none)
+                   :design (->kind-approval
+                             :approved true
+                             :approved-by (vec (session-named "r1"))
+                             :changes-requested (vec)
+                             :waived-by (some (->decision-id :value (str "rm-d1"))))
+                   :missing-kinds (vec review-kind/behavior)))
+    (assert (= (json->source (ref (record->json (ref approval-fields)
+                                                (ref approval))))
+               (json->source (ref (refusal-approval->json (ref approval))))))))
