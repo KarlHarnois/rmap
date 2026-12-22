@@ -11,7 +11,7 @@
 - If a new pull request field belongs in the opening sentence of `src/cli/pr-text.knv`, add it to that sentence for text. Add its JSON to the field list.
 - If a new dismissal field belongs in the "Dismissed reviews" table, add it to `dismissal-cells` in `src/cli/dismissal-text.knv` for text. Add its JSON to `src/cli/review-dismissal-fields.knv`.
 
-**NEVER build a refusal's JSON fields in `src/cli/`.** The CLI prints the fields its explanation gives. A not-ready refusal is the one exception: the CLI prints its blockage, read through `failure->blockage`, with the encoders `rmap next` uses.
+**NEVER build a refusal's JSON fields in `src/cli/`.** The CLI prints the fields its explanation gives. A not-ready refusal is the one exception: the CLI prints the `:blockage` field of the `explained-failure` that `perform` returns, with the encoders `rmap next` uses.
 
 **A source file that reaches 150 lines has more than one responsibility or leaks its internal details to its callers, so treat it as a design problem, not a space problem.** Step back, then extract each responsibility that does not belong into its own module, or hide the leaked details behind its interface. The limit applies to `src/` and `tasks/` only: a test file under `tests/` has no line limit, so NEVER split a test file for its length.
 
