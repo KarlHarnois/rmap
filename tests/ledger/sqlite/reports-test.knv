@@ -2,9 +2,10 @@
 (use ledger/operations/transaction connect)
 
 (use ledger/sqlite/reports insert-report
-                           newest-started-done-reports)
+                           newest-done-reports-in)
 
 (use ledger/sqlite/connection run-batch)
+(use ledger/sqlite/item-filter item-filter)
 (use support/item-moves reported-research)
 (use support/ledger scratch-ledger)
 (use support/reports report-on)
@@ -12,8 +13,8 @@
 (defn connection-for (settings)
   (unwrap-ok (connect (ref settings))))
 
-(defn newest-done-ids (connection)
-  (collect (map (iter (unwrap-ok (newest-started-done-reports connection)))
+(defn newest-done-ids (connection filter)
+  (collect (map (iter (unwrap-ok (newest-done-reports-in connection filter)))
              (fn (report) (:value (:id report))))))
 
 (defn inserted (connection report)
@@ -26,7 +27,7 @@
         connection (connection-for (ref settings)))
     (inserted (ref connection)
               (report-on 10 (as-str (:value first-item)) report-kind/done))
-    (assert (= (newest-done-ids (ref connection))
+    (assert (= (newest-done-ids (ref connection) item-filter/started-items)
                (vec 2 10)))))
 
 (deftest a-later-question-does-not-replace-the-done-report
@@ -35,13 +36,16 @@
         connection (connection-for (ref settings)))
     (inserted (ref connection)
               (report-on 10 (as-str (:value item)) report-kind/question))
-    (assert (= (newest-done-ids (ref connection))
+    (assert (= (newest-done-ids (ref connection) item-filter/started-items)
                (vec 1)))))
 
-(deftest a-finished-item-gives-no-done-report
+(deftest only-the-started-filter-leaves-out-a-finished-item
   (let (settings (scratch-ledger "sqlite-newest-done-finished")
         _ (reported-research (ref settings))
         connection (connection-for (ref settings)))
     (unwrap-ok (run-batch (ref connection)
                           "UPDATE items SET status = 'accepted'"))
-    (assert (empty? (newest-done-ids (ref connection))))))
+    (assert (empty? (newest-done-ids (ref connection)
+                                     item-filter/started-items)))
+    (assert (= (newest-done-ids (ref connection) item-filter/every-item)
+               (vec 1)))))
