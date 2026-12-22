@@ -1,11 +1,16 @@
 (use ledger/operations/transaction connect)
-(use ledger/sqlite/connection run-batch)
+(use ledger/operations/snapshot load-snapshot)
+(use ledger/sqlite/connection query run-batch)
+(use ledger/sqlite/rows rows->values text-cell)
 
 (use ledger/sqlite/touched-rows touched-ids touched-part
-                                track-touched-rows)
+                                track-touched-rows
+                                watched-table-names)
 
 (use support/item-drafts research)
 (use support/ledger scratch-ledger)
+
+(def reread-table "roadmaps")
 
 (defn touched-after (name part write)
   (let (settings (scratch-ledger name)
@@ -16,6 +21,27 @@
                           (as-str (write (as-str (:value item))))))
     (pair (clone (:value item))
           (unwrap-ok (touched-ids (ref connection) part)))))
+
+(defn tables-the-snapshot-reads (connection)
+  (collect (map (filter (iter (table-names connection))
+                  (fn (table) (snapshot-reads? connection table)))
+                clone)))
+
+(defn table-names (connection)
+  (let (rows (unwrap-ok (query connection
+                               "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                               (ref (vec)))))
+    (unwrap-ok (rows->values (ref rows)
+                 (fn (row) (text-cell row 0))))))
+
+(defn snapshot-reads? (connection table)
+  (unwrap-ok (run-batch connection
+                        (as-str (str "BEGIN; ALTER TABLE "
+                                     table
+                                     " RENAME TO absent_table;"))))
+  (let (loaded (load-snapshot connection))
+    (unwrap-ok (run-batch connection "ROLLBACK;"))
+    (err? loaded)))
 
 (deftest an-updated-row-is-noted-once
   (let (noted (touched-after "touched-update" touched-part/items
@@ -45,3 +71,13 @@
                 (fn (id)
                   (str "UPDATE items SET priority = 1 WHERE id = '" id "';"))))
     (assert (empty? (second noted)))))
+
+(deftest every-table-the-snapshot-reads-is-watched-or-reread
+  (let (settings (scratch-ledger "touched-watched")
+        connection (unwrap-ok (connect (ref settings)))
+        read (tables-the-snapshot-reads (ref connection))
+        refreshed (watched-table-names))
+    (push! refreshed (str reread-table))
+    (sort! read)
+    (sort! refreshed)
+    (assert (= read refreshed))))
