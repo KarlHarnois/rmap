@@ -1,0 +1,61 @@
+(use json/value field json->source json->text null? object)
+(use cli/delivery-fields delivery-entries notice->json)
+(use ledger/model ->session ->timestamp)
+
+(use ledger/model/deliveries ->awaited-read ->manager-read
+                             delivery notice)
+
+(use ledger/delivery-columns with-delivery-columns)
+(use support/rulings sample-ruling)
+
+(defn delivered (delivery)
+  (object (delivery-entries (ref (assoc (sample-ruling none)
+                                        :delivery delivery)))))
+
+(defn at (text)
+  (->timestamp :value (str text)))
+
+(defn text-at (value key)
+  (json->text (ref (unwrap (field value key)))))
+
+(deftest a-delivery-that-is-not-due-shows-null-fields
+  (let (shown (delivered delivery/not-due))
+    (assert (null? (ref (unwrap (field (ref shown) "deliver_to")))))
+    (assert (null? (ref (unwrap (field (ref shown) "read_at")))))
+    (assert (null? (ref (unwrap (field (ref shown) "notified_at")))))))
+
+(deftest an-unread-delivery-names-the-manager-and-the-notice
+  (let (shown (delivered (delivery/unread
+                           (->awaited-read :manager (->session :name (str "m1"))
+                                           :notice (notice/sent (at "2026-01-02T00:00:00Z"))))))
+    (assert (= (text-at (ref shown) "deliver_to")
+               (some (str "m1"))))
+    (assert (null? (ref (unwrap (field (ref shown) "read_at")))))
+    (assert (= (text-at (ref shown) "notified_at")
+               (some (str "2026-01-02T00:00:00Z"))))))
+
+(deftest a-read-delivery-names-its-reader-and-the-time
+  (let (shown (delivered (delivery/read (->manager-read
+                                          :session (->session :name (str "m2"))
+                                          :at (at "2026-01-03T00:00:00Z")
+                                          :notice notice/unsent))))
+    (assert (= (text-at (ref shown) "deliver_to")
+               (some (str "m2"))))
+    (assert (= (text-at (ref shown) "read_at")
+               (some (str "2026-01-03T00:00:00Z"))))))
+
+(deftest an-unsent-notice-is-null
+  (assert (null? (ref (notice->json (ref notice/unsent))))))
+
+(deftest the-ledger-shows-each-delivery-with-the-same-json
+  (for-each
+    (vec delivery/not-due
+         (delivery/unread (->awaited-read :manager (->session :name (str "m1"))
+                                          :notice (notice/sent (at "2026-01-02T00:00:00Z"))))
+         (delivery/read (->manager-read :session (->session :name (str "m2"))
+                                        :at (at "2026-01-03T00:00:00Z")
+                                        :notice (notice/sent (at "2026-01-02T00:00:00Z")))))
+    (fn (delivery)
+      (assert (= (json->source (ref (delivered (clone delivery))))
+                 (json->source
+                   (ref (object (with-delivery-columns (vec) delivery)))))))))

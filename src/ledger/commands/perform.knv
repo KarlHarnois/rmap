@@ -1,35 +1,49 @@
 (module
   "Resolves the caller's settings, runs a request against the ledger and names the reply it gives.")
 
-(use ledger/state add-dep add-item add-proposals
-                  advance-item change-roadmap
-                  change-roadmap-status claim-item
-                  close-item drop-item edit-item end-session
-                  export-ledger init-ledger list-items
-                  list-proposals list-roadmaps new-roadmap
-                  next-actions read-log ready-batch
-                  ready-items remove-dep show-item
-                  verify-criterion)
+(use ledger/operations/deps add-dep remove-dep)
 
-(use ledger/stats-api read-stats)
-(use ledger/ledger-api import-ledger)
+(use ledger/operations/follow-ups add-proposals
+                                  list-proposals)
+
+(use ledger/operations/roadmap-settings change-roadmap)
+(use ledger/operations/roadmap-lifecycle change-roadmap-status)
+(use ledger/operations/session-end end-session)
+(use ledger/operations/export export-ledger)
+(use ledger/operations/init init-ledger)
+(use ledger/operations/roadmaps list-roadmaps new-roadmap)
+(use ledger/operations/next next-actions)
+(use ledger/operations/log ->log-query read-log)
+(use ledger/operations/readiness ready-batch ready-items)
+(use ledger/operations/stats ->stats-request read-stats)
+(use ledger/operations/import import-ledger)
 (use ledger/commands/decision perform-decision)
+(use ledger/commands/item perform-item)
+
+(use ledger/operations/fix-requests read-fix-request
+                                    record-fix-request)
+
+(use ledger/model/fix-requests ->fix-read-request
+                               ->fix-request-order)
+
+(use ledger/operations/session-notices notify-session)
+(use ledger/model/roadmap-changes ->roadmap-change)
 (use ledger/commands/ruling perform-ruling)
-(use ledger/commands/read perform-read)
-(use ledger/commands/notice perform-notice)
-(use ledger/commands/external-blocker perform-blocker)
 (use ledger/commands/pull-request perform-pull-request)
 (use ledger/commands/replies reply)
 (use ledger/commands/report perform-report)
-(use ledger/commands/fix perform-fix)
 (use ledger/commands/requests request)
 (use ledger/commands/settings resolved-settings-of)
 (use ledger/model/roadmap-moves roadmap-move)
-(use ledger/model/sessions claim-draft->claim-request)
+(use ledger/failure-explanation explained-failure-of)
 
 (export perform)
 
 (defn perform (settings request)
+  (map-err (resolved-reply settings request)
+           explained-failure-of))
+
+(defn resolved-reply (settings request)
   (let-try (resolved (resolved-settings-of settings))
     (performed (ref resolved) request)))
 
@@ -50,9 +64,19 @@
      (roadmap-status-changed settings name roadmap-move/done))
     ((reopen name)
      (roadmap-status-changed settings name roadmap-move/reopen))
-    ((change-roadmap name change)
-     (map-ok (change-roadmap settings name change)
-       (fn (update) (reply/roadmap-settings-changed update))))
+    ((change-roadmap :roadmap name
+                     :max-active max-active
+                     :manager manager
+                     :repository repository
+                     :design-gate gate
+                     :max-design-rounds rounds)
+     (map-ok (change-roadmap settings name
+                             (->roadmap-change :max-active max-active
+                                               :manager manager
+                                               :repository repository
+                                               :design-gate gate
+                                               :max-design-rounds rounds))
+             (fn (update) (reply/roadmap-settings-changed update))))
     ((ready roadmap)
      (map-ok (ready-items settings roadmap)
        (fn (readiness) (reply/readiness-checked readiness))))
@@ -62,49 +86,23 @@
     ((ready-batch roadmap size)
      (map-ok (ready-batch settings roadmap size)
        (fn (batch) (reply/batch-picked batch))))
-    ((log query)
-     (map-ok (read-log settings (ref query))
-       (fn (events) (reply/log-read events))))
-    ((add-item roadmap draft)
-     (map-ok (add-item settings roadmap draft)
-       (fn (item) (reply/item-added item))))
-    ((list-items roadmap)
-     (map-ok (list-items settings roadmap)
-       (fn (items) (reply/items-listed items))))
-    ((show-item id)
-     (map-ok (show-item settings id)
-       (fn (detail) (reply/item-shown detail))))
-    ((edit-item id edit)
-     (map-ok (edit-item settings id edit)
-       (fn (item) (reply/item-edited item))))
-    ((claim draft)
-     (map-ok (claim-item settings
-                         (clone (:item draft))
-                         (claim-draft->claim-request (ref draft)))
-             (fn (item) (reply/item-moved item))))
-    ((external-blocker request)
-     (perform-blocker settings request))
-    ((verify request)
-     (map-ok (verify-criterion settings request)
-       (fn (verdict) (reply/criterion-verified verdict))))
-    ((advance id advancement)
-     (map-ok (advance-item settings id advancement)
-       (fn (item) (reply/item-moved item))))
-    ((close id)
-     (map-ok (close-item settings id)
-       (fn (item) (reply/item-moved item))))
-    ((drop id reason)
-     (map-ok (drop-item settings id reason)
-       (fn (item) (reply/item-moved item))))
+    ((log :item item :decision decision :after-id after-id)
+     (map-ok (read-log settings
+                       (ref (->log-query :item item
+                                         :decision decision
+                                         :after-id after-id)))
+             (fn (events) (reply/log-read events))))
+    ((item request) (perform-item settings request))
     ((add-dep item on)
      (map-ok (add-dep settings item on)
        (fn (dep) (reply/dep-added dep))))
     ((remove-dep item on)
      (map-ok (remove-dep settings item on)
        (fn (dep) (reply/dep-removed dep))))
-    ((stats request)
-     (map-ok (read-stats settings request)
-       (fn (stats) (reply/stats-computed stats))))
+    ((stats :roadmap roadmap :zone-name zone)
+     (map-ok (read-stats settings
+                         (->stats-request :roadmap roadmap :zone-name zone))
+             (fn (stats) (reply/stats-computed stats))))
     ((export roadmap)
      (map-ok (export-ledger settings roadmap)
        (fn (document) (reply/exported document))))
@@ -113,8 +111,6 @@
        (fn (report) (reply/ledger-imported report))))
     ((decision request) (perform-decision settings request))
     ((ruling request) (perform-ruling settings request))
-    ((read request) (perform-read settings request))
-    ((notice request) (perform-notice settings request))
     ((proposal-add id session drafts)
      (map-ok (add-proposals settings (clone id) (clone session) drafts)
        (fn (follow-ups)
@@ -124,12 +120,28 @@
        (fn (follow-ups)
          (reply/proposals-listed (clone id) follow-ups))))
     ((report operation) (perform-report settings operation))
-    ((fix operation) (perform-fix settings operation))
+    ((request-fixes :item item
+                    :head head
+                    :instructions instructions
+                    :requested-by requester)
+     (map-ok (record-fix-request settings
+                                 (->fix-request-order :item item
+                                                      :head head
+                                                      :instructions instructions
+                                                      :requested-by requester))
+             (fn (recorded) (reply/fix-requested recorded))))
+    ((read-fixes item reader)
+     (map-ok (read-fix-request settings
+                               (->fix-read-request :item item :session reader))
+             (fn (reading) (reply/fix-read reading))))
     ((pull-request operation)
      (perform-pull-request settings operation))
     ((end-session name reason)
      (map-ok (end-session settings name reason)
-       (fn (ended) (reply/session-ended ended))))))
+       (fn (ended) (reply/session-ended ended))))
+    ((notify-session name notified kind)
+     (map-ok (notify-session settings name notified kind)
+       (fn (detail) (reply/item-shown detail))))))
 
 (defn roadmap-status-changed (settings name change)
   (map-ok (change-roadmap-status settings name change)

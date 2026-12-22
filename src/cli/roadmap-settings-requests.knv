@@ -1,61 +1,55 @@
 (module
   "Builds the roadmap settings request from the command line's flags, each limit set to a value or cleared with its --no- flag, and the repository path as given.")
 
-(use ledger/api ->roadmap-change cap-change request)
-
-(use ledger/api/identifiers parse-repository
-                            parse-roadmap-name
-                            parse-session)
-
-(use ledger/api/delivery design-gate-names)
+(use ledger/api named parse-text request)
 (use cli/choices optional-choice-of)
 (use cli/command-line/roadmap-commands roadmap-set-args)
 (use knave-commandant switch-state)
 (use cli/parsed-options parsed-option)
+(use cli/field-changes change-of)
 
 (export roadmap-settings-request)
 
 (type roadmap-settings-request
   (fn ((ref roadmap-set-args))
-    (result request string)))
+    (result _ string)))
 
 (defn roadmap-settings-request (args)
-  (let-try (design-gate (optional-choice-of design-gate-names
-                                            "--design-review"
-                                            (clone (:design-review args)))
-            manager (parsed-option (clone (:manager args)) parse-session)
-            repository (parsed-option (clone (:repo args)) parse-repository))
-    (requested-change
-      (clone (:name args))
-      (->roadmap-change
-        :max-active (limit-change-of (clone (:max-active args))
-                                     (clone (:no-max-active args)))
-        :manager manager
-        :repository repository
-        :design-gate design-gate
-        :max-design-rounds (limit-change-of (clone (:max-design-rounds args))
-                                            (clone (:no-max-design-rounds
-                                                     args)))))))
+  (let-try (_ (check-changes-something args)
+            design-gate (optional-choice-of "--design-review"
+                                            (clone (:design-review args))
+                                            named)
+            manager (parsed-option (clone (:manager args)) parse-text)
+            repository (parsed-option (clone (:repo args)) parse-text)
+            roadmap (parse-text (clone (:name args))))
+    (ok (request/change-roadmap
+          :roadmap roadmap
+          :max-active (change-of (clone (:max-active args))
+                                 (clone (:no-max-active args)))
+          :manager manager
+          :repository repository
+          :design-gate design-gate
+          :max-design-rounds (change-of (clone (:max-design-rounds args))
+                                        (clone (:no-max-design-rounds
+                                                 args)))))))
 
-(defn limit-change-of (count cleared)
-  (match count
-    ((some limit) (cap-change/set-to (some limit)))
-    (none (cleared-change cleared))))
+(type check-changes-something
+  (fn ((ref roadmap-set-args))
+    (result unit string)))
 
-(defn requested-change (name change)
-  (if (asks-nothing? (ref change))
+(defn check-changes-something (args)
+  (if (asks-nothing? args)
     (err (str "roadmap set needs --max-active, --no-max-active, --manager, --repo, --design-review, --max-design-rounds or --no-max-design-rounds"))
-    (map-ok (parse-roadmap-name name)
-      (fn (roadmap) (request/change-roadmap roadmap change)))))
+    (ok (do))))
 
-(defn asks-nothing? (change)
-  (and (= (:max-active change) cap-change/keep)
-       (none? (:manager change))
-       (none? (:repository change))
-       (none? (:design-gate change))
-       (= (:max-design-rounds change) cap-change/keep)))
+(type asks-nothing?
+  (fn ((ref roadmap-set-args)) bool))
 
-(defn cleared-change (cleared)
-  (match cleared
-    (switch-state/on (cap-change/set-to none))
-    (switch-state/off cap-change/keep)))
+(defn asks-nothing? (args)
+  (and (none? (:max-active args))
+       (= (:no-max-active args) switch-state/off)
+       (none? (:manager args))
+       (none? (:repo args))
+       (none? (:design-review args))
+       (none? (:max-design-rounds args))
+       (= (:no-max-design-rounds args) switch-state/off)))

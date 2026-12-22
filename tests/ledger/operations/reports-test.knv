@@ -1,11 +1,8 @@
-(use ledger/model/reports report-kind)
+(use ledger/model/reports ->report-id report-kind)
 (use json/value copy-of field json->int)
-(use ledger/api/delivery body-source)
-(use ledger/model ->item-id)
-(use ledger/model/reports ->report-id)
-(use ledger/delivery-api read-report record-report)
-(use ledger/state close-item)
-(use ledger/model kind status)
+(use ledger/model ->item-id kind status)
+(use ledger/operations/reports read-report record-report)
+(use ledger/operations/moves close-item)
 (use ledger/sqlite/connection open query)
 (use ledger/sqlite/rows optional-text-cell rows->values)
 (use support/payloads columns side-int side-text)
@@ -29,6 +26,7 @@
                              worker-of)
 
 (use support/references commit-sha-of)
+(use ledger/model/text-sources text-source)
 
 (defn claimed-research (settings)
   (claimed settings (research settings)))
@@ -150,14 +148,15 @@
   (let (settings (scratch-ledger "report-file")
         id (claimed-research (ref settings))
         path (str "tests/fixtures/report-body.md"))
-    (assert (= (:body (:report
-                        (unwrap-ok (record-report
-                                     (ref settings)
-                                     (assoc (report-as (ref id)
-                                                       (as-str (worker-of (ref id)))
-                                                       report-kind/done
-                                                       "")
-                                            :body (body-source/file path))))))
+    (assert (= (:body (:report (unwrap-ok (record-report
+                                            (ref settings)
+                                            (assoc (report-as (ref id)
+                                                              (as-str
+                                                                (worker-of (ref id)))
+                                                              report-kind/done
+                                                              "")
+                                                   :body (text-source/from-file
+                                                           path))))))
                (str "The study found two options.\n")))))
 
 (deftest an-unreadable-report-file-is-refused
@@ -169,7 +168,7 @@
                                                   (as-str (worker-of (ref id)))
                                                   report-kind/done
                                                   "")
-                                       :body (body-source/file (str "/no/such/report.md")))))
+                                       :body (text-source/from-file (str "/no/such/report.md")))))
                (some (str "report-unreadable"))))))
 
 (deftest a-report-records-an-item-reported-event
@@ -258,8 +257,8 @@
                                                                  first-sha))))))
     (assert (= (:status (:item recorded)) status/in-review))
     (assert (= (map-some (clone (:pull-request recorded))
-                 (fn (pull-request)
-                   (:value (:pr-number pull-request))))
+                 (fn (view)
+                   (:value (:pr-number (:pull-request view)))))
                (some 12)))
     (assert (= (side-int (last-payload (ref settings)) "pr_number" "new")
                (some 12)))))
@@ -322,8 +321,8 @@
           payload (last-payload (ref settings)))
       (assert (= (:status (:item recorded)) status/in-review))
       (assert (= (map-some (clone (:pull-request recorded))
-                   (fn (pull-request)
-                     (clone (:sha (:head pull-request)))))
+                   (fn (view)
+                     (clone (:sha (:head (:pull-request view))))))
                  (some (str second-sha))))
       (assert (= (side-text (copy-of (ref payload)) "head_sha" "old")
                  (some (str first-sha))))

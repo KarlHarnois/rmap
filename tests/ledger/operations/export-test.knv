@@ -1,17 +1,17 @@
-(use ledger/model ->session)
+(use ledger/model ->session kind status)
 (use ledger/model/decisions decision-id-of)
 (use json/value copy-of field null?)
 (use ledger/model/reports report-kind)
-(use ledger/api ->roadmap-change cap-change)
-(use ledger/decision-api propose-decision)
-(use ledger/delivery-api record-report)
-
-(use ledger/state add-dep add-proposals change-roadmap
-                  drop-item export-ledger)
-
+(use ledger/model/roadmap-changes ->roadmap-change)
+(use ledger/operations/decisions propose-decision)
+(use ledger/operations/reports record-report)
+(use ledger/operations/deps add-dep)
+(use ledger/operations/follow-ups add-proposals)
+(use ledger/operations/roadmap-settings change-roadmap)
+(use ledger/operations/moves drop-item)
+(use ledger/operations/export export-ledger)
 (use ledger/operations/external-blockers add-external-blocker)
 (use support/blocker-drafts blocker-draft)
-(use ledger/model kind status)
 (use ledger/model/pull-requests verdict)
 (use ledger/sqlite/connection open run-batch)
 (use support/decisions follow-up-after proposal-with-skips)
@@ -34,6 +34,7 @@
 (use support/shas first-sha)
 (use support/report-requests report-as worker-of)
 (use support/references roadmap-name-of)
+(use ledger/model/field-changes field-change)
 
 (defn export-fixture (name)
   (let (settings (scratch-ledger name)
@@ -139,8 +140,7 @@
 
 (defn exported-item-ids (document)
   (collect (map (iter (:export-items document))
-             (fn (item)
-               (clone (:id (:exported-item item)))))))
+             (fn (item) (clone (:id (:item item)))))))
 
 (defn exported-roadmap-names (document)
   (collect (map (iter (:export-roadmaps document))
@@ -174,12 +174,10 @@
   (let (settings (export-fixture "export-statuses")
         document (unwrap-ok (export-ledger (ref settings) none)))
     (assert (holds? (collect (map (iter (:export-items document))
-                               (fn (item)
-                                 (:status (:exported-item item)))))
+                               (fn (item) (:status (:item item)))))
                     status/reported))
     (assert (holds? (collect (map (iter (:export-items document))
-                               (fn (item)
-                                 (:status (:exported-item item)))))
+                               (fn (item) (:status (:item item)))))
                     status/dropped))))
 
 (deftest the-snapshot-orders-every-list-by-id
@@ -190,7 +188,7 @@
                 (clone (:value (:id roadmap))))))
     (assert (ordered? (:export-items document)
               (fn (item)
-                (clone (:value (:id (:exported-item item)))))))
+                (clone (:value (:id (:item item)))))))
     (assert (ordered? (:export-decision-options document)
               (fn (record) (:number (:option record)))))
     (assert (ordered? (:export-events document) :id))
@@ -205,7 +203,7 @@
         document (unwrap-ok (export-ledger (ref settings) none))
         items (collect (map (iter (:export-items document))
                          (fn (record)
-                           (clone (:value (:id (:exported-item record)))))))
+                           (clone (:value (:id (:item record)))))))
         roadmaps (collect (map (iter (:export-roadmaps document))
                             (fn (roadmap)
                               (clone (:value (:id roadmap))))))
@@ -223,8 +221,7 @@
     (assert (every? (:export-items document)
               (fn (record)
                 (holds? roadmaps
-                        (clone (:value (:roadmap-id (:exported-item
-                                                      record))))))))
+                        (clone (:value (:roadmap-id (:item record))))))))
     (assert (every? (:export-deps document)
               (fn (dep)
                 (and (holds? items
@@ -245,8 +242,8 @@
     (assert (every? (:export-pull-requests document)
               (fn (record)
                 (holds? items
-                        (clone (:value (:item (:exported-pull-request
-                                                record))))))))
+                        (clone (:value (:item (:pull-request (:exported-pull-request
+                                                               record)))))))))
     (assert (every? (:export-reviews document)
               (fn (review)
                 (and (holds? items
@@ -284,7 +281,7 @@
         document (unwrap-ok (export-ledger (ref settings) none))
         item-ids (collect (map (iter (:export-items document))
                             (fn (record)
-                              (clone (:value (:id (:exported-item record))))))))
+                              (clone (:value (:id (:item record))))))))
     (assert (every? (:export-criteria document)
               (fn (criterion)
                 (and (holds? (ref item-ids) (record-text criterion "item"))
@@ -298,19 +295,20 @@
   (let (settings (export-fixture "export-facts")
         document (unwrap-ok (export-ledger (ref settings) none)))
     (assert (any? (:export-items document)
-              (fn (record) (:item-ready record))))
+              (fn (record)
+                (= (:ready record) (some true)))))
     (assert (any? (:export-items document)
               (fn (record)
-                (match (:item-blockage record)
-                  ((some blockage)
+                (match (:blockage record)
+                  ((some (some blockage))
                    (and (not (empty? (:blockers blockage)))
                         (not (empty? (:decisions blockage)))))
-                  (none false)))))
+                  (_ false)))))
     (assert (any? (:export-pull-requests document)
               (fn (record)
-                (and (:request-approved record)
-                     (not (empty? (:approved-by (:request-approval
-                                                  record))))))))))
+                (and (:approved (:approval (:exported-pull-request record)))
+                     (not (empty? (:approved-by (:approval (:exported-pull-request
+                                                             record)))))))))))
 
 (deftest the-snapshot-orders-pull-requests-by-item
   (let (settings (scratch-ledger "export-pr-order")
@@ -322,13 +320,13 @@
                     (unwrap-ok (export-ledger (ref settings) none))))
       (assert (= (collect (map (iter records)
                             (fn (record)
-                              (clone (:value (:item (:exported-pull-request
-                                                      record)))))))
+                              (clone (:value (:item (:pull-request (:exported-pull-request
+                                                                     record))))))))
                  (vec (str "rm-0001") (str "rm-0002"))))
       (assert (= (collect (map (iter records)
                             (fn (record)
-                              (clone (:value (:pr-number (:exported-pull-request
-                                                           record)))))))
+                              (clone (:value (:pr-number (:pull-request (:exported-pull-request
+                                                                          record))))))))
                  (vec 2 1))))))
 
 (deftest the-snapshot-carries-the-cap-on-items-and-roadmaps
@@ -342,22 +340,22 @@
                                (roadmap-name-of roadmap-name)
                                (->roadmap-change
                                  :repository none
-                                 :max-active (cap-change/set-to (some 2))
+                                 :max-active (field-change/set-to 2)
                                  :manager none
                                  :design-gate none
-                                 :max-design-rounds cap-change/keep)))
+                                 :max-design-rounds field-change/keep)))
     (let (document (unwrap-ok (export-ledger (ref settings) none))
           held (clone (unwrap (find (iter (:export-items document))
                                 (fn (record)
-                                  (= (:id (:exported-item record)) open)))))
+                                  (= (:id (:item record)) open)))))
           roadmap (unwrap (first (:export-roadmaps document))))
-      (assert (not (:item-ready held)))
-      (match (:item-blockage held)
-        ((some blockage)
+      (assert (= (:ready held) (some false)))
+      (match (:blockage held)
+        ((some (some blockage))
          (let (capacity (unwrap (:capacity blockage)))
            (assert (= (:active capacity) 2))
            (assert (= (:max-active capacity) 2))))
-        (none (assert false)))
+        (_ (assert false)))
       (assert (= (:max-active roadmap) (some 2))))))
 
 (deftest inside-a-repository-only-its-roadmap-is-exported

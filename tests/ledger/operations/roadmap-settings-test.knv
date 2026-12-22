@@ -1,27 +1,35 @@
 (use ledger/model ->repository ->session)
 (use ledger/model/decisions decision-id-of)
 (use json/value field json->int json->items json->text)
-(use ledger/api ->roadmap-change cap-change failure)
-(use ledger/api/decision ->acceptance option-choice)
+(use ledger/model/roadmap-changes ->roadmap-change)
+(use ledger/failure failure)
+(use ledger/core/decision-moves ->acceptance)
+(use ledger/core/option-choices option-choice)
 (use ledger/refusal item-refusal refusal)
+(use ledger/operations/decision-moves accept-decision)
 
-(use ledger/decision-api accept-decision notify-decision
-                         notify-decision-kind
-                         propose-decision read-decision
-                         show-decision)
+(use ledger/operations/manager-notices notify-decision
+                                       notify-ruling)
 
-(use ledger/ruling-api notify-ruling read-ruling
-                       show-ruling)
+(use ledger/operations/decision-notices notify-decision-kind)
+(use ledger/operations/decisions propose-decision)
 
-(use ledger/state change-roadmap claim-item close-item
-                  list-roadmaps ready-items)
+(use ledger/operations/manager-reads read-decision
+                                     read-ruling)
 
+(use ledger/operations/decision-queries show-decision)
+(use ledger/operations/rulings show-ruling)
+(use ledger/operations/roadmap-settings change-roadmap)
+(use ledger/operations/claims claim-item)
+(use ledger/operations/moves close-item)
+(use ledger/operations/roadmaps list-roadmaps)
+(use ledger/operations/readiness ready-items)
 (use ledger/model/deliveries ->awaited-read delivery notice)
 (use support/decisions proposal-in)
 (use support/rulings added-ruling superseding-ruling)
 (use ledger/model/events event-type)
 (use ledger/operations/item-notices notify-item)
-(use ledger/state show-item)
+(use ledger/operations/items show-item)
 (use support/item-drafts research research-in)
 (use support/item-moves claim-by claimed reported)
 
@@ -33,23 +41,24 @@
 (use support/repositories fresh-repository)
 (use support/scratch scratch-directory)
 (use support/references roadmap-name-of)
+(use ledger/model/field-changes field-change)
 
 (defn set-max-active (settings name cap)
   (change-roadmap settings name
                   (->roadmap-change :repository none
-                                    :max-active (cap-change/set-to cap)
+                                    :max-active cap
                                     :manager none
                                     :design-gate none
-                                    :max-design-rounds cap-change/keep)))
+                                    :max-design-rounds field-change/keep)))
 
 (defn set-manager (settings name manager)
   (change-roadmap settings name
                   (->roadmap-change :repository none
-                                    :max-active cap-change/keep
+                                    :max-active field-change/keep
                                     :manager (some (->session :name (str
                                                                       manager)))
                                     :design-gate none
-                                    :max-design-rounds cap-change/keep)))
+                                    :max-design-rounds field-change/keep)))
 
 (defn stored-manager (settings)
   (clone (:name (:manager (roadmap-in settings)))))
@@ -116,6 +125,7 @@
 (defn blocked-capacity (readiness)
   (-> (unwrap (first (:blocked readiness)))
       (:blockage)
+      clone unwrap unwrap
       (:capacity)
       unwrap))
 
@@ -150,10 +160,10 @@
   (change-roadmap settings
                   (roadmap-name-of name)
                   (->roadmap-change :repository (some (->repository :path (str path)))
-                                    :max-active cap-change/keep
+                                    :max-active field-change/keep
                                     :manager none
                                     :design-gate none
-                                    :max-design-rounds cap-change/keep)))
+                                    :max-design-rounds field-change/keep)))
 
 (defn repository-events (settings)
   (collect (map (filter (iter (unwrap-ok (all-events settings)))
@@ -170,21 +180,21 @@
     (assert (= (stored-cap (ref settings)) none))
     (assert (ok? (set-max-active (ref settings)
                                  (roadmap-name-of roadmap-name)
-                                 (some 2))))
+                                 (field-change/set-to 2))))
     (assert (= (stored-cap (ref settings)) (some 2)))
     (assert (ok? (set-max-active (ref settings)
                                  (roadmap-name-of roadmap-name)
-                                 none)))
+                                 field-change/clear)))
     (assert (= (stored-cap (ref settings)) none))))
 
 (deftest each-cap-change-records-one-event-with-old-and-new
   (let (settings (scratch-ledger "max-active-events"))
     (unwrap-ok (set-max-active (ref settings)
                                (roadmap-name-of roadmap-name)
-                               (some 2)))
+                               (field-change/set-to 2)))
     (unwrap-ok (set-max-active (ref settings)
                                (roadmap-name-of roadmap-name)
-                               (some 3)))
+                               (field-change/set-to 3)))
     (let (events (cap-events (ref settings)))
       (assert (= (len events) 2))
       (assert (= (first (at events 0)) none))
@@ -196,7 +206,7 @@
   (let (settings (scratch-ledger "max-active-refusal"))
     (assert (= (refusal-code-of (set-max-active (ref settings)
                                                 (roadmap-name-of roadmap-name)
-                                                (some 0)))
+                                                (field-change/set-to 0)))
                (some (str "max-active-out-of-range"))))
     (assert (= (stored-cap (ref settings)) none))
     (assert (empty? (cap-events (ref settings))))))
@@ -205,7 +215,7 @@
   (let (settings (scratch-ledger "max-active-unknown"))
     (assert (= (refusal-code-of (set-max-active (ref settings)
                                                 (roadmap-name-of "nope")
-                                                (some 1)))
+                                                (field-change/set-to 1)))
                (some (str "roadmap-not-found"))))))
 
 (deftest a-full-roadmap-refuses-a-claim-and-writes-nothing
@@ -217,7 +227,7 @@
         third (research (ref settings)))
     (unwrap-ok (set-max-active (ref settings)
                                (roadmap-name-of roadmap-name)
-                               (some 2)))
+                               (field-change/set-to 2)))
     (let (readiness (readiness-in (ref settings)))
       (assert (empty? (:ready readiness)))
       (assert (= (len (:blocked readiness)) 1))
@@ -245,12 +255,12 @@
   (let (settings (scratch-ledger "max-active-same"))
     (let (set (unwrap-ok (set-max-active (ref settings)
                                          (roadmap-name-of roadmap-name)
-                                         (some 2))))
+                                         (field-change/set-to 2))))
       (assert (some? (:changed-at set)))
       (let (events-before (len (unwrap-ok (all-events settings)))
             same (unwrap-ok (set-max-active (ref settings)
                                             (roadmap-name-of roadmap-name)
-                                            (some 2))))
+                                            (field-change/set-to 2))))
         (assert (none? (:changed-at same)))
         (assert (= (len (unwrap-ok (all-events settings)))
                    events-before))
@@ -261,7 +271,7 @@
     (let (events-before (len (unwrap-ok (all-events settings)))
           cleared (unwrap-ok (set-max-active (ref settings)
                                              (roadmap-name-of roadmap-name)
-                                             none)))
+                                             field-change/clear)))
       (assert (none? (:changed-at cleared)))
       (assert (= (len (unwrap-ok (all-events settings)))
                  events-before))
@@ -284,10 +294,10 @@
                                (roadmap-name-of roadmap-name)
                                (->roadmap-change
                                  :repository none
-                                 :max-active (cap-change/set-to (some 3))
+                                 :max-active (field-change/set-to 3)
                                  :manager (some (->session :name (str "new-manager")))
                                  :design-gate none
-                                 :max-design-rounds cap-change/keep)))
+                                 :max-design-rounds field-change/keep)))
     (assert (= (stored-manager (ref settings))
                (str "new-manager")))
     (assert (= (stored-cap (ref settings)) (some 3)))
@@ -312,10 +322,10 @@
                                   (roadmap-name-of roadmap-name)
                                   (->roadmap-change
                                     :repository none
-                                    :max-active (cap-change/set-to (some 3))
+                                    :max-active (field-change/set-to 3)
                                     :manager (some (->session :name (str "manager")))
                                     :design-gate none
-                                    :max-design-rounds cap-change/keep)))
+                                    :max-design-rounds field-change/keep)))
                (some (str "manager-unchanged"))))
     (assert (= (stored-cap (ref settings)) none))))
 
@@ -376,7 +386,7 @@
                                                                 "manager")))))
     (unwrap-ok (set-max-active (ref settings)
                                (roadmap-name-of roadmap-name)
-                               (some 3)))
+                               (field-change/set-to 3)))
     (assert (= (:delivery (unwrap-ok (show-decision (ref settings) (clone id))))
                (:delivery notified)))))
 
@@ -464,7 +474,7 @@
         id (notified-research (ref settings)))
     (unwrap-ok (set-max-active (ref settings)
                                (roadmap-name-of roadmap-name)
-                               (some 3)))
+                               (field-change/set-to 3)))
     (assert (= (len (item-notices-of (ref settings) id))
                1))))
 

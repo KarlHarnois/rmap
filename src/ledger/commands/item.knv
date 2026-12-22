@@ -1,0 +1,135 @@
+(module
+  "Calls the ledger for each item request and names the reply it gives.")
+
+(use ledger/operations/new-items add-item)
+(use ledger/operations/items list-items show-item)
+(use ledger/operations/item-edits edit-item)
+(use ledger/operations/claims claim-item)
+
+(use ledger/operations/moves advance-item close-item
+                             drop-item)
+
+(use ledger/operations/criterion-verdicts verify-criterion)
+
+(use ledger/operations/external-blockers add-external-blocker
+                                         clear-external-blocker)
+
+(use ledger/operations/blocker-rechecks recheck-external-blocker)
+(use ledger/operations/item-notices notify-item)
+(use ledger/core/new-items ->item-draft)
+(use ledger/core/item-edits ->item-edit)
+(use ledger/core/move ->advancement)
+(use ledger/model/sessions ->claim-request)
+(use ledger/model/criteria ->verify-request)
+
+(use ledger/model/blocker-checks ->blocker-draft
+                                 ->blocker-recheck)
+
+(use ledger/commands/item-requests item-request)
+(use ledger/commands/replies reply)
+
+(export perform-item)
+
+(defn perform-item (settings request)
+  (match request
+    ((item-request/add :roadmap roadmap
+                       :parent parent
+                       :title title
+                       :description description
+                       :criteria criteria
+                       :kind kind
+                       :origin origin
+                       :priority priority
+                       :exclusive exclusivity
+                       :blocked-by blocked-by
+                       :discovered-from discovered-from)
+     (map-ok (add-item settings roadmap
+                       (->item-draft :parent parent
+                                     :title title
+                                     :description description
+                                     :criteria criteria
+                                     :kind kind
+                                     :origin origin
+                                     :priority priority
+                                     :exclusive exclusivity
+                                     :blocked-by blocked-by
+                                     :discovered-from discovered-from))
+             (fn (item) (reply/item-added item))))
+    ((item-request/list roadmap)
+     (map-ok (list-items settings roadmap)
+       (fn (items) (reply/items-listed items))))
+    ((item-request/show id)
+     (map-ok (show-item settings id)
+       (fn (detail) (reply/item-shown detail))))
+    ((item-request/edit :item id
+                        :title title
+                        :priority priority
+                        :description description
+                        :criteria criteria
+                        :exclusive exclusivity
+                        :parent parent)
+     (map-ok (edit-item settings id
+                        (->item-edit :title title
+                                     :priority priority
+                                     :description description
+                                     :criteria criteria
+                                     :exclusive exclusivity
+                                     :parent parent))
+             (fn (item) (reply/item-edited item))))
+    ((item-request/claim :item id
+                         :session session
+                         :branch branch
+                         :base base)
+     (map-ok (claim-item
+               settings id
+               (->claim-request :session session :branch branch :base base))
+             (fn (item) (reply/item-moved item))))
+    ((item-request/advance :item id
+                           :to target
+                           :kind-change change)
+     (map-ok (advance-item settings id
+                           (->advancement :to target :kind-change change))
+             (fn (item) (reply/item-moved item))))
+    ((item-request/close id)
+     (map-ok (close-item settings id)
+       (fn (item) (reply/item-moved item))))
+    ((item-request/verify :item id
+                          :criterion criterion
+                          :verdict verdict
+                          :reviewer reviewer
+                          :head head
+                          :note note)
+     (map-ok (verify-criterion settings
+                               (->verify-request :item id
+                                                 :criterion criterion
+                                                 :verdict verdict
+                                                 :reviewer reviewer
+                                                 :head head
+                                                 :note note))
+             (fn (recorded) (reply/criterion-verified recorded))))
+    ((item-request/drop id reason)
+     (map-ok (drop-item settings id reason)
+       (fn (item) (reply/item-moved item))))
+    ((item-request/block :item id
+                         :text text
+                         :checked-by checker
+                         :check-after check-after)
+     (map-ok (add-external-blocker settings id
+                                   (->blocker-draft :text text
+                                                    :checked-by checker
+                                                    :check-after check-after))
+             (fn (blocker) (reply/external-blocker-changed blocker))))
+    ((item-request/unblock id blocker note)
+     (map-ok (clear-external-blocker settings id blocker note)
+       (fn (cleared) (reply/external-blocker-changed cleared))))
+    ((item-request/recheck :item id
+                           :blocker blocker
+                           :until until)
+     (map-ok (recheck-external-blocker settings id
+                                       (->blocker-recheck :blocker blocker
+                                                          :until until))
+             (fn (rechecked)
+               (reply/external-blocker-rechecked rechecked))))
+    ((item-request/notify id notified kind)
+     (map-ok (notify-item settings id notified kind)
+       (fn (detail) (reply/item-shown detail))))))

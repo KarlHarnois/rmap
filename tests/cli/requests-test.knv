@@ -1,96 +1,18 @@
-(use ledger/model/sessions ->claim-draft)
 (use ledger/model ->item-id ->session)
-(use ledger/api request)
-(use ledger/api/item criteria-input description-input)
-(use support/command-lines refusal-of request-of words-of)
-(use support/references roadmap-name-of)
-(use support/references branch-name-of)
-
-(defn draft-for (extra)
-  (match (request-of (add-words extra))
-    ((some (request/add-item _ draft)) (some draft))
-    (_ none)))
-
-(defn edit-for (words)
-  (match (request-of words)
-    ((some (request/edit-item _ edit)) (some edit))
-    (_ none)))
-
-(defn add-words (extra)
-  (let (words (words-of (vec "item" "add" "--roadmap" "road"
-                             "--title" "work" "--kind"
-                             "research")))
-    (for-each (iter extra)
-      (fn (word) (push! words (str word))))
-    words))
-
-(deftest an-item-without-a-priority-gets-the-default
-  (assert (= (:priority (unwrap (draft-for (the (vec (ref str)) (vec)))))
-             2)))
-
-(deftest an-item-keeps-the-priority-it-is-given
-  (assert (= (:priority (unwrap (draft-for (vec "--priority" "4"))))
-             4)))
-
-(deftest an-item-without-a-description-has-none
-  (assert (= (:description (unwrap (draft-for (the (vec (ref str)) (vec)))))
-             description-input/unspecified)))
-
-(deftest an-item-keeps-the-description-it-is-given
-  (assert (= (:description (unwrap (draft-for (vec "--description"
-                                                   "the spec"))))
-             (description-input/text (str "the spec")))))
-
-(deftest an-item-reads-its-description-from-a-file
-  (assert (= (:description (unwrap (draft-for (vec "--description-file"
-                                                   "specs.txt"))))
-             (description-input/from-file (str "specs.txt")))))
-
-(deftest an-item-reads-its-description-from-stdin
-  (assert (= (:description (unwrap (draft-for (vec "--description-file" "-"))))
-             description-input/from-stdin)))
-
-(deftest an-item-keeps-each-criterion-it-is-given-in-order
-  (assert (= (:criteria
-               (unwrap (draft-for
-                         (vec "--criterion" "first" "--criterion" "second"))))
-             (criteria-input/values (vec (str "first") (str "second"))))))
-
-(deftest an-item-reads-its-criteria-from-a-file
-  (assert (= (:criteria (unwrap (draft-for (vec "--criteria-file" "c.txt"))))
-             (criteria-input/from-file (str "c.txt")))))
-
-(deftest blockers-are-read-from-a-comma-list-with-blanks-dropped
-  (assert (= (:blocked-by (unwrap (draft-for (vec "--after"
-                                                  " rm-0001, rm-0002,,"))))
-             (vec (->item-id :value (str "rm-0001"))
-                  (->item-id :value (str "rm-0002"))))))
-
-(deftest an-unknown-kind-is-refused
-  (assert (some? (refusal-of (vec "item" "add" "--roadmap"
-                                  "road" "--title" "work"
-                                  "--kind" "chore")))))
-
-(deftest an-edit-request-carries-the-fields-it-is-given
-  (let (edit (unwrap (edit-for (vec "item" "edit" "rm-0001"
-                                    "--title" "new"
-                                    "--priority" "3"))))
-    (assert (= (:title edit) (some (str "new"))))
-    (assert (= (:priority edit) (some 3)))
-    (assert (= (:description edit) description-input/unspecified))))
-
-(deftest an-edit-without-a-field-is-refused
-  (assert (some? (refusal-of (vec "item" "edit" "rm-0001")))))
+(use ledger/commands/item-requests item-request)
+(use ledger/commands/requests request)
+(use support/command-lines refusal-of request-of)
+(use support/references branch-name-of roadmap-name-of)
 
 (deftest a-claim-keeps-the-branch-and-base-it-is-given
   (assert (= (request-of (vec "item" "claim" "rm-0001"
                               "--session" "s1" "--branch"
                               "feature" "--base" "trunk"))
-             (some (request/claim (->claim-draft
-                                    :item (->item-id :value (str "rm-0001"))
-                                    :session (->session :name (str "s1"))
-                                    :branch (some (branch-name-of "feature"))
-                                    :base (some (branch-name-of "trunk"))))))))
+             (some (request/item (item-request/claim
+                                   :item (->item-id :value (str "rm-0001"))
+                                   :session (->session :name (str "s1"))
+                                   :branch (some (branch-name-of "feature"))
+                                   :base (some (branch-name-of "trunk"))))))))
 
 (deftest ready-without-a-limit-asks-for-the-ready-items
   (assert (= (request-of (vec "ready" "--roadmap" "road"))
@@ -106,38 +28,10 @@
   (assert (some? (refusal-of
                    (vec "item" "advance" "rm-0001" "open" "--kind" "design")))))
 
-(deftest an-item-refuses-a-description-and-a-description-file
-  (assert (some? (refusal-of (add-words (vec "--description"
-                                             "the spec"
-                                             "--description-file"
-                                             "specs.txt"))))))
-
 (deftest a-claim-without-branch-or-base-leaves-both-to-the-ledger
   (assert (= (request-of (vec "item" "claim" "rm-0001" "--session" "s1"))
-             (some (request/claim (->claim-draft :item (->item-id :value (str "rm-0001"))
-                                                 :session (->session :name (str "s1"))
-                                                 :branch none
-                                                 :base none))))))
-
-(deftest an-item-without-a-criterion-has-none
-  (assert (= (:criteria (unwrap (draft-for (the (vec (ref str)) (vec)))))
-             criteria-input/unspecified)))
-
-(deftest an-item-refuses-a-criterion-and-a-criteria-file
-  (assert (some? (refusal-of
-                   (add-words
-                     (vec "--criterion" "first" "--criteria-file" "c.txt"))))))
-
-(deftest an-edit-carries-its-criteria
-  (assert (= (:criteria (unwrap
-                          (edit-for
-                            (vec "item" "edit" "rm-0001"
-                                 "--criterion" "first"
-                                 "--criterion" "second"))))
-             (criteria-input/values (vec (str "first") (str "second"))))))
-
-(deftest an-edit-reads-its-description
-  (assert (= (:description
-               (unwrap (edit-for
-                         (vec "item" "edit" "rm-0001" "--description" "spec"))))
-             (description-input/text (str "spec")))))
+             (some (request/item (item-request/claim
+                                   :item (->item-id :value (str "rm-0001"))
+                                   :session (->session :name (str "s1"))
+                                   :branch none
+                                   :base none))))))

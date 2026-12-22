@@ -1,29 +1,46 @@
 (module
   "Names each pull request request the ledger runs, and calls the ledger for each one and names the reply it gives.")
 
-(use ledger/delivery-api ->review-start-request
-                         carry-request carry-verdicts
-                         decide-finding dismiss
-                         dismissal-request finding-decision
-                         record-head record-review
-                         review-draft show-pull-request
-                         start-review)
+(use ledger/model/pull-requests ->review-start-request
+                                review-draft)
 
-(use ledger/state item-id session)
+(use ledger/model/carries ->carry-request)
+(use ledger/operations/carries carry-verdicts)
+(use ledger/operations/finding-outcomes decide-finding)
+(use ledger/operations/dismissals dismiss)
+(use ledger/model/dismissals ->dismissal-request)
+(use ledger/model/decided-findings ->finding-decision)
+(use ledger/model/finding-outcomes outcome-kind)
+(use ledger/model/findings finding-id review-id)
+(use ledger/operations/head-records record-head)
+(use ledger/operations/reviews record-review)
+(use ledger/operations/pull-requests show-pull-request)
+(use ledger/operations/review-starts start-review)
+(use ledger/model item-id session)
 (use ledger/model/items review-kind)
 (use ledger/commands/pr-replies pr-reply)
 (use ledger/commands/replies reply)
 (use ledger/model/references commit-sha)
+(use ledger/core/pull-request-views pull-request-view-of)
 
 (export perform-pull-request pr-operation)
 
 (defenum pr-operation
   (start-review item-id session (option review-kind))
   (review review-draft)
-  (dismiss dismissal-request)
-  (decide-finding finding-decision)
+  (dismiss :item item-id
+           :review review-id
+           :reason string
+           :by session)
+  (decide-finding :finding finding-id
+                  :outcome outcome-kind
+                  :reason string
+                  :by (option session))
   (record-head item-id commit-sha)
-  (carry carry-request)
+  (carry :item item-id
+         :from commit-sha
+         :to commit-sha
+         :reason string)
   (show item-id))
 
 (defn perform-pull-request (settings operation)
@@ -45,18 +62,40 @@
     ((pr-operation/review request)
      (map-ok (record-review settings request)
        (fn (recorded) (pr-reply/reviewed recorded))))
-    ((pr-operation/dismiss request)
-     (map-ok (dismiss settings request)
-       (fn (dismissed) (pr-reply/dismissed dismissed))))
-    ((pr-operation/decide-finding request)
-     (map-ok (decide-finding settings request)
-       (fn (decided) (pr-reply/finding-decided decided))))
+    ((pr-operation/dismiss :item item
+                           :review review
+                           :reason reason
+                           :by dismisser)
+     (map-ok (dismiss settings
+                      (->dismissal-request :item item
+                                           :review review
+                                           :reason reason
+                                           :by dismisser))
+             (fn (dismissed) (pr-reply/dismissed dismissed))))
+    ((pr-operation/decide-finding :finding finding
+                                  :outcome outcome
+                                  :reason reason
+                                  :by decider)
+     (map-ok (decide-finding settings
+                             (->finding-decision :finding finding
+                                                 :outcome outcome
+                                                 :reason reason
+                                                 :by decider))
+             (fn (decided) (pr-reply/finding-decided decided))))
     ((pr-operation/record-head id head)
      (map-ok (record-head settings id head)
        (fn (recorded) (pr-reply/head-recorded recorded))))
-    ((pr-operation/carry request)
-     (map-ok (carry-verdicts settings request)
-       (fn (carried) (pr-reply/carried carried))))
+    ((pr-operation/carry :item item
+                         :from from
+                         :to to
+                         :reason reason)
+     (map-ok (carry-verdicts settings
+                             (->carry-request :item item
+                                              :from from
+                                              :to to
+                                              :reason reason))
+             (fn (carried) (pr-reply/carried carried))))
     ((pr-operation/show id)
      (map-ok (show-pull-request settings id)
-       (fn (pull-request) (pr-reply/shown pull-request))))))
+       (fn (pull-request)
+         (pr-reply/shown (pull-request-view-of (ref pull-request))))))))

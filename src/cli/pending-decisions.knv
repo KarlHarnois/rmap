@@ -1,19 +1,12 @@
 (module
   "Holds a decision proposal or revision that waits on its document, and completes it into a decision request once the document is read.")
 
-(use ledger/api decision-request)
+(use ledger/api decision-id decision-request field-change
+                item-id parse-text roadmap-name)
 
-(use ledger/api/decision ->decision-draft decision-id
-                         proposal supersedes-change)
-
-(use ledger/api/item item-id)
-
-(use ledger/api/identifiers parse-decision-id parse-item-id
-                            parse-roadmap-name roadmap-name)
-
-(use knave-commandant switch-state)
 (use cli/item-ids item-ids-of)
 (use cli/parsed-options parsed-option)
+(use cli/field-changes change-of)
 
 (use cli/command-line/decision-commands decision-propose-args
                                         decision-revise-args)
@@ -23,7 +16,7 @@
 
 (defenum pending-decision
   (propose placement)
-  (revise decision-id supersedes-change))
+  (revise decision-id (field-change decision-id)))
 
 (defstruct placement
   :roadmap roadmap-name
@@ -36,11 +29,10 @@
     (result pending-decision string)))
 
 (defn proposal-pending (args)
-  (let-try (roadmap (parse-roadmap-name (clone (:roadmap args)))
-            item (parsed-option (clone (:item args)) parse-item-id)
+  (let-try (roadmap (parse-text (clone (:roadmap args)))
+            item (parsed-option (clone (:item args)) parse-text)
             blocks (item-ids-of (clone (:blocks args)))
-            supersedes (parsed-option (clone (:supersedes args))
-                                      parse-decision-id))
+            supersedes (parsed-option (clone (:supersedes args)) parse-text))
     (ok (pending-decision/propose (->placement :roadmap roadmap
                                                :item item
                                                :blocks blocks
@@ -51,34 +43,24 @@
     (result pending-decision string)))
 
 (defn revision-pending (args)
-  (let-try (id (parse-decision-id (clone (:id args)))
+  (let-try (id (parse-text (clone (:id args)))
             change (supersedes-change-of (clone (:supersedes args))
                                          (clone (:no-supersedes args))))
     (ok (pending-decision/revise id change))))
 
-(type with-proposal
-  (fn (pending-decision proposal) decision-request))
-
 (defn with-proposal (pending proposal)
   (match pending
-    ((propose placement)
-     (decision-request/propose (->decision-draft
-                                 :roadmap (clone (:roadmap placement))
-                                 :item (clone (:item placement))
-                                 :blocks (clone (:blocks placement))
-                                 :supersedes (clone (:supersedes placement))
-                                 :proposal proposal)))
-    ((revise id change)
-     (decision-request/revise id proposal change))))
+    ((pending-decision/propose placement)
+     (decision-request/propose :roadmap (clone (:roadmap placement))
+                               :item (clone (:item placement))
+                               :blocks (clone (:blocks placement))
+                               :supersedes (clone (:supersedes placement))
+                               :proposal proposal))
+    ((pending-decision/revise id change)
+     (decision-request/revise :decision id
+                              :proposal proposal
+                              :supersedes change))))
 
 (defn supersedes-change-of (supersedes cleared)
-  (match supersedes
-    ((some id)
-     (map-ok (parse-decision-id id)
-       (fn (target) (supersedes-change/retarget target))))
-    (none (ok (cleared-supersedes cleared)))))
-
-(defn cleared-supersedes (cleared)
-  (match cleared
-    (switch-state/on supersedes-change/clear)
-    (switch-state/off supersedes-change/keep)))
+  (map-ok (parsed-option supersedes parse-text)
+    (fn (target) (change-of target cleared))))
