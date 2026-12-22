@@ -3,8 +3,14 @@
 (use ledger/model ->item-id)
 (use ledger/commands/item-requests item-request)
 (use ledger/commands/requests request)
-(use support/command-lines refusal-of request-of words-of)
-(use ledger/model/text-sources text-source)
+(use cli/documents document-source)
+(use cli/invocation invocation)
+
+(use cli/pending-items ->item-text-sources
+                       item-text-sources)
+
+(use support/command-lines invocation-of refusal-of
+                           request-of words-of)
 
 (defn description-in (words)
   (match (unwrap (item-request-of words))
@@ -21,6 +27,16 @@
   (match (unwrap (item-request-of words))
     ((item-request/add :criteria criteria) criteria)
     ((item-request/edit :criteria criteria) criteria)
+    (_ none)))
+
+(type sources-in
+  (fn ((vec string))
+    (option item-text-sources)))
+
+(defn sources-in (words)
+  (match (invocation-of words)
+    ((ok (invocation/on-item-texts _ pending))
+     (some (clone (:sources pending))))
     (_ none)))
 
 (defn priority-in (words)
@@ -61,24 +77,39 @@
 
 (deftest an-item-keeps-the-description-it-is-given
   (assert (= (description-in (add-words (vec "--description" "the spec")))
-             (some (text-source/given (str "the spec"))))))
+             (some (str "the spec")))))
 
-(deftest an-item-reads-its-description-from-a-file
-  (assert (= (description-in (add-words (vec "--description-file" "specs.txt")))
-             (some (text-source/from-file (str "specs.txt"))))))
+(deftest an-item-waits-on-its-description-file
+  (assert (= (sources-in (add-words (vec "--description-file" "specs.txt")))
+             (some (->item-text-sources :description (some (document-source/file
+                                                             (str "specs.txt")))
+                                        :criteria none)))))
 
-(deftest an-item-reads-its-description-from-stdin
-  (assert (= (description-in (add-words (vec "--description-file" "-")))
-             (some text-source/from-stdin))))
+(deftest a-dash-description-file-waits-on-stdin
+  (assert (= (sources-in (add-words (vec "--description-file" "-")))
+             (some (->item-text-sources :description (some
+                                                       document-source/stdin)
+                                        :criteria none)))))
 
 (deftest an-item-keeps-each-criterion-it-is-given-in-order
   (assert (= (criteria-in (add-words
                             (vec "--criterion" "first" "--criterion" "second")))
-             (some (text-source/given (vec (str "first") (str "second")))))))
+             (some (vec (str "first") (str "second"))))))
 
-(deftest an-item-reads-its-criteria-from-a-file
-  (assert (= (criteria-in (add-words (vec "--criteria-file" "c.txt")))
-             (some (text-source/from-file (str "c.txt"))))))
+(deftest an-item-waits-on-its-criteria-file
+  (assert (= (sources-in (add-words (vec "--criteria-file" "c.txt")))
+             (some (->item-text-sources :description none
+                                        :criteria (some (document-source/file (str
+                                                                                "c.txt"))))))))
+
+(deftest an-edit-waits-on-its-files
+  (assert
+    (= (sources-in (words-of (vec "item" "edit" "rm-0001"
+                                  "--description-file"
+                                  "specs.txt"
+                                  "--criteria-file" "-")))
+       (some (->item-text-sources :description (some (document-source/file (str "specs.txt")))
+                                  :criteria (some document-source/stdin))))))
 
 (deftest blockers-are-read-from-a-comma-list-with-blanks-dropped
   (assert (= (blockers-in (add-words (vec "--after" " rm-0001, rm-0002,,")))
@@ -132,9 +163,9 @@
   (assert (= (criteria-in (vec "item" "edit" "rm-0001"
                                "--criterion" "first"
                                "--criterion" "second"))
-             (some (text-source/given (vec (str "first") (str "second")))))))
+             (some (vec (str "first") (str "second"))))))
 
 (deftest an-edit-reads-its-description
   (assert (= (description-in (vec "item" "edit" "rm-0001"
                                   "--description" "spec"))
-             (some (text-source/given (str "spec"))))))
+             (some (str "spec")))))
