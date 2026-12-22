@@ -1,0 +1,469 @@
+(use ledger/core/manager-reads due-to)
+(use ledger/core/read-set tables-of)
+(use ledger/core/rulings ->ruling-query ruling-visibility)
+
+(use ledger/operations/rulings new-ruling-reads
+                               ruling-list-reads
+                               ruling-reads)
+
+(use ledger/operations/settled settled-reads)
+
+(use support/hidden-tables hide-tables-outside
+                           make-unreadable)
+
+(use ledger/model ->item-id ->session ->timestamp)
+
+(use ledger/model/deliveries ->awaited-read ->manager-read
+                             delivery notice)
+
+(use ledger/model/decisions decision-id-of)
+(use ledger/model/events event-type)
+(use ledger/operations/items show-item)
+(use support/decisions mark-status proposal-in proposed-id)
+(use ledger/operations/decisions propose-decision)
+(use support/item-drafts research research-in)
+
+(use support/ledger ledger-with-two-roadmaps
+                    other-roadmap-name roadmap-name
+                    scratch-ledger session-named)
+
+(use support/ledger-reads all-events refusal-code-of)
+(use support/references actor-of roadmap-name-of)
+
+(use support/rulings add-ruling added-ruling list-rulings
+                     notify-ruling read-ruling read-settled
+                     ruling-draft-for ruling-id-of
+                     show-ruling superseding-ruling)
+
+(defn ids (rulings)
+  (collect (map (iter rulings)
+             (fn (ruling) (clone (:id ruling))))))
+
+(defn decision-ids (decisions)
+  (collect (map (iter decisions)
+             (fn (decision)
+               (clone (decision-id-of decision))))))
+
+(defn event-count (settings)
+  (len (unwrap-ok (all-events settings))))
+
+(defn last-event-type (settings)
+  (:type (unwrap (last (unwrap-ok (all-events settings))))))
+
+(defn read-at-fixed-clock ()
+  (delivery/read (->manager-read :session (session-named "manager")
+                                 :at (->timestamp :value (str "2026-03-03T00:00:00Z"))
+                                 :notice notice/unsent)))
+
+(defn notified-unread ()
+  (delivery/unread (->awaited-read :manager (session-named "manager")
+                                   :notice (notice/sent (fixed-clock)))))
+
+(defn fixed-clock ()
+  (->timestamp :value (str "2026-03-03T00:00:00Z")))
+
+(defn superseded-pair (name)
+  (let (settings (scratch-ledger name)
+        item (research (ref settings))
+        target (added-ruling (ref settings) (clone item))
+        successor (superseding-ruling (ref settings)
+                                      item
+                                      (clone (:id target))))
+    (pair settings successor)))
+
+(deftest a-ruling-records-its-item-question-choice-and-reason
+  (let (settings (scratch-ledger "ruling-add")
+        item (research (ref settings))
+        detail (unwrap-ok (show-item (ref settings) (clone item)))
+        made (added-ruling (ref settings) (clone item)))
+    (assert (= (:item made) item))
+    (assert (= (:roadmap-id made)
+               (:roadmap-id (:item detail))))
+    (assert (= (:question made) (str "Which store?")))
+    (assert (= (:choice made) (str "Postgres")))
+    (assert (= (:reason made) (str "It already runs")))
+    (assert (= (:ruled-by made) (actor-of "tester")))
+    (assert (none? (:supersedes made)))
+    (assert (none? (:superseded-by made)))))
+
+(deftest a-ruling-records-one-event-on-its-item
+  (let (settings (scratch-ledger "ruling-event")
+        item (research (ref settings))
+        before (len (unwrap-ok (all-events (ref settings))))
+        _made (added-ruling (ref settings) (clone item))
+        events (unwrap-ok (all-events (ref settings)))
+        event (unwrap (last events)))
+    (assert (= (len events) (inc before)))
+    (assert (= (:type event) event-type/ruling-recorded))
+    (assert (= (:item-id event) (some item)))
+    (assert (none? (:decision-id event)))))
+
+(deftest a-ruling-on-a-missing-item-is-refused
+  (let (settings (scratch-ledger "ruling-no-item"))
+    (assert (= (refusal-code-of (add-ruling (ref settings)
+                                            (ruling-draft-for
+                                              (->item-id :value (str "rm-ffff"))
+                                              "q" "c" "r"
+                                              none)))
+               (some (str "item-not-found"))))))
+
+(deftest superseding-records-both-links
+  (let (settings (scratch-ledger "ruling-supersede")
+        item (research (ref settings))
+        target (added-ruling (ref settings) (clone item))
+        successor (superseding-ruling (ref settings)
+                                      (clone item)
+                                      (clone (:id target))))
+    (assert (= (:supersedes successor)
+               (some (clone (:id target)))))
+    (assert (= (:superseded-by (unwrap-ok (show-ruling (ref settings)
+                                                       (clone (:id target)))))
+               (some (clone (:id successor)))))))
+
+(deftest superseding-a-missing-ruling-is-refused
+  (let (settings (scratch-ledger "ruling-supersede-missing")
+        item (research (ref settings)))
+    (assert (= (refusal-code-of (add-ruling (ref settings)
+                                            (ruling-draft-for
+                                              (clone item)
+                                              "q" "c" "r"
+                                              (some (ruling-id-of "rm-ffff")))))
+               (some (str "ruling-not-found"))))))
+
+(deftest superseding-a-superseded-ruling-is-refused
+  (let (settings (scratch-ledger "ruling-supersede-twice")
+        item (research (ref settings))
+        target (added-ruling (ref settings) (clone item))
+        _ (superseding-ruling (ref settings)
+                              (clone item)
+                              (clone (:id target))))
+    (assert (= (refusal-code-of (add-ruling (ref settings)
+                                            (ruling-draft-for
+                                              (clone item)
+                                              "q" "c" "r"
+                                              (some (clone (:id target))))))
+               (some (str "ruling-superseded"))))))
+
+(deftest the-list-hides-superseded-rulings-unless-all
+  (let (settings (scratch-ledger "ruling-list")
+        item (research (ref settings))
+        target (added-ruling (ref settings) (clone item))
+        successor (superseding-ruling (ref settings)
+                                      (clone item)
+                                      (clone (:id target)))
+        live (unwrap-ok (list-rulings (ref settings)
+                                      none none
+                                      ruling-visibility/live))
+        all (unwrap-ok (list-rulings (ref settings)
+                                     none none
+                                     ruling-visibility/all)))
+    (assert (= (ids (ref live))
+               (vec (clone (:id successor)))))
+    (assert (= (ids (ref all))
+               (vec (clone (:id target))
+                    (clone (:id successor)))))))
+
+(deftest the-list-narrows-to-a-roadmap-and-an-item
+  (let (settings (ledger-with-two-roadmaps "ruling-list-narrow")
+        here (research (ref settings))
+        elsewhere (research-in (ref settings) other-roadmap-name)
+        made (added-ruling (ref settings) (clone here))
+        _ (added-ruling (ref settings) (clone elsewhere))
+        by-roadmap (unwrap-ok (list-rulings (ref settings)
+                                            (some (roadmap-name-of
+                                                    roadmap-name))
+                                            none
+                                            ruling-visibility/live))
+        by-item (unwrap-ok (list-rulings (ref settings)
+                                         none
+                                         (some (clone here))
+                                         ruling-visibility/live)))
+    (assert (= (ids (ref by-roadmap))
+               (vec (clone (:id made)))))
+    (assert (= (ids (ref by-item))
+               (vec (clone (:id made)))))))
+
+(deftest listing-an-unknown-roadmap-is-refused
+  (let (settings (scratch-ledger "ruling-list-no-roadmap"))
+    (assert (= (refusal-code-of (list-rulings (ref settings)
+                                              (some (roadmap-name-of "nowhere"))
+                                              none
+                                              ruling-visibility/live))
+               (some (str "roadmap-not-found"))))))
+
+(deftest listing-an-unknown-item-is-refused
+  (let (settings (scratch-ledger "ruling-list-no-item"))
+    (assert (= (refusal-code-of (list-rulings (ref settings)
+                                              none
+                                              (some (->item-id :value (str "rm-ffff")))
+                                              ruling-visibility/live))
+               (some (str "item-not-found"))))))
+
+(deftest showing-a-missing-ruling-is-refused
+  (let (settings (scratch-ledger "ruling-show-missing"))
+    (assert (= (refusal-code-of (show-ruling (ref settings)
+                                             (ruling-id-of "rm-ffff")))
+               (some (str "ruling-not-found"))))))
+
+(deftest a-superseding-ruling-waits-for-the-roadmaps-manager-to-read-it
+  (let (settings (scratch-ledger "ruling-delivery")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (clone (:id first))))
+    (assert (= (:delivery first) delivery/not-due))
+    (assert (= (:delivery second)
+               (due-to (ref (->session :name (str "manager"))))))
+    (assert (= (:delivery (unwrap-ok (show-ruling (ref settings)
+                                                  (clone (:id second)))))
+               (due-to (ref (->session :name (str "manager"))))))))
+
+(deftest the-managers-read-of-a-superseding-ruling-marks-it-read
+  (let (settings (scratch-ledger "read-ruling-manager")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (clone (:id first)))
+        read (unwrap-ok (read-ruling (ref settings)
+                                     (clone (:id second))
+                                     (session-named "manager"))))
+    (assert (= (:delivery read) (read-at-fixed-clock)))
+    (assert (= (:delivery (unwrap-ok (show-ruling (ref settings)
+                                                  (clone (:id second)))))
+               (read-at-fixed-clock)))
+    (assert (= (last-event-type (ref settings)) event-type/ruling-read))))
+
+(deftest a-read-of-a-ruling-by-another-session-records-nothing
+  (let (settings (scratch-ledger "read-ruling-other")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (clone (:id first)))
+        before (event-count (ref settings)))
+    (unwrap-ok (read-ruling (ref settings)
+                            (clone (:id second))
+                            (session-named "worker")))
+    (assert (= (event-count (ref settings)) before))))
+
+(deftest a-read-of-a-ruling-that-supersedes-nothing-records-nothing
+  (let (settings (scratch-ledger "read-ruling-not-due")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        before (event-count (ref settings))
+        read (unwrap-ok (read-ruling (ref settings)
+                                     (clone (:id first))
+                                     (session-named "manager"))))
+    (assert (= (:delivery read) delivery/not-due))
+    (assert (= (event-count (ref settings)) before))))
+
+(deftest a-notice-of-a-superseding-ruling-records-its-time-and-an-event
+  (let (settings (scratch-ledger "notify-ruling-manager")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (clone (:id first)))
+        notified (unwrap-ok (notify-ruling (ref settings)
+                                           (clone (:id second))
+                                           (session-named "manager"))))
+    (assert (= (:delivery notified) (notified-unread)))
+    (assert (= (:delivery (unwrap-ok (show-ruling (ref settings)
+                                                  (clone (:id second)))))
+               (notified-unread)))
+    (assert (= (last-event-type (ref settings))
+               event-type/ruling-notified))))
+
+(deftest a-notice-of-a-ruling-that-supersedes-nothing-is-refused
+  (let (settings (scratch-ledger "notify-ruling-not-due")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item)))
+    (assert (= (refusal-code-of (notify-ruling (ref settings)
+                                               (clone (:id first))
+                                               (session-named "manager")))
+               (some (str "delivery-not-listed"))))))
+
+(deftest a-notice-of-a-ruling-to-another-session-is-refused
+  (let (settings (scratch-ledger "notify-ruling-other")
+        item (research (ref settings))
+        first (added-ruling (ref settings) (clone item))
+        second (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (clone (:id first))))
+    (assert (= (refusal-code-of (notify-ruling (ref settings)
+                                               (clone (:id second))
+                                               (session-named "worker")))
+               (some (str "notice-not-manager"))))))
+
+(deftest a-notice-of-an-unknown-ruling-is-refused
+  (let (settings (scratch-ledger "notify-ruling-unknown"))
+    (assert (= (refusal-code-of (notify-ruling (ref settings)
+                                               (ruling-id-of "rm-rfff")
+                                               (session-named "manager")))
+               (some (str "ruling-not-found"))))))
+
+(deftest settled-holds-accepted-decisions-and-live-rulings
+  (let (settings (ledger-with-two-roadmaps "settled-default")
+        accepted (proposed-id (ref settings))
+        proposed (proposed-id (ref settings))
+        item (research (ref settings))
+        target (added-ruling (ref settings) (clone item))
+        successor (superseding-ruling (ref settings)
+                                      (clone item)
+                                      (clone (:id target)))
+        elsewhere (research-in (ref settings) other-roadmap-name)
+        other (added-ruling (ref settings) (clone elsewhere))
+        _ (mark-status (ref settings) (ref accepted) "accepted")
+        settled (unwrap-ok (read-settled (ref settings) none)))
+    (assert (= (decision-ids (:decisions settled))
+               (vec (clone accepted))))
+    (assert (= (ids (:rulings settled))
+               (vec (clone (:id successor))
+                    (clone (:id other)))))
+    (assert (not (contains? (decision-ids (:decisions settled))
+                            (clone proposed))))))
+
+(deftest settled-narrows-to-a-roadmap
+  (let (settings (ledger-with-two-roadmaps "settled-roadmap")
+        accepted (proposed-id (ref settings))
+        item (research (ref settings))
+        _ (added-ruling (ref settings) (clone item))
+        elsewhere (research-in (ref settings) other-roadmap-name)
+        _ (added-ruling (ref settings) (clone elsewhere))
+        _ (mark-status (ref settings) (ref accepted) "accepted")
+        settled (unwrap-ok (read-settled (ref settings)
+                                         (some (roadmap-name-of
+                                                 roadmap-name)))))
+    (assert (= (len (:decisions settled)) 1))
+    (assert (= (len (:rulings settled)) 1))))
+
+(deftest settled-refuses-an-unknown-roadmap
+  (let (settings (ledger-with-two-roadmaps "settled-no-roadmap"))
+    (assert (= (refusal-code-of (read-settled (ref settings)
+                                              (some (roadmap-name-of
+                                                      "nowhere"))))
+               (some (str "roadmap-not-found"))))))
+
+(deftest hiding-a-table-fails-a-command-that-reads-it
+  (let (settings (scratch-ledger "ruling-reads-hidden")
+        item (research (ref settings)))
+    (hide-tables-outside (ref settings)
+                         (ref (vec (str "items") (str "roadmaps"))))
+    (assert (err? (show-item (ref settings) item)))
+    (assert (err? (read-settled (ref settings) none)))))
+
+(deftest adding-a-ruling-reads-no-table-outside-its-read-set
+  (let (made (superseded-pair "ruling-reads-add")
+        settings (ref (first made))
+        draft (ruling-draft-for (clone (:item (second made)))
+                                "q" "c" "r"
+                                (some (clone (:id (second made))))))
+    (hide-tables-outside settings
+                         (ref (tables-of (ref (new-ruling-reads (ref draft))))))
+    (assert (ok? (add-ruling settings draft)))))
+
+(deftest listing-rulings-reads-no-table-outside-its-read-set
+  (let (made (superseded-pair "ruling-reads-list")
+        settings (ref (first made))
+        roadmap (some (roadmap-name-of roadmap-name))
+        item (some (clone (:item (second made))))
+        query (->ruling-query :roadmap (clone roadmap)
+                              :item (clone item)
+                              :visibility ruling-visibility/all))
+    (hide-tables-outside settings
+                         (ref (tables-of (ref (ruling-list-reads (ref
+                                                                   query))))))
+    (assert (= (len (unwrap-ok (list-rulings settings
+                                             roadmap item
+                                             ruling-visibility/all)))
+               2))))
+
+(deftest one-ruling-is-shown-read-and-notified-within-its-read-set
+  (let (made (superseded-pair "ruling-reads-one")
+        settings (ref (first made))
+        id (ref (:id (second made))))
+    (hide-tables-outside settings
+                         (ref (tables-of (ref (ruling-reads id)))))
+    (assert (ok? (show-ruling settings (clone id))))
+    (assert (ok? (notify-ruling settings
+                                (clone id)
+                                (session-named "manager"))))
+    (assert (ok? (read-ruling settings (clone id) (session-named "manager"))))))
+
+(deftest settled-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "ruling-reads-settled")
+        item (research (ref settings))
+        _ (added-ruling (ref settings) (clone item))
+        decision (proposed-id (ref settings))
+        roadmap (some (roadmap-name-of roadmap-name)))
+    (mark-status (ref settings) (ref decision) "accepted")
+    (hide-tables-outside (ref settings)
+                         (ref (tables-of (ref (settled-reads (ref roadmap))))))
+    (let (settled (unwrap-ok (read-settled (ref settings) roadmap)))
+      (assert (= (len (:decisions settled)) 1))
+      (assert (= (len (:rulings settled)) 1)))))
+
+(deftest an-unreadable-ruling-fails-a-command-that-reads-it
+  (let (made (superseded-pair "ruling-rows-unreadable")
+        settings (ref (first made))
+        id (ref (:id (second made))))
+    (make-unreadable settings "rulings" "question"
+                     (as-str (:value id)))
+    (assert (err? (show-ruling settings (clone id))))
+    (assert (err? (list-rulings settings none none ruling-visibility/all)))))
+
+(deftest a-command-on-one-ruling-reads-no-other-ruling-or-item
+  (let (settings (scratch-ledger "ruling-rows-one")
+        item (research (ref settings))
+        other-item (research (ref settings))
+        other (added-ruling (ref settings) (clone other-item))
+        target (added-ruling (ref settings) (clone item)))
+    (make-unreadable (ref settings)
+                     "rulings" "question"
+                     (as-str (:value (:id other))))
+    (make-unreadable (ref settings)
+                     "items" "title"
+                     (as-str (:value other-item)))
+    (let (made (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (clone (:id target)))
+          id (ref (:id made)))
+      (assert (ok? (show-ruling (ref settings) (clone id))))
+      (assert (ok? (notify-ruling (ref settings)
+                                  (clone id)
+                                  (session-named "manager"))))
+      (assert (ok? (read-ruling (ref settings)
+                                (clone id)
+                                (session-named "manager"))))
+      (assert (ok? (list-rulings (ref settings)
+                                 none
+                                 (some item)
+                                 ruling-visibility/live))))))
+
+(deftest a-roadmaps-list-and-settled-read-no-row-of-another-roadmap
+  (let (settings (ledger-with-two-roadmaps "ruling-rows-roadmap")
+        _ (added-ruling (ref settings)
+                        (research (ref settings)))
+        other (added-ruling (ref settings)
+                            (research-in (ref settings) other-roadmap-name))
+        decision (clone (decision-id-of (unwrap-ok
+                                          (propose-decision (ref settings)
+                                                            (proposal-in other-roadmap-name))))))
+    (mark-status (ref settings) (ref decision) "accepted")
+    (make-unreadable (ref settings)
+                     "rulings" "question"
+                     (as-str (:value (:id other))))
+    (make-unreadable (ref settings)
+                     "decisions" "title"
+                     (as-str (:value decision)))
+    (assert (err? (read-settled (ref settings) none)))
+    (assert (ok? (read-settled (ref settings)
+                               (some (roadmap-name-of roadmap-name)))))
+    (assert (= (len (unwrap-ok (list-rulings (ref settings)
+                                             (some (roadmap-name-of
+                                                     roadmap-name))
+                                             none
+                                             ruling-visibility/live)))
+               1))))

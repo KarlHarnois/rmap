@@ -1,17 +1,18 @@
 (module
-  "Names the requests that record or read rulings, checks a ruling is not superseded twice, and builds the ruling a request records.")
+  "Names the requests that record or read rulings, finds a ruling and those a query matches, checks a ruling is not superseded twice, and builds the ruling a request records.")
 
 (use ledger/model item-id roadmap-id session timestamp)
 (use ledger/model/deliveries delivery)
 (use ledger/model/references command-actor roadmap-name)
 (use ledger/core/manager-reads due-to)
 (use ledger/model/rulings ->ruling ruling ruling-id)
+(use ledger/core/snapshot roadmap-in-scope? scope)
 (use ledger/refusal refusal ruling-refusal)
 
 (export ->ruling-draft ->ruling-query ->ruling-stamp
-        ->settled-query check-not-superseded ruling-draft
-        ruling-from ruling-query ruling-stamp
-        ruling-visibility settled-query)
+        check-not-superseded existing-ruling live? matches?
+        ruling-draft ruling-from ruling-query ruling-stamp
+        ruling-visibility)
 
 (defstruct ruling-draft
   :item item-id
@@ -36,9 +37,6 @@
   live
   all)
 
-(defstruct settled-query
-  :roadmap (option roadmap-name))
-
 (type ruling-from
   (fn ((ref ruling-draft) (ref ruling-stamp))
     ruling))
@@ -57,16 +55,55 @@
             :created-at (clone (:created-at stamp))))
 
 (type check-not-superseded
-  (fn ((ref ruling) (ref (option ruling-id)))
+  (fn ((ref ruling))
     (result unit refusal)))
 
-(defn check-not-superseded (target successor)
-  (match successor
-    ((some _)
-     (err (refusal/ruling (ruling-refusal/ruling-superseded (clone (:id target))))))
-    (none (ok (do)))))
+(defn check-not-superseded (target)
+  (if (live? target)
+    (ok (do))
+    (err (refusal/ruling (ruling-refusal/ruling-superseded (clone (:id target)))))))
+
+(type live? (fn ((ref ruling)) bool))
+
+(defn live? (ruling)
+  (none? (:superseded-by ruling)))
+
+(type existing-ruling
+  (fn ((ref (vec ruling)) (ref ruling-id))
+    (result ruling refusal)))
+
+(defn existing-ruling (rulings id)
+  (ok-or (map-some (find (iter rulings)
+                     (fn (ruling) (= (ref (:id ruling)) id)))
+                   clone)
+         (refusal/ruling (ruling-refusal/ruling-not-found (clone id)))))
+
+(type matches?
+  (fn ((ref ruling)
+       (ref ruling-query)
+       (ref scope))
+    bool))
+
+(defn matches? (ruling query scope)
+  (and (roadmap-in-scope? (ref (:roadmap-id ruling)) scope)
+       (about? ruling (ref (:item query)))
+       (visible? ruling (:visibility query))))
 
 (defn supersession-delivery (request stamp)
   (match (:supersedes request)
     ((some _) (due-to (ref (:manager stamp))))
     (none delivery/not-due)))
+
+(type about?
+  (fn ((ref ruling) (ref (option item-id)))
+    bool))
+
+(defn about? (ruling item)
+  (match item
+    ((some id) (= (ref (:item ruling)) id))
+    (none true)))
+
+(defn visible? (ruling visibility)
+  (match visibility
+    (live (live? ruling))
+    (all true)))

@@ -1,63 +1,102 @@
-(use json/value copy-of field json->entries json->text
-                null?)
+(use json/value json->source)
+(use ledger/event-declaration change-event insert-event)
+(use ledger/model ->roadmap-id ->session ->timestamp)
+
+(use ledger/model/deliveries ->awaited-read ->manager-read
+                             delivery notice)
 
 (use ledger/model/events event-type)
-(use ledger/ruling-events ruling-recorded)
+
+(use ledger/ruling-events ruling-notified ruling-read
+                          ruling-recorded)
+
 (use support/items id-of)
-(use support/rulings sample-ruling)
+(use support/rulings ruling-id-of sample-ruling)
 
-(defn side (column which)
-  (-> (ref (changes))
-      (field column)
-      unwrap
-      (field which)
-      unwrap))
+(defn payload-source (draft)
+  (json->source (ref (:payload draft))))
 
-(defn changes ()
-  (unwrap (field (ref (payload)) "changes")))
+(defn unread-ruling (last-notice)
+  (assoc (sample-ruling (some (ruling-id-of "rm-r000")))
+         :delivery (delivery/unread (->awaited-read :manager (manager)
+                                                    :notice last-notice))))
 
-(defn payload ()
-  (let (draft (ruling-recorded (ref (sample-ruling none))))
-    (copy-of (ref (:payload draft)))))
+(defn read-ruling (last-notice)
+  (assoc (sample-ruling (some (ruling-id-of "rm-r000")))
+         :delivery (delivery/read (->manager-read :session (manager)
+                                                  :at (at
+                                                        "2026-01-03T00:00:00Z")
+                                                  :notice last-notice))))
 
-(deftest a-ruling-records-every-column-as-inserted
-  (let (names (collect (map (iter (json->entries (ref (changes))))
-                         (fn (entry) (clone (first entry))))))
-    (sort! names)
-    (assert (= names
-               (vec (str "choice")
-                    (str "created_at")
-                    (str "deliver_to")
-                    (str "id")
-                    (str "item_id")
-                    (str "notified_at")
-                    (str "question")
-                    (str "read_at")
-                    (str "reason")
-                    (str "ruled_by")
-                    (str "supersedes_id"))))
-    (for-each names
-      (fn (column)
-        (assert (null? (ref (side (as-str column) "old"))))))))
+(defn manager ()
+  (->session :name (str "boss")))
 
-(deftest a-ruling-records-its-values
-  (assert (= (json->text (ref (side "id" "new")))
-             (some (str "rm-r001"))))
-  (assert (= (json->text (ref (side "item_id" "new")))
-             (some (str "rm-0001"))))
-  (assert (= (json->text (ref (side "question" "new")))
-             (some (str "Which store?"))))
-  (assert (= (json->text (ref (side "choice" "new")))
-             (some (str "Postgres"))))
-  (assert (= (json->text (ref (side "reason" "new")))
-             (some (str "It already runs"))))
-  (assert (= (json->text (ref (side "ruled_by" "new")))
-             (some (str "owner"))))
-  (assert (null? (ref (side "supersedes_id" "new")))))
+(defn at (text)
+  (->timestamp :value (str text)))
 
-(deftest a-ruling-event-names-the-rulings-item-and-no-decision
-  (let (draft (ruling-recorded (ref (sample-ruling none))))
-    (assert (= (:type draft) event-type/ruling-recorded))
-    (assert (= (:item-id draft)
-               (some (id-of "rm-0001"))))
-    (assert (none? (:decision-id draft)))))
+(deftest a-new-ruling-records-every-column-as-inserted
+  (assert (= (payload-source (insert-event (ref (ruling-recorded))
+                                           (ref (sample-ruling none))))
+             (str
+               "{\"changes\":{\"choice\":{\"new\":\"Postgres\",\"old\":null},"
+               "\"created_at\":{\"new\":\"2026-01-01T00:00:00Z\",\"old\":null},"
+               "\"deliver_to\":{\"new\":null,\"old\":null},"
+               "\"id\":{\"new\":\"rm-r001\",\"old\":null},"
+               "\"item_id\":{\"new\":\"rm-0001\",\"old\":null},"
+               "\"notified_at\":{\"new\":null,\"old\":null},"
+               "\"question\":{\"new\":\"Which store?\",\"old\":null},"
+               "\"read_at\":{\"new\":null,\"old\":null},"
+               "\"reason\":{\"new\":\"It already runs\",\"old\":null},"
+               "\"ruled_by\":{\"new\":\"owner\",\"old\":null},"
+               "\"supersedes_id\":{\"new\":null,\"old\":null}}}"))))
+
+(deftest a-superseding-ruling-records-its-target-and-the-manager-it-waits-for
+  (let (source (payload-source (insert-event (ref (ruling-recorded))
+                                             (ref (unread-ruling
+                                                    notice/unsent)))))
+    (assert (contains? source
+                       "\"deliver_to\":{\"new\":\"boss\",\"old\":null}"))
+    (assert (contains?
+              source
+              "\"supersedes_id\":{\"new\":\"rm-r000\",\"old\":null}"))))
+
+(deftest a-read-ruling-records-only-when-it-was-read
+  (assert (= (payload-source (change-event (ref (ruling-read))
+                                           (ref (unread-ruling notice/unsent))
+                                           (ref (read-ruling notice/unsent))))
+             (str "{\"changes\":{\"read_at\":{\"new\":\"2026-01-03T00:00:00Z\",\"old\":null}}}"))))
+
+(deftest a-notified-ruling-records-only-when-the-notice-was-sent
+  (assert (= (payload-source (change-event (ref (ruling-notified))
+                                           (ref (unread-ruling notice/unsent))
+                                           (ref (unread-ruling (notice/sent (at "2026-01-02T00:00:00Z"))))))
+             (str "{\"changes\":{\"notified_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null}}}"))))
+
+(deftest a-second-notice-records-the-one-before
+  (assert (= (payload-source (change-event (ref (ruling-notified))
+                                           (ref (unread-ruling (notice/sent (at "2026-01-02T00:00:00Z"))))
+                                           (ref (unread-ruling (notice/sent (at "2026-01-04T00:00:00Z"))))))
+             (str "{\"changes\":{\"notified_at\":{\"new\":\"2026-01-04T00:00:00Z\",\"old\":\"2026-01-02T00:00:00Z\"}}}"))))
+
+(deftest a-notice-at-the-time-of-the-last-one-records-no-column
+  (let (ruling (unread-ruling (notice/sent (at "2026-01-02T00:00:00Z"))))
+    (assert (= (payload-source (change-event (ref (ruling-notified))
+                                             (ref ruling)
+                                             (ref ruling)))
+               (str "{\"changes\":{}}")))))
+
+(deftest each-ruling-event-names-its-type-its-item-and-its-roadmap
+  (let (ruling (sample-ruling none))
+    (for-each (vec (pair (ruling-recorded) event-type/ruling-recorded)
+                   (pair (ruling-read) event-type/ruling-read)
+                   (pair (ruling-notified) event-type/ruling-notified))
+              (fn (declared)
+                (let (draft (change-event (ref (first declared))
+                                          (ref ruling)
+                                          (ref ruling)))
+                  (assert (= (:type draft) (second declared)))
+                  (assert (= (:item-id draft)
+                             (some (id-of "rm-0001"))))
+                  (assert (= (:roadmap-id draft)
+                             (some (->roadmap-id :value (str "rm-road")))))
+                  (assert (none? (:decision-id draft))))))))
