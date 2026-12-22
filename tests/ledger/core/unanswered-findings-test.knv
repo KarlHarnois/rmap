@@ -1,0 +1,70 @@
+(use support/factories/dismissals a-dismissal)
+(use support/factories/findings a-finding an-outcome)
+
+(use support/factories/pull-requests a-pull-request a-review
+                                     on-new-head)
+
+(use ledger/core/finding-deciders user-decider)
+(use ledger/core/unanswered-findings check-none-unanswered)
+
+(use ledger/model/findings ->filed-finding ->finding-id
+                           ->review-id finding-kind)
+
+(use ledger/model/pull-requests verdict)
+(use ledger/refusal fix-refusal refusal)
+
+(defn changes-with (findings)
+  (assoc (a-review)
+         :verdict verdict/changes
+         :findings findings))
+
+(defn answered (reviews numbers)
+  (check-none-unanswered (ref (assoc (a-pull-request) :reviews reviews))
+                         (ref (collect (map (iter numbers)
+                                         (fn (number)
+                                           (->finding-id :value (deref
+                                                                  number))))))))
+
+(defn none-named ()
+  (the (vec int) (vec)))
+
+(deftest a-blocking-finding-the-request-leaves-out-is-refused
+  (let (second-finding (assoc (a-finding) :id (->finding-id :value 2)))
+    (assert (= (unwrap-err (answered (vec (changes-with (vec (a-finding)
+                                                             (clone second-finding))))
+                                     (vec 1)))
+               (refusal/fix (fix-refusal/blocking-findings-unanswered
+                              (vec (->filed-finding
+                                     :review (->review-id :value 1)
+                                     :finding second-finding))))))))
+
+(deftest a-named-blocking-finding-is-answered
+  (assert (ok? (answered (vec (changes-with (vec (a-finding))))
+                         (vec 1)))))
+
+(deftest a-finding-the-user-decided-is-answered
+  (let (waived (assoc (a-finding)
+                      :outcome (some (assoc (an-outcome)
+                                            :decider (user-decider)))))
+    (assert (ok? (answered (vec (changes-with (vec waived)))
+                           (none-named))))))
+
+(deftest a-blocking-finding-the-manager-decided-is-unanswered
+  (let (decided (assoc (a-finding)
+                       :outcome (some (an-outcome))))
+    (assert (err? (answered (vec (changes-with (vec decided)))
+                            (none-named))))))
+
+(deftest a-non-blocking-finding-needs-no-answer
+  (let (style (assoc (a-finding) :kind finding-kind/non-blocking))
+    (assert (ok? (answered (vec (changes-with (vec style)))
+                           (none-named))))))
+
+(deftest a-dismissed-review-needs-no-answer
+  (assert (ok? (answered (vec (assoc (changes-with (vec (a-finding)))
+                                     :dismissal (some (a-dismissal))))
+                         (none-named)))))
+
+(deftest a-review-of-another-head-needs-no-answer
+  (assert (ok? (answered (vec (on-new-head (changes-with (vec (a-finding)))))
+                         (none-named)))))

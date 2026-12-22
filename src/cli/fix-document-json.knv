@@ -1,0 +1,78 @@
+(module
+  "Reads what `fix request --file` holds, a fix request document or plain instructions, and describes that document's shape.")
+
+(use collections/lists appended)
+(use ledger/api finding-id parse-number)
+
+(use json/value array field int->json json json->int
+                json->items object parse-json text->json)
+
+(use cli/documents check-object owner-prefixed text-field)
+(use cli/parsed-options parsed-each)
+
+(export ->fix-document fix-document fix-document-shape
+        text->fix-document)
+
+(def document-owner "the fix request document")
+
+(def document-start "{")
+
+(defstruct fix-document
+  :instructions string
+  :findings (vec finding-id))
+
+(defn fix-document-shape ()
+  (object (vec (pair (str "instructions") (text->json "<text>"))
+               (pair (str "findings")
+                     (array (vec (int->json 12)))))))
+
+(type text->fix-document
+  (fn ((ref str))
+    (result fix-document string)))
+
+(defn text->fix-document (text)
+  (if (starts-with? (trim text) document-start)
+    (document-text->fix-document text)
+    (ok (->fix-document :instructions (str text) :findings (vec)))))
+
+(defn document-text->fix-document (text)
+  (let-try (document (map-err (parse-json text)
+                       (fn (failure)
+                         (str document-owner
+                              " is not valid JSON: "
+                              (:cause failure)))))
+    (json->fix-document (ref document))))
+
+(type json->fix-document
+  (fn ((ref json))
+    (result fix-document string)))
+
+(defn json->fix-document (given)
+  (let-try (_ (check-object given document-owner)
+            instructions (text-field given "instructions" document-owner)
+            numbers (finding-numbers given)
+            findings (owner-prefixed (parsed-each numbers parse-number)
+                                     document-owner))
+    (ok (->fix-document :instructions instructions
+                        :findings findings))))
+
+(type finding-numbers
+  (fn ((ref json))
+    (result (vec int) string)))
+
+(defn finding-numbers (document)
+  (let (problem (str document-owner
+                     " needs \"findings\" as a list of finding ids"))
+    (let-try (found (ok-or (field document "findings") (clone problem))
+              items (ok-or (json->items (ref found))
+                           (clone problem)))
+      (all-numbers (ref items) problem))))
+
+(defn all-numbers (items problem)
+  (loop (index 0
+         numbers (vec))
+    (if (< index (len items))
+      (let-try (number (ok-or (json->int (at items index))
+                              (clone problem)))
+        (recur (inc index) (appended numbers number)))
+      (ok numbers))))

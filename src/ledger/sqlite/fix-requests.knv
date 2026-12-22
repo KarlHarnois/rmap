@@ -1,5 +1,5 @@
 (module
-  "Reads and writes the `fix_requests` table.")
+  "Reads and writes the `fix_requests` table, each fix request with the findings it names.")
 
 (use ledger/model item-id)
 (use ledger/model/pull-requests ->head)
@@ -9,6 +9,11 @@
                                fix-read fix-request
                                fix-request-id
                                number->fix-request-id)
+
+(use ledger/sqlite/fix-request-findings all-named-findings
+                                        findings-named-by
+                                        insert-named-findings
+                                        named-finding)
 
 (use ledger/sqlite/values int->sql sql-value text->sql)
 
@@ -50,17 +55,13 @@
 
 (type insert-fix-request
   (fn ((ref connection) (ref fix-request))
-    (result int database-error)))
+    (result unit database-error)))
 
 (defn insert-fix-request (connection request)
-  (execute connection
-           "INSERT INTO fix_requests (id, item_id, head_sha, instructions, requested_by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-           (ref (vec (int->sql (:value (:id request)))
-                     (text->sql (as-str (:value (:item request))))
-                     (text->sql (as-str (:sha (:head request))))
-                     (text->sql (as-str (:instructions request)))
-                     (text->sql (as-str (:name (:requested-by request))))
-                     (text->sql (as-str (:value (:created-at request))))))))
+  (let-try (_ (insert-request-row connection request))
+    (insert-named-findings connection
+                           (ref (:id request))
+                           (ref (:findings request)))))
 
 (type mark-fix-request-read
   (fn ((ref connection)
@@ -76,6 +77,20 @@
               (int->sql (:value (:session-id read)))
               (text->sql (as-str (:value (:at read))))))))
 
+(type insert-request-row
+  (fn ((ref connection) (ref fix-request))
+    (result int database-error)))
+
+(defn insert-request-row (connection request)
+  (execute connection
+           "INSERT INTO fix_requests (id, item_id, head_sha, instructions, requested_by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+           (ref (vec (int->sql (:value (:id request)))
+                     (text->sql (as-str (:value (:item request))))
+                     (text->sql (as-str (:sha (:head request))))
+                     (text->sql (as-str (:instructions request)))
+                     (text->sql (as-str (:name (:requested-by request))))
+                     (text->sql (as-str (:value (:created-at request))))))))
+
 (type requests-where
   (fn ((ref connection)
        (ref str)
@@ -86,8 +101,21 @@
   (let-try (rows (query connection
                         (as-str
                           (str selected-columns condition " ORDER BY f.id"))
-                        (ref values)))
-    (rows->values (ref rows) row->fix-request)))
+                        (ref values))
+            requests (rows->values (ref rows) row->fix-request)
+            named (all-named-findings connection))
+    (ok (collect (map (iter requests)
+                   (fn (request)
+                     (with-findings request (ref named))))))))
+
+(type with-findings
+  (fn ((ref fix-request)
+       (ref (vec named-finding)))
+    fix-request))
+
+(defn with-findings (request named)
+  (assoc (clone request)
+         :findings (findings-named-by named (ref (:id request)))))
 
 (defn row->fix-request (row)
   (let-try (id (int-cell row 0)
@@ -101,6 +129,7 @@
                        :item (text->item-id item)
                        :head (->head :sha head)
                        :instructions instructions
+                       :findings (vec)
                        :requested-by (text->command-actor requested-by)
                        :created-at (text->timestamp created-at)
                        :read read))))

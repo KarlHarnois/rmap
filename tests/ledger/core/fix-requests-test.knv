@@ -1,6 +1,8 @@
 (use ledger/model ->session kind status)
 (use ledger/model/sessions ->session-id)
-(use ledger/model/pull-requests ->head)
+(use ledger/model/pull-requests ->head verdict)
+(use ledger/model/findings ->finding-id)
+(use support/factories/findings a-finding)
 (use ledger/model/criteria ->criterion-id criterion-result)
 
 (use ledger/refusal fix-refusal item-refusal
@@ -13,7 +15,9 @@
 
 (use support/items claimed id-of snapshot-of work-item)
 (use support/shas first-sha second-sha)
-(use support/factories/pull-requests a-pull-request)
+
+(use support/factories/pull-requests a-pull-request
+                                     a-review)
 
 (use support/factories/criteria a-criterion-verdict
                                 criteria-from)
@@ -21,20 +25,29 @@
 (use support/factories/fix-requests a-fix-request
                                     read-by-session)
 
+(use ledger/model/fix-requests ->fix-request-order)
 (use support/references commit-sha-of)
 
 (defn approved-at (item head instructions)
   (approved-fix-request (ref (snapshot-of (vec (clone item)) (vec)))
                         (ref item)
                         (ref (some (a-pull-request)))
-                        (ref (commit-sha-of head))
-                        (ref (str instructions))))
+                        (ref (vec))
+                        (ref (order-at head instructions))))
+
+(defn order-at (head instructions)
+  (->fix-request-order :item (id-of "rm-0001")
+                       :head (commit-sha-of head)
+                       :instructions (str instructions)
+                       :findings (vec)
+                       :requested-by none))
 
 (defn failed-ids (verdicts)
   (let (item (assoc (build-in status/fixing)
                     :criteria (criteria-from (vec (str "sums") (str "empty")))))
     (collect (map (iter (:failed-criteria (fix-reading-of (ref item)
                                                           (ref (a-fix-request))
+                                                          (ref (vec))
                                                           (ref verdicts))))
                   (fn (status) (:value (:id status)))))))
 
@@ -47,6 +60,19 @@
 
 (defn build-in (status)
   (claimed (work-item "rm-0001" kind/build status)))
+
+(defn approved-naming (findings)
+  (let (item (build-in status/in-review)
+        review (assoc (a-review)
+                      :verdict verdict/changes
+                      :findings (vec (a-finding))))
+    (approved-fix-request (ref (snapshot-of (vec (clone item)) (vec)))
+                          (ref item)
+                          (ref (some (assoc (a-pull-request)
+                                            :reviews (vec (clone review)))))
+                          (ref (vec review))
+                          (ref (assoc (order-at first-sha " ")
+                                      :findings findings)))))
 
 (deftest a-request-at-the-current-head-of-a-build-in-review-is-approved
   (assert (= (approved-at (build-in status/in-review) first-sha "Fix it")
@@ -78,14 +104,34 @@
   (assert (= (approved-at (build-in status/in-review) first-sha "  \n ")
              (err (refusal/fix fix-refusal/fix-instructions-empty)))))
 
+(deftest blank-instructions-are-allowed-when-a-finding-is-named
+  (assert (= (approved-naming (vec (->finding-id :value 1)))
+             (ok (->head :sha (str first-sha))))))
+
+(deftest a-reading-gives-the-findings-the-request-names
+  (let (review (assoc (a-review)
+                      :findings (vec (a-finding)
+                                     (assoc (a-finding)
+                                            :id (->finding-id :value 2))))
+        request (assoc (a-fix-request)
+                       :findings (vec (->finding-id :value 2)))
+        reading (fix-reading-of (ref (build-in status/fixing))
+                                (ref request)
+                                (ref (vec review))
+                                (ref (vec))))
+    (assert (= (collect (map (iter (:named-findings reading))
+                          (fn (filed)
+                            (:value (:id (:finding filed))))))
+               (vec 2)))))
+
 (deftest a-request-on-a-build-without-a-pull-request-is-refused
   (let (item (build-in status/in-review))
     (assert
       (= (approved-fix-request (ref (snapshot-of (vec (clone item)) (vec)))
                                (ref item)
                                (ref none)
-                               (ref (commit-sha-of first-sha))
-                               (ref (str "Fix it")))
+                               (ref (vec))
+                               (ref (order-at first-sha "Fix it")))
          (err (refusal/pull-request (pull-request-refusal/pr-not-found (id-of "rm-0001"))))))))
 
 (deftest the-live-session-of-a-fixing-build-reads-its-newest-request
@@ -163,6 +209,7 @@
                     :criteria (criteria-from (vec (str "sums"))))
         reading (fix-reading-of (ref item)
                                 (ref (a-fix-request))
+                                (ref (vec))
                                 (ref (vec (verdict-on 1
                                                       criterion-result/failed
                                                       first-sha

@@ -1,0 +1,77 @@
+(module
+  "Decides whether a fix request answers each changes review on the current head: every blocking finding is named in the request or decided by the user.")
+
+(use ledger/model/findings filed-finding finding finding-id
+                           finding-kind)
+
+(use ledger/model/finding-outcomes decider-kind)
+
+(use ledger/model/pull-requests head pull-request review
+                                verdict)
+
+(use ledger/core/filed-findings filed-findings)
+(use ledger/refusal fix-refusal refusal)
+
+(export check-none-unanswered)
+
+(type check-none-unanswered
+  (fn ((ref pull-request)
+       (ref (vec finding-id)))
+    (result unit refusal)))
+
+(defn check-none-unanswered (pull-request ids)
+  (let (unanswered (unanswered-findings pull-request ids))
+    (if (empty? unanswered)
+      (ok (do))
+      (err (refusal/fix (fix-refusal/blocking-findings-unanswered
+                          unanswered))))))
+
+(type unanswered-findings
+  (fn ((ref pull-request)
+       (ref (vec finding-id)))
+    (vec filed-finding)))
+
+(defn unanswered-findings (pull-request ids)
+  (let (asking (reviews-asking-for-changes pull-request))
+    (-> (filed-findings (ref asking))
+        iter
+        (filter (fn (filed)
+                  (unanswered? (ref (:finding filed)) ids)))
+        (map clone)
+        collect)))
+
+(type reviews-asking-for-changes
+  (fn ((ref pull-request)) (vec review)))
+
+(defn reviews-asking-for-changes (pull-request)
+  (-> (iter (:reviews pull-request))
+      (filter (fn (review)
+                (asks-for-changes? review (ref (:head pull-request)))))
+      (map clone)
+      collect))
+
+(type asks-for-changes?
+  (fn ((ref review) (ref head)) bool))
+
+(defn asks-for-changes? (review current-head)
+  (and (= (ref (:head review)) current-head)
+       (= (:verdict review) verdict/changes)
+       (none? (:dismissal review))))
+
+(type unanswered?
+  (fn ((ref finding) (ref (vec finding-id)))
+    bool))
+
+(defn unanswered? (finding ids)
+  (and (= (:kind finding) finding-kind/blocking)
+       (not (contains? ids (:id finding)))
+       (not (decided-by-user? finding))))
+
+(type decided-by-user?
+  (fn ((ref finding)) bool))
+
+(defn decided-by-user? (finding)
+  (match (ref (:outcome finding))
+    ((some outcome)
+     (= (:kind (:decider outcome)) decider-kind/user))
+    (none false)))

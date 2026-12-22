@@ -1,0 +1,62 @@
+(use support/factories/findings a-finding an-outcome)
+(use support/factories/pull-requests a-review)
+(use support/factories/dismissals a-dismissal)
+(use support/items id-of work-item)
+(use ledger/model kind status)
+(use ledger/model/finding-outcomes outcome-kind)
+(use ledger/model/findings ->finding-id ->review-id)
+(use ledger/refusal finding-refusal fix-refusal refusal)
+(use ledger/core/named-finding-checks check-named-findings)
+
+(defn checked (reviews ids)
+  (check-named-findings (ref (work-item "rm-0001" kind/build status/in-review))
+                        (ref reviews)
+                        (ref (ids-of ids))))
+
+(defn ids-of (numbers)
+  (collect (map (iter numbers)
+             (fn (number)
+               (->finding-id :value (deref number))))))
+
+(defn review-with (findings)
+  (assoc (a-review) :findings findings))
+
+(defn finding-numbered (number)
+  (assoc (a-finding) :id (->finding-id :value number)))
+
+(deftest open-findings-of-the-build-are-accepted
+  (assert (ok? (checked (vec (review-with (vec (finding-numbered 1)
+                                               (finding-numbered 2))))
+                        (vec 1 2)))))
+
+(deftest an-unknown-finding-is-refused
+  (assert (= (unwrap-err (checked (vec (review-with (vec (finding-numbered 1))))
+                                  (vec 1 9)))
+             (refusal/finding (finding-refusal/finding-not-found
+                                (->finding-id :value 9))))))
+
+(deftest a-finding-of-another-build-is-refused
+  (assert
+    (= (unwrap-err (checked (vec (assoc (review-with (vec (finding-numbered 1)))
+                                        :item (id-of "rm-0002")))
+                            (vec 1)))
+       (refusal/fix (fix-refusal/finding-of-other-item (->finding-id :value 1)
+                                                       (id-of "rm-0002"))))))
+
+(deftest a-finding-with-an-outcome-is-refused
+  (assert (= (unwrap-err (checked (vec (review-with (vec (assoc (finding-numbered
+                                                                  1)
+                                                                :outcome (some (an-outcome))))))
+                                  (vec 1)))
+             (refusal/fix (fix-refusal/finding-already-decided
+                            (->finding-id :value 1)
+                            outcome-kind/waived)))))
+
+(deftest a-finding-of-a-dismissed-review-is-refused
+  (assert (= (unwrap-err (checked (vec (assoc (review-with (vec (finding-numbered
+                                                                  1)))
+                                              :dismissal (some (a-dismissal))))
+                                  (vec 1)))
+             (refusal/fix (fix-refusal/finding-of-dismissed-review
+                            (->finding-id :value 1)
+                            (->review-id :value 1))))))
