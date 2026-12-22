@@ -1,127 +1,122 @@
 (module
-  "Reads and writes the `decisions` table, with the options and blocked items of each decision.")
+  "Reads decisions with their options, blocked items and notices: one by its id, the ones that match a filter, the ones an item raised and the ones that block it.")
 
-(use ledger/sqlite/values int->sql optional-text->sql
-                          optional-timestamp->sql text->sql)
+(use ledger/core/decision-rows ->decision-rows
+                               rows->decisions)
 
-(use ledger/model decision-status item-id roadmap-id)
+(use ledger/model decision-id decision-status item-id
+                  roadmap-id)
 
-(use ledger/model/decisions decision decision-id-of
-                            decision-status-of)
-
-(use ledger/names case-name decision-status-names)
-
-(use ledger/sqlite/connection connection database-error
-                              execute query)
-
-(use ledger/sqlite/rows rows->values)
-
-(use ledger/sqlite/decision-rows row->decision
-                                 selected-columns)
-
-(use ledger/sqlite/decision-options delete-options
-                                    insert-options)
-
-(use ledger/sqlite/decision-blocks insert-blocks)
+(use ledger/model/decisions decision)
 
 (use ledger/model/item-ids optional-item-id-text
                            optional-roadmap-id-text)
 
-(use ledger/model/decision-ids optional-decision-id-text)
+(use ledger/names case-name decision-status-names)
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/decision-block-table decision-block-table)
+(use ledger/sqlite/decision-notice-table decision-notice-table)
+(use ledger/sqlite/decision-option-table decision-option-table)
+(use ledger/sqlite/decision-table decision-table)
+(use ledger/sqlite/option-point-table option-point-table)
+(use ledger/sqlite/option-skip-table option-skip-table)
+(use ledger/sqlite/tables select-rows)
+
+(use ledger/sqlite/values optional-text->sql sql-value
+                          text->sql)
 
 (export ->decision-filter decision-filter decision-with-id
-        decisions-matching insert-decision update-decision)
+        decisions-blocking decisions-matching
+        decisions-raised-by decisions-where)
 
 (defstruct decision-filter
   :roadmap-id (option roadmap-id)
   :status (option decision-status)
   :item (option item-id))
 
-(type insert-decision
-  (fn ((ref connection) (ref decision))
-    (result unit database-error)))
-
-(defn insert-decision (connection decision)
-  (let-try (_ (execute
-                connection
-                "INSERT INTO decisions (id, roadmap_id, item_id, title, context, status, recommended_option, recommendation_reason, supersedes_id, asked_at, created_at, head_sha, first_asked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
-                (ref (vec
-                       (decision-id->sql (decision-id-of decision))
-                       (text->sql (as-str (:value (:roadmap-id decision))))
-                       (optional-item->sql (ref (:raised-by (:reach decision))))
-                       (text->sql (as-str (:title decision)))
-                       (text->sql (as-str (:context decision)))
-                       (text->sql (case-name decision-status-names
-                                             (decision-status-of decision)))
-                       (int->sql (:option (:recommendation decision)))
-                       (text->sql (as-str (:reason (:recommendation decision))))
-                       (optional-decision->sql (ref (:supersedes decision)))
-                       (optional-timestamp->sql (ref (:asked-at decision)))
-                       (text->sql (as-str (:value (:created-at decision))))
-                       (optional-text->sql (map-some (clone (:head decision))
-                                             (fn (head) (clone (:sha head)))))
-                       (optional-timestamp->sql (ref (:first-asked-at
-                                                       decision))))))
-            _ (insert-options connection
-                              (decision-id-of decision)
-                              (ref (:options decision))))
-    (insert-blocks connection
-                   (decision-id-of decision)
-                   (ref (:blocks (:reach decision))))))
-
-(type update-decision
-  (fn ((ref connection) (ref decision))
-    (result unit database-error)))
-
-(defn update-decision (connection decision)
-  (let-try (_ (execute
-                connection
-                "UPDATE decisions SET title = ?2, context = ?3, recommended_option = ?4, recommendation_reason = ?5, supersedes_id = ?6, asked_at = ?7 WHERE id = ?1"
-                (ref (vec
-                       (decision-id->sql (decision-id-of decision))
-                       (text->sql (as-str (:title decision)))
-                       (text->sql (as-str (:context decision)))
-                       (int->sql (:option (:recommendation decision)))
-                       (text->sql (as-str (:reason (:recommendation decision))))
-                       (optional-decision->sql (ref (:supersedes decision)))
-                       (optional-timestamp->sql (ref (:asked-at decision))))))
-            _ (delete-options connection (decision-id-of decision)))
-    (insert-options connection
-                    (decision-id-of decision)
-                    (ref (:options decision)))))
+(type decision-with-id
+  (fn ((ref connection) (ref decision-id))
+    (result (option decision) database-error)))
 
 (defn decision-with-id (connection id)
-  (let-try (rows (query connection
-                        (as-str (str selected-columns " WHERE d.id = ?1"))
-                        (ref (vec (decision-id->sql id))))
-            decisions (rows->values (ref rows)
-                        (fn (row) (row->decision connection row))))
+  (let-try (decisions (decisions-where connection "id = ?1"
+                                       (ref (vec (text->sql (as-str (:value
+                                                                      id)))))))
     (ok (map-some (first decisions) clone))))
 
-(defn decisions-matching (connection filter)
-  (let-try (rows (query connection
-                        (as-str (str selected-columns
-                                     " WHERE (?1 IS NULL OR d.roadmap_id = ?1)"
-                                     " AND (?2 IS NULL OR d.status = ?2)"
-                                     " AND (?3 IS NULL OR d.item_id = ?3 OR EXISTS (SELECT 1 FROM decision_blocks b WHERE b.decision_id = d.id AND b.item_id = ?3))"
-                                     " ORDER BY d.created_at, d.rowid"))
-                        (ref (filter->row filter))))
-    (rows->values (ref rows)
-      (fn (row) (row->decision connection row)))))
+(type decisions-matching
+  (fn ((ref connection) (ref decision-filter))
+    (result (vec decision) database-error)))
 
-(defn filter->row (filter)
+(defn decisions-matching (connection filter)
+  (decisions-where connection
+                   "(?1 IS NULL OR roadmap_id = ?1) AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR item_id = ?3 OR id IN (SELECT blocks.decision_id FROM decision_blocks blocks WHERE blocks.item_id = ?3))"
+                   (ref (filter->parameters filter))))
+
+(type decisions-raised-by
+  (fn ((ref connection) (ref item-id))
+    (result (vec decision) database-error)))
+
+(defn decisions-raised-by (connection item)
+  (decisions-where connection "item_id = ?1"
+                   (ref (vec (text->sql (as-str (:value item)))))))
+
+(type decisions-blocking
+  (fn ((ref connection) (ref item-id))
+    (result (vec decision) database-error)))
+
+(defn decisions-blocking (connection item)
+  (decisions-where connection
+                   "id IN (SELECT blocks.decision_id FROM decision_blocks blocks WHERE blocks.item_id = ?1)"
+                   (ref (vec (text->sql (as-str (:value item)))))))
+
+(type decisions-where
+  (fn ((ref connection)
+       (ref str)
+       (ref (vec sql-value)))
+    (result (vec decision) database-error)))
+
+(defn decisions-where (connection condition parameters)
+  (let (of-these (str "decision_id IN (SELECT id FROM decisions WHERE "
+                      condition ")"))
+    (let-try (decisions (select-rows connection
+                                     (ref (decision-table))
+                                     condition parameters)
+              options (select-rows connection
+                                   (ref (decision-option-table))
+                                   (as-str of-these)
+                                   parameters)
+              points (select-rows connection
+                                  (ref (option-point-table))
+                                  (as-str of-these)
+                                  parameters)
+              skips (select-rows connection
+                                 (ref (option-skip-table))
+                                 (as-str of-these)
+                                 parameters)
+              blocks (select-rows connection
+                                  (ref (decision-block-table))
+                                  (as-str of-these)
+                                  parameters)
+              notices (select-rows connection
+                                   (ref (decision-notice-table))
+                                   (as-str of-these)
+                                   parameters))
+      (ok (rows->decisions (ref (->decision-rows :decisions decisions
+                                                 :options options
+                                                 :points points
+                                                 :skips skips
+                                                 :blocks blocks
+                                                 :notices notices)))))))
+
+(type filter->parameters
+  (fn ((ref decision-filter))
+    (vec sql-value)))
+
+(defn filter->parameters (filter)
   (vec (optional-text->sql (optional-roadmap-id-text (ref (:roadmap-id
                                                             filter))))
        (optional-text->sql (map-some (:status filter)
                              (fn (status)
                                (str (case-name decision-status-names status)))))
-       (optional-item->sql (ref (:item filter)))))
-
-(defn decision-id->sql (id)
-  (text->sql (as-str (:value id))))
-
-(defn optional-decision->sql (id)
-  (optional-text->sql (optional-decision-id-text id)))
-
-(defn optional-item->sql (id)
-  (optional-text->sql (optional-item-id-text id)))
+       (optional-text->sql (optional-item-id-text (ref (:item filter))))))

@@ -7,11 +7,11 @@
 (use ledger/core/decision-placement check-block-add)
 (use ledger/core/index index-of)
 (use ledger/core/snapshot existing)
-(use ledger/sqlite/connection connection)
 
-(use ledger/sqlite/decision-blocks block-exists?
-                                   delete-block
-                                   insert-block)
+(use ledger/core/decision-changes block-deletes
+                                  block-inserts)
+
+(use ledger/sqlite/changes apply-changes)
 
 (use ledger/operations/transaction current-snapshot
                                    in-transaction record)
@@ -41,8 +41,11 @@
                                      (ref index)
                                      (ref found)
                                      item)
-                  _ (check-block-missing connection (ref found) item))
-          (let-try (_ (insert-block connection (decision-id-of found) item)
+                  _ (check-block-missing (ref found) item))
+          (let-try (_ (apply-changes connection
+                                     (ref (block-inserts (decision-id-of found)
+                                                         (ref (vec (clone
+                                                                     item))))))
                     _ (record transaction
                               (decision-block-added (ref found) item)))
             (updated-decision connection (ref found))))))))
@@ -52,20 +55,22 @@
     (let-try (found (existing-decision connection decision)
               snapshot (current-snapshot transaction)
               _ (existing (ref snapshot) item)
-              _ (check-block-present connection (ref found) item))
-      (let-try (_ (delete-block connection (decision-id-of found) item)
+              _ (check-block-present (ref found) item))
+      (let-try (_ (apply-changes connection
+                                 (ref (block-deletes (decision-id-of found)
+                                                     (ref (vec (clone item))))))
                 _ (record transaction
                           (decision-block-removed (ref found) item)))
         (updated-decision connection (ref found))))))
 
 (type check-block-missing
-  (fn ((ref connection)
-       (ref decision)
-       (ref item-id))
+  (fn ((ref decision) (ref item-id))
     (result unit failure)))
 
-(defn check-block-missing (connection decision item)
-  (let-try (taken (block-exists? connection (decision-id-of decision) item))
+(defn check-block-missing (decision item)
+  (let-try (taken (the (result bool failure)
+                       (ok (contains? (ref (:blocks (:reach decision)))
+                                      (clone item)))))
     (if taken
       (err (failure/refused (refusal/decision (decision-refusal/decision-block-exists
                                                 (clone (decision-id-of
@@ -74,13 +79,13 @@
       (ok (do)))))
 
 (type check-block-present
-  (fn ((ref connection)
-       (ref decision)
-       (ref item-id))
+  (fn ((ref decision) (ref item-id))
     (result unit failure)))
 
-(defn check-block-present (connection decision item)
-  (let-try (taken (block-exists? connection (decision-id-of decision) item))
+(defn check-block-present (decision item)
+  (let-try (taken (the (result bool failure)
+                       (ok (contains? (ref (:blocks (:reach decision)))
+                                      (clone item)))))
     (if taken
       (ok (do))
       (err (failure/refused (refusal/decision (decision-refusal/decision-block-not-found

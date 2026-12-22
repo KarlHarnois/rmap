@@ -1,0 +1,83 @@
+(module
+  "Joins each decision to the rows stored beside it: its options with their points and skips, the items it blocks and the notices about it.")
+
+(use collections/lists group-of grouped-by)
+(use ledger/core/option-rows ->option-rows rows->options)
+(use ledger/model decision-id item-id)
+
+(use ledger/model/decision-rows decision-block
+                                decision-option-point
+                                decision-option-record
+                                decision-option-skip)
+
+(use ledger/model/decisions decision decision-id-of
+                            with-blocks)
+
+(use ledger/model/notices decision-notice)
+
+(export ->decision-rows decision-rows rows->decisions)
+
+(defstruct decision-rows
+  :decisions (vec decision)
+  :options (vec decision-option-record)
+  :points (vec decision-option-point)
+  :skips (vec decision-option-skip)
+  :blocks (vec decision-block)
+  :notices (vec decision-notice))
+
+(defstruct grouped-rows
+  :options (hash-map decision-id (vec decision-option-record))
+  :points (hash-map decision-id (vec decision-option-point))
+  :skips (hash-map decision-id (vec decision-option-skip))
+  :blocks (hash-map decision-id (vec decision-block))
+  :notices (hash-map decision-id (vec decision-notice)))
+
+(type rows->decisions
+  (fn ((ref decision-rows))
+    (vec decision)))
+
+(defn rows->decisions (rows)
+  (let (grouped (by-decision rows))
+    (collect (map (iter (:decisions rows))
+               (fn (decision)
+                 (completed decision (ref grouped)))))))
+
+(type by-decision
+  (fn ((ref decision-rows)) grouped-rows))
+
+(defn by-decision (rows)
+  (->grouped-rows :options (grouped-by (ref (:options rows))
+                             (fn (row) (clone (:decision row))))
+                  :points (grouped-by (ref (:points rows))
+                            (fn (row) (clone (:decision row))))
+                  :skips (grouped-by (ref (:skips rows))
+                           (fn (row) (clone (:decision row))))
+                  :blocks (grouped-by (ref (:blocks rows))
+                            (fn (row) (clone (:decision row))))
+                  :notices (grouped-by (ref (:notices rows))
+                             (fn (row) (clone (:decision row))))))
+
+(type completed
+  (fn ((ref decision) (ref grouped-rows))
+    decision))
+
+(defn completed (decision grouped)
+  (let (id (decision-id-of decision))
+    (-> (clone decision)
+        (with-blocks (blocked-items (ref (group-of (ref (:blocks grouped))
+                                                   id))))
+        (assoc :notices (group-of (ref (:notices grouped)) id))
+        (assoc :options (rows->options
+                          (ref (->option-rows
+                                 :options (group-of (ref (:options grouped)) id)
+                                 :points (group-of (ref (:points grouped)) id)
+                                 :skips (group-of (ref (:skips grouped))
+                                                  id))))))))
+
+(type blocked-items
+  (fn ((ref (vec decision-block)))
+    (vec item-id)))
+
+(defn blocked-items (blocks)
+  (collect (map (iter blocks)
+             (fn (block) (clone (:item block))))))
