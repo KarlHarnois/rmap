@@ -2,7 +2,11 @@
   "Turns a parsed dep, proposal, report, review, pull request or session command into the invocation the CLI runs.")
 
 (use ledger/api parse-text pr-operation request)
-(use cli/invocation invocation requested-on-ledger)
+
+(use cli/invocation invocation on-ledger
+                    requested-on-ledger)
+
+(use cli/misuses misuse)
 (use cli/documents path->document-source)
 (use cli/findings-document findings-document-call-of)
 (use cli/ledger-calls call-context)
@@ -15,18 +19,27 @@
                      head-operation review-draft-of
                      show-operation start-review-operation)
 
-(use cli/command-line/dep-commands dep-group-command)
-(use cli/command-line/proposal-commands proposal-group-command)
+(use cli/command-line/dep-commands dep-group
+                                   dep-group-command)
+
+(use cli/command-line/proposal-commands proposal-group
+                                        proposal-group-command)
+
 (use cli/command-line/pr-commands pr-group-command)
 
 (use cli/command-line/pr-review-commands pr-review-args
                                          review-group-command)
 
-(use cli/command-line/session-commands session-group-command)
+(use cli/command-line/session-commands session-group
+                                       session-group-command)
 
 (export dep-invocation pr-invocation proposal-invocation
         report-invocation review-invocation
         session-invocation)
+
+(type dep-invocation
+  (fn ((ref call-context) (ref dep-group))
+    (result invocation misuse)))
 
 (defn dep-invocation (context group)
   (match (:command group)
@@ -41,11 +54,15 @@
                                     on (parse-text (clone (:on args))))
                             (ok (request/remove-dep item on)))))))
 
+(type proposal-invocation
+  (fn ((ref call-context) (ref proposal-group))
+    (result invocation misuse)))
+
 (defn proposal-invocation (context group)
   (match (:command group)
     ((proposal-group-command/proposal-add-args args)
-     (map-ok (proposal-add-document-call context args)
-       (fn (call) (invocation/on-proposal-document call))))
+     (ok (invocation/on-proposal-document
+           (try (proposal-add-document-call context args)))))
     ((proposal-group-command/proposal-list-args args)
      (requested-on-ledger context
                           (map-ok (parse-text (clone (:source args)))
@@ -74,16 +91,20 @@
     ((pr-group-command/pr-show-args args)
      (requested-on-pr context (show-operation args)))))
 
+(type session-invocation
+  (fn ((ref call-context) (ref session-group))
+    (result invocation misuse)))
+
 (defn session-invocation (context group)
   (match (:command group)
     ((session-group-command/session-end-args args)
      (requested-on-ledger context (session-end-request args)))
     ((session-group-command/session-notify-args args)
-     (requested-on-ledger context (session-notice-request args)))))
+     (on-ledger context (try (session-notice-request args))))))
 
 (type review-invocation-of
   (fn ((ref call-context) (ref pr-review-args))
-    (result invocation string)))
+    (result invocation misuse)))
 
 (defn review-invocation-of (context args)
   (match (clone (:findings args))
@@ -94,13 +115,16 @@
                                    (request/pull-request (pr-operation/review
                                                            review))))))))
 
+(type findings-invocation
+  (fn ((ref call-context) (ref pr-review-args) string)
+    (result invocation misuse)))
+
 (defn findings-invocation (context args path)
-  (map-ok (review-draft-of args)
-    (fn (review)
-      (invocation/on-findings-document (findings-document-call-of context
-                                                                  (path->document-source
-                                                                    path)
-                                                                  review)))))
+  (let-try (review (review-draft-of args))
+    (ok (invocation/on-findings-document (findings-document-call-of context
+                                                                    (path->document-source
+                                                                      path)
+                                                                    review)))))
 
 (defn requested-on-pr (context requested)
   (requested-on-ledger context
