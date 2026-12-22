@@ -1,19 +1,17 @@
 (module
-  "Reads decisions with their options, blocked items and notices: one by its id, the ones that match a filter, the ones an item raised and the ones that block it.")
+  "Reads decisions with their options, blocked items and notices: one by its id or by the one that supersedes it, the ones an item raised, the ones that block it and the ones a condition holds for. Finds the item that raised one.")
 
 (use ledger/core/decision-rows ->decision-rows
                                rows->decisions)
 
-(use ledger/model decision-id decision-status item-id
-                  roadmap-id)
-
+(use ledger/model decision-id item-id)
 (use ledger/model/decisions decision)
+(use ledger/model/item-ids text->item-id)
 
-(use ledger/model/item-ids optional-item-id-text
-                           optional-roadmap-id-text)
+(use ledger/sqlite/connection connection database-error
+                              query)
 
-(use ledger/names case-name decision-status-names)
-(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/rows rows->values text-cell)
 (use ledger/sqlite/decision-block-table decision-block-table)
 (use ledger/sqlite/decision-notice-table decision-notice-table)
 (use ledger/sqlite/decision-option-table decision-option-table)
@@ -21,19 +19,11 @@
 (use ledger/sqlite/option-point-table option-point-table)
 (use ledger/sqlite/option-skip-table option-skip-table)
 (use ledger/sqlite/tables select-rows)
+(use ledger/sqlite/values sql-value text->sql)
 
-(use ledger/sqlite/values optional-text->sql sql-value
-                          text->sql)
-
-(export ->decision-filter decision-filter
-        decision-superseded-by decision-with-id
-        decisions-blocking decisions-matching
-        decisions-raised-by decisions-where)
-
-(defstruct decision-filter
-  :roadmap-id (option roadmap-id)
-  :status (option decision-status)
-  :item (option item-id))
+(export decision-superseded-by decision-with-id
+        decisions-blocking decisions-raised-by
+        decisions-where raiser-of)
 
 (type decision-with-id
   (fn ((ref connection) (ref decision-id))
@@ -52,14 +42,18 @@
     "id = (SELECT later.supersedes_id FROM decisions later WHERE later.id = ?1)"
     id))
 
-(type decisions-matching
-  (fn ((ref connection) (ref decision-filter))
-    (result (vec decision) database-error)))
+(type raiser-of
+  (fn ((ref connection) (ref decision-id))
+    (result (option item-id) database-error)))
 
-(defn decisions-matching (connection filter)
-  (decisions-where connection
-                   "(?1 IS NULL OR roadmap_id = ?1) AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR item_id = ?3 OR id IN (SELECT blocks.decision_id FROM decision_blocks blocks WHERE blocks.item_id = ?3))"
-                   (ref (filter->parameters filter))))
+(defn raiser-of (connection decision)
+  (let-try (rows (query connection
+                        "SELECT item_id FROM decisions WHERE id = ?1 AND item_id IS NOT NULL"
+                        (ref (vec (text->sql (as-str (:value decision))))))
+            ids (rows->values (ref rows)
+                  (fn (row) (text-cell row 0))))
+    (ok (map-some (first ids)
+          (fn (id) (text->item-id (clone id)))))))
 
 (type decisions-raised-by
   (fn ((ref connection) (ref item-id))
@@ -128,15 +122,3 @@
                                        (ref (vec (text->sql (as-str (:value
                                                                       id)))))))
     (ok (map-some (first decisions) clone))))
-
-(type filter->parameters
-  (fn ((ref decision-filter))
-    (vec sql-value)))
-
-(defn filter->parameters (filter)
-  (vec (optional-text->sql (optional-roadmap-id-text (ref (:roadmap-id
-                                                            filter))))
-       (optional-text->sql (map-some (:status filter)
-                             (fn (status)
-                               (str (case-name decision-status-names status)))))
-       (optional-text->sql (optional-item-id-text (ref (:item filter))))))
