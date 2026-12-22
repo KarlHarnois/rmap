@@ -1,0 +1,37 @@
+(module
+  "Stores the outcome of each finding a fixed report folds, inside the report's transaction.")
+
+(use ledger/model item)
+(use ledger/model/findings finding-id)
+(use ledger/core/pull-requests pr-change)
+(use ledger/core/finding-folds folds-of-report)
+(use ledger/operations/transaction now transaction)
+(use ledger/sqlite/finding-outcomes store-outcome)
+(use ledger/sqlite/fix-requests item-fix-requests)
+(use ledger/sqlite/reviews all-reviews)
+(use ledger/sqlite/rows try-each)
+(use ledger/failure failure)
+
+(export fold-fixed-findings)
+
+(type fold-fixed-findings
+  (fn ((ref transaction)
+       (ref item)
+       (ref pr-change))
+    (result (vec finding-id) failure)))
+
+(defn fold-fixed-findings (transaction item change)
+  (let (connection (ref (:connection transaction)))
+    (let-try (requests (item-fix-requests connection (ref (:id item)))
+              reviews (all-reviews connection))
+      (let (folds (folds-of-report item change
+                                   (ref requests)
+                                   (ref reviews)
+                                   (ref (now transaction))))
+        (let-try (_ (try-each (ref folds)
+                      (fn (fold)
+                        (store-outcome connection
+                                       (ref (:finding fold))
+                                       (ref (:outcome fold))))))
+          (ok (collect (map (iter folds)
+                         (fn (fold) (clone (:finding fold)))))))))))

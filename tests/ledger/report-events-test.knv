@@ -1,5 +1,6 @@
 (use support/factories/sessions a-session-end)
-(use json/value copy-of field json->int null?)
+(use json/value copy-of field json->int json->items null?)
+(use ledger/model/findings ->finding-id)
 (use ledger/model kind status)
 (use ledger/model/sessions end-reason)
 (use ledger/model/reports report-kind)
@@ -21,6 +22,7 @@
     (copy-of (ref (:payload (item-reported (ref applied)
                                            (ref (report-on 7 "rm-0001" kind))
                                            (ref none)
+                                           (ref (vec))
                                            (ref (vec))))))))
 
 (defn research (status)
@@ -28,6 +30,11 @@
 
 (defn finished-at ()
   (session-change/ended (assoc (a-session-end) :reason end-reason/finished)))
+
+(defn folded-ids (payload)
+  (collect (map (iter (unwrap (json->items (ref (unwrap (field payload
+                                                               "folded"))))))
+                (fn (id) (unwrap (json->int id))))))
 
 (deftest a-done-report-records-every-report-column-and-the-status-move
   (let (payload (reported-payload (research status/dispatched)
@@ -62,11 +69,12 @@
   (let (payload (reported-payload (research status/dispatched)
                                   (research status/dispatched)
                                   report-kind/question))
+    (assert (empty? (folded-ids (ref payload))))
     (assert (not (contains? (columns payload) (str "status"))))
     (assert (= (side-text payload "report_kind" "new")
                (some (str "question"))))))
 
-(deftest the-reported-event-has-its-own-type
+(deftest the-reported-event-has-its-own-type-and-lists-what-it-folded
   (let (applied (->applied-move :before (research status/dispatched)
                                 :after (research status/dispatched)
                                 :move (move/report report-kind/question)
@@ -74,7 +82,11 @@
         draft (item-reported (ref applied)
                              (ref (report-on 7 "rm-0001" report-kind/question))
                              (ref none)
-                             (ref (vec))))
+                             (ref (vec))
+                             (ref (vec (->finding-id :value 4)
+                                       (->finding-id :value 6)))))
+    (assert (= (folded-ids (ref (:payload draft)))
+               (vec 4 6)))
     (assert (= (case-name event-type-names (:type draft))
                "item-reported"))
     (assert (= (:item-id draft)

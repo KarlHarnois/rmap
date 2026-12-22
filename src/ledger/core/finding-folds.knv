@@ -1,0 +1,98 @@
+(module
+  "Decides which findings a fixed report folds: those the build's newest fix request names that have no outcome, once the report pushes a head other than the request's.")
+
+(use ledger/model item timestamp)
+(use ledger/model/findings finding-id)
+(use ledger/model/fix-requests fix-request)
+
+(use ledger/model/finding-outcomes ->finding-outcome
+                                   finding-decider
+                                   finding-outcome
+                                   outcome-kind)
+
+(use ledger/model/pull-requests head review)
+(use ledger/model/references command-actor)
+(use ledger/model/item-ids text->session)
+(use ledger/core/pull-requests pr-change)
+(use ledger/core/fix-requests pending-request)
+(use ledger/core/filed-findings named-findings)
+
+(use ledger/core/finding-deciders session-decider
+                                  user-decider)
+
+(export finding-fold folds-of-report)
+
+(defstruct finding-fold
+  :finding finding-id
+  :outcome finding-outcome)
+
+(type folds-of-report
+  (fn ((ref item)
+       (ref pr-change)
+       (ref (vec fix-request))
+       (ref (vec review))
+       (ref timestamp))
+    (vec finding-fold)))
+
+(defn folds-of-report (item change requests reviews now)
+  (match (pending-request item requests)
+    ((some request) (folds-at change (ref request) reviews now))
+    (none (vec))))
+
+(type folds-at
+  (fn ((ref pr-change)
+       (ref fix-request)
+       (ref (vec review))
+       (ref timestamp))
+    (vec finding-fold)))
+
+(defn folds-at (change request reviews now)
+  (if (pushes-past? change (ref (:head request)))
+    (folds-of-request request reviews now)
+    (vec)))
+
+(type pushes-past?
+  (fn ((ref pr-change) (ref head)) bool))
+
+(defn pushes-past? (change requested)
+  (match change
+    ((pushed head) (not= head requested))
+    (_ false)))
+
+(type folds-of-request
+  (fn ((ref fix-request)
+       (ref (vec review))
+       (ref timestamp))
+    (vec finding-fold)))
+
+(defn folds-of-request (request reviews now)
+  (let (named (named-findings reviews (ref (:findings request)))
+        outcome (fold-outcome request now))
+    (-> (iter named)
+        (filter (fn (filed)
+                  (none? (:outcome (:finding filed)))))
+        (map (fn (filed)
+               (->finding-fold :finding (clone (:id (:finding filed)))
+                               :outcome (clone outcome))))
+        collect)))
+
+(type fold-outcome
+  (fn ((ref fix-request) (ref timestamp))
+    finding-outcome))
+
+(defn fold-outcome (request now)
+  (->finding-outcome :kind outcome-kind/folded
+                     :reason (str "Reported fixed for fix request "
+                                  (:value (:id request)))
+                     :decider (requester-decider (ref (:requested-by request)))
+                     :at (clone now)))
+
+(type requester-decider
+  (fn ((ref command-actor)) finding-decider))
+
+(defn requester-decider (requester)
+  (let (user (user-decider))
+    (if (= (ref (:name requester))
+           (ref (:name user)))
+      user
+      (session-decider (ref (text->session (clone (:name requester))))))))

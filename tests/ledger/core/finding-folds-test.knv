@@ -1,0 +1,101 @@
+(use ledger/model ->session ->timestamp kind status)
+(use ledger/model/findings ->finding-id)
+(use ledger/model/fix-requests ->fix-request-id fix-request)
+
+(use ledger/model/finding-outcomes ->finding-outcome
+                                   outcome-kind)
+
+(use ledger/model/pull-requests ->head ->pr-number)
+(use ledger/core/pull-requests pr-change)
+(use ledger/core/finding-folds finding-fold folds-of-report)
+
+(use ledger/core/finding-deciders session-decider
+                                  user-decider)
+
+(use support/factories/findings a-finding an-outcome)
+(use support/factories/fix-requests a-fix-request)
+(use support/factories/pull-requests a-review)
+(use support/items claimed work-item)
+(use support/references actor-of)
+(use support/shas first-sha second-sha)
+
+(defn decider-for (requester)
+  (let (request (assoc (naming (vec 1))
+                       :requested-by (actor-of requester))
+        folds (folds-by (pushed second-sha) (vec request)))
+    (clone (:decider (:outcome (at folds 0))))))
+
+(defn folded-numbers (change requests)
+  (collect (map (iter (folds-by change requests))
+             (fn (fold) (:value (:finding fold))))))
+
+(defn naming (ids)
+  (assoc (a-fix-request)
+         :findings (collect (map (iter ids)
+                              (fn (id)
+                                (->finding-id :value (deref id)))))))
+
+(defn pushed (sha)
+  (pr-change/pushed (->head :sha (str sha))))
+
+(type folds-by
+  (fn (pr-change (vec fix-request))
+    (vec finding-fold)))
+
+(defn folds-by (change requests)
+  (folds-of-report (ref (claimed
+                          (work-item "rm-0001" kind/build status/fixing)))
+                   (ref change)
+                   (ref requests)
+                   (ref (vec (assoc (a-review)
+                                    :findings (vec (numbered 1)
+                                                   (assoc (numbered 2)
+                                                          :outcome (some (an-outcome)))
+                                                   (numbered 3)))))
+                   (ref (a-moment))))
+
+(defn numbered (id)
+  (assoc (a-finding) :id (->finding-id :value id)))
+
+(defn a-moment ()
+  (->timestamp :value (str "2026-01-06T00:00:00Z")))
+
+(deftest a-new-head-folds-each-named-finding-without-an-outcome
+  (assert (= (folded-numbers (pushed second-sha)
+                             (vec (naming (vec 1 2))))
+             (vec 1))))
+
+(deftest the-head-of-the-request-folds-nothing
+  (assert (empty? (folded-numbers (pushed first-sha)
+                                  (vec (naming (vec 1)))))))
+
+(deftest a-report-that-pushes-no-head-folds-nothing
+  (assert (empty? (folded-numbers pr-change/unchanged
+                                  (vec (naming (vec 1))))))
+  (assert (empty? (folded-numbers (pr-change/opened (->pr-number :value 12)
+                                                    (->head :sha (str
+                                                                   second-sha)))
+                                  (vec (naming (vec 1)))))))
+
+(deftest a-build-without-a-fix-request-folds-nothing
+  (assert (empty? (folded-numbers (pushed second-sha) (vec)))))
+
+(deftest only-the-newest-request-folds-its-findings
+  (assert (= (folded-numbers (pushed second-sha)
+                             (vec (naming (vec 1))
+                                  (assoc (naming (vec 3))
+                                         :id (->fix-request-id :value 2))))
+             (vec 3))))
+
+(deftest a-fold-names-the-request-the-requester-and-the-time
+  (let (folds (folds-by (pushed second-sha)
+                        (vec (naming (vec 1)))))
+    (assert (= (clone (:outcome (at folds 0)))
+               (->finding-outcome
+                 :kind outcome-kind/folded
+                 :reason (str "Reported fixed for fix request 1")
+                 :decider (session-decider (ref (->session :name (str "m1"))))
+                 :at (a-moment))))))
+
+(deftest a-request-by-the-user-is-decided-by-the-user
+  (assert (= (decider-for "user") (user-decider))))

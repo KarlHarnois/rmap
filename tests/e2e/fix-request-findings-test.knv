@@ -1,4 +1,4 @@
-(use json/value copy-of field json->int json->items
+(use json/value copy-of field json json->int json->items
                 json->text)
 
 (use support/command-lines words-of)
@@ -11,10 +11,19 @@
                   run-rmap run-rmap-text run-rmap-with-stdin
                   text-at)
 
-(use support/shas first-sha)
+(use support/shas first-sha second-sha)
 
 (def review-document
   "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"the loop never ends\", \"file\": \"src/loop.knv\", \"line\": 7}, {\"kind\": \"non-blocking\", \"text\": \"rename x\"}]}")
+
+(defn requested-to-fix-all (name)
+  (let (built (reviewed name))
+    (assert (= (:exit-code (request-document
+                             (ref (first built))
+                             (ref (second built))
+                             "{\"instructions\": \"\", \"findings\": [1, 2]}"))
+               0))
+    built))
 
 (defn reviewed (name)
   (let (database (database-with-roadmap name)
@@ -68,6 +77,11 @@
                  "--head" first-sha "--text"
                  "Rebase on main.")))
 
+(defn report-fixed (database id sha)
+  (let (reported (report-build database id "fixed" (vec "--head" sha)))
+    (assert (= (:exit-code reported) 0))
+    reported))
+
 (type wrote-nothing?
   (fn ((ref string) (ref string)) bool))
 
@@ -77,6 +91,38 @@
     (and (= (text-at (ref shown) "item" "status")
             (str "in_review"))
          (empty? (listed (ref (:json shown)) "fix_requests")))))
+
+(defn findings-of (database id)
+  (findings-in (ref (run-rmap (clone database)
+                              (vec "pr" "show" (as-str id))))))
+
+(type findings-in
+  (fn ((ref reply)) (vec json)))
+
+(defn findings-in (shown)
+  (let (pull-request (unwrap (field (ref (:json shown)) "pull_request"))
+        reviews (listed pull-request "reviews"))
+    (collect (map (iter (listed (at reviews 0) "findings"))
+                  copy-of))))
+
+(defn texts-of (findings key)
+  (collect (map (iter findings)
+             (fn (finding)
+               (json->text (ref (unwrap (field finding key))))))))
+
+(type folded-by-last-event
+  (fn ((ref string) (ref string))
+    (vec int)))
+
+(defn folded-by-last-event (database id)
+  (let (logged (run-rmap (clone database)
+                         (vec "log" "--item" (as-str id)))
+        events (listed (ref (:json logged)) "events")
+        last-event (unwrap (last events)))
+    (assert (= (json->text (ref (unwrap (field last-event "type"))))
+               (some (str "item-reported"))))
+    (collect (map (iter (listed (unwrap (field last-event "payload")) "folded"))
+               (fn (id) (unwrap (json->int id)))))))
 
 (defn listed (value key)
   (unwrap (json->items (ref (unwrap (field value key))))))
@@ -232,3 +278,72 @@
     (assert (= (error-code (ref refused))
                (str "usage")))
     (assert (wrote-nothing? database id))))
+
+(deftest a-fixed-report-on-a-new-head-folds-the-findings-the-request-names
+  (let (built (requested-to-fix-all "e2e-fix-folds")
+        database (first built)
+        id (second built)
+        reported (report-fixed (ref database) (ref id) second-sha)
+        findings (findings-of (ref database) (ref id)))
+    (assert (= (texts-of (ref findings) "outcome")
+               (vec (some (str "folded"))
+                    (some (str "folded")))))
+    (assert (= (texts-of (ref findings) "outcome_reason")
+               (vec (some (str "Reported fixed for fix request 1"))
+                    (some (str "Reported fixed for fix request 1")))))
+    (assert (= (texts-of (ref findings) "decided_by")
+               (vec (some (str "m1"))
+                    (some (str "m1")))))
+    (assert (= (texts-of (ref (findings-in (ref reported)))
+                         "outcome")
+               (vec (some (str "folded"))
+                    (some (str "folded")))))
+    (assert (= (folded-by-last-event (ref database) (ref id))
+               (vec 1 2)))))
+
+(deftest a-fixed-report-on-the-head-of-the-request-folds-nothing
+  (let (built (requested-to-fix-all "e2e-fix-folds-same-head")
+        database (first built)
+        id (second built))
+    (report-fixed (ref database) (ref id) first-sha)
+    (assert (= (texts-of (ref (findings-of (ref database) (ref id)))
+                         "outcome")
+               (vec none none)))
+    (assert (empty? (folded-by-last-event (ref database) (ref id))))))
+
+(deftest a-fixed-report-keeps-an-outcome-decided-after-the-request
+  (let (built (requested-to-fix-all "e2e-fix-folds-decided")
+        database (first built)
+        id (second built))
+    (assert (= (:exit-code
+                 (run-rmap (clone database)
+                           (vec "finding" "decide" "2"
+                                "--waived" "--reason"
+                                "style only" "--by" "m1")))
+               0))
+    (report-fixed (ref database) (ref id) second-sha)
+    (let (findings (findings-of (ref database) (ref id)))
+      (assert (= (texts-of (ref findings) "outcome")
+                 (vec (some (str "folded"))
+                      (some (str "waived")))))
+      (assert (= (texts-of (ref findings) "outcome_reason")
+                 (vec (some (str "Reported fixed for fix request 1"))
+                      (some (str "style only"))))))
+    (assert (= (folded-by-last-event (ref database) (ref id))
+               (vec 1)))))
+
+(deftest the-manager-decides-a-folded-finding-again
+  (let (built (requested-to-fix-all "e2e-fix-folds-again")
+        database (first built)
+        id (second built))
+    (report-fixed (ref database) (ref id) second-sha)
+    (assert (= (:exit-code
+                 (run-rmap (clone database)
+                           (vec "finding" "decide" "2"
+                                "--waived" "--reason"
+                                "style only" "--by" "m1")))
+               0))
+    (assert (= (texts-of (ref (findings-of (ref database) (ref id)))
+                         "outcome")
+               (vec (some (str "folded"))
+                    (some (str "waived")))))))
