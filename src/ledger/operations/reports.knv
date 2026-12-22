@@ -1,5 +1,5 @@
 (module
-  "Records a session's report on its item with the move it makes, and marks a report read, each in one transaction with its event.")
+  "Records a session's report on its item with the move it makes, folds the findings a fixed report answers, and marks a report read, each in one transaction with its event.")
 
 (use ledger/model/reports ->recorded-report recorded-report
                           report report-draft report-id)
@@ -15,12 +15,15 @@
                                    write-session-change)
 
 (use ledger/operations/review-sessions review-end-for-report)
+(use ledger/operations/finding-folds fold-fixed-findings)
 
-(use ledger/operations/pull-requests pull-request-update
+(use ledger/operations/pull-requests pull-request-for
+                                     pull-request-update
                                      pull-request-update-columns
                                      write-pull-request-update)
 
 (use ledger/operations/lookups existing-report)
+(use ledger/operations/managers manager-of)
 (use ledger/operations/claims claimant-id)
 
 (use ledger/operations/transaction current-snapshot
@@ -60,6 +63,7 @@
     (let-try (snapshot (current-snapshot transaction)
               item (existing (ref snapshot)
                              (ref (:item request)))
+              manager (manager-of (ref snapshot) (ref item))
               move (approved-report (ref snapshot)
                                     (ref item)
                                     (ref (:session request))
@@ -87,16 +91,21 @@
         (let-try (_ (write-move transaction (ref applied))
                   _ (insert-report connection (ref report))
                   _ (write-pull-request-update connection (ref update))
+                  folded (fold-fixed-findings transaction
+                                              (ref item)
+                                              (ref (:change update))
+                                              (ref manager))
+                  pull-request (pull-request-for connection (ref (:id item)))
                   _ (record transaction
                             (item-reported (ref applied)
                                            (ref report)
                                            (ref review-end)
                                            (ref (pull-request-update-columns (ref
-                                                                               update))))))
+                                                                               update)))
+                                           (ref folded))))
           (ok (->recorded-report :report report
                                  :item (clone (:after applied))
-                                 :pull-request (map-some
-                                                 (clone (:updated update))
+                                 :pull-request (map-some pull-request
                                                  (fn (updated)
                                                    (pull-request-view-of (ref updated)))))))))))
 
