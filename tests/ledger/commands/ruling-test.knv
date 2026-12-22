@@ -1,5 +1,17 @@
 (use ledger/core/manager-reads due-to)
-(use ledger/core/rulings ruling-visibility)
+(use ledger/core/read-set id-tables tables-of)
+(use ledger/core/rulings ->ruling-query ruling-visibility)
+(use collections/lists joined)
+
+(use ledger/operations/rulings new-ruling-reads
+                               ruling-list-reads
+                               ruling-reads)
+
+(use ledger/operations/settled settled-reads)
+
+(use support/hidden-tables hide-tables-outside
+                           make-unreadable)
+
 (use ledger/model ->item-id ->session ->timestamp)
 
 (use ledger/model/deliveries ->awaited-read ->manager-read
@@ -8,7 +20,8 @@
 (use ledger/model/decisions decision-id-of)
 (use ledger/model/events event-type)
 (use ledger/operations/items show-item)
-(use support/decisions mark-status proposed-id)
+(use support/decisions mark-status proposal-in proposed-id)
+(use ledger/operations/decisions propose-decision)
 (use support/item-drafts research research-in)
 
 (use support/ledger ledger-with-two-roadmaps
@@ -49,6 +62,15 @@
 
 (defn fixed-clock ()
   (->timestamp :value (str "2026-03-03T00:00:00Z")))
+
+(defn superseded-pair (name)
+  (let (settings (scratch-ledger name)
+        item (research (ref settings))
+        target (added-ruling (ref settings) (clone item))
+        successor (superseding-ruling (ref settings)
+                                      item
+                                      (clone (:id target))))
+    (pair settings successor)))
 
 (deftest a-ruling-records-its-item-question-choice-and-reason
   (let (settings (scratch-ledger "ruling-add")
@@ -324,3 +346,126 @@
                                               (some (roadmap-name-of
                                                       "nowhere"))))
                (some (str "roadmap-not-found"))))))
+
+(deftest hiding-a-table-fails-a-command-that-reads-it
+  (let (settings (scratch-ledger "ruling-reads-hidden")
+        item (research (ref settings)))
+    (hide-tables-outside (ref settings)
+                         (ref (vec (str "items") (str "roadmaps"))))
+    (assert (err? (show-item (ref settings) item)))
+    (assert (err? (read-settled (ref settings) none)))))
+
+(deftest adding-a-ruling-reads-no-table-outside-its-read-set
+  (let (made (superseded-pair "ruling-reads-add")
+        settings (ref (first made))
+        draft (ruling-draft-for (clone (:item (second made)))
+                                "q" "c" "r"
+                                (some (clone (:id (second made))))))
+    (hide-tables-outside settings
+                         (ref (joined (tables-of (ref (new-ruling-reads (ref draft))))
+                                      (id-tables))))
+    (assert (ok? (add-ruling settings draft)))))
+
+(deftest listing-rulings-reads-no-table-outside-its-read-set
+  (let (made (superseded-pair "ruling-reads-list")
+        settings (ref (first made))
+        roadmap (some (roadmap-name-of roadmap-name))
+        item (some (clone (:item (second made))))
+        query (->ruling-query :roadmap (clone roadmap)
+                              :item (clone item)
+                              :visibility ruling-visibility/all))
+    (hide-tables-outside settings
+                         (ref (tables-of (ref (ruling-list-reads (ref
+                                                                   query))))))
+    (assert (= (len (unwrap-ok (list-rulings settings
+                                             roadmap item
+                                             ruling-visibility/all)))
+               2))))
+
+(deftest one-ruling-is-shown-read-and-notified-within-its-read-set
+  (let (made (superseded-pair "ruling-reads-one")
+        settings (ref (first made))
+        id (ref (:id (second made))))
+    (hide-tables-outside settings
+                         (ref (tables-of (ref (ruling-reads id)))))
+    (assert (ok? (show-ruling settings (clone id))))
+    (assert (ok? (notify-ruling settings
+                                (clone id)
+                                (session-named "manager"))))
+    (assert (ok? (read-ruling settings (clone id) (session-named "manager"))))))
+
+(deftest settled-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "ruling-reads-settled")
+        item (research (ref settings))
+        _ (added-ruling (ref settings) (clone item))
+        decision (proposed-id (ref settings))
+        roadmap (some (roadmap-name-of roadmap-name)))
+    (mark-status (ref settings) (ref decision) "accepted")
+    (hide-tables-outside (ref settings)
+                         (ref (tables-of (ref (settled-reads (ref roadmap))))))
+    (let (settled (unwrap-ok (read-settled (ref settings) roadmap)))
+      (assert (= (len (:decisions settled)) 1))
+      (assert (= (len (:rulings settled)) 1)))))
+
+(deftest an-unreadable-ruling-fails-a-command-that-reads-it
+  (let (made (superseded-pair "ruling-rows-unreadable")
+        settings (ref (first made))
+        id (ref (:id (second made))))
+    (make-unreadable settings "rulings" "question"
+                     (as-str (:value id)))
+    (assert (err? (show-ruling settings (clone id))))
+    (assert (err? (list-rulings settings none none ruling-visibility/all)))))
+
+(deftest a-command-on-one-ruling-reads-no-other-ruling-or-item
+  (let (settings (scratch-ledger "ruling-rows-one")
+        item (research (ref settings))
+        other-item (research (ref settings))
+        other (added-ruling (ref settings) (clone other-item))
+        target (added-ruling (ref settings) (clone item)))
+    (make-unreadable (ref settings)
+                     "rulings" "question"
+                     (as-str (:value (:id other))))
+    (make-unreadable (ref settings)
+                     "items" "title"
+                     (as-str (:value other-item)))
+    (let (made (superseding-ruling (ref settings)
+                                   (clone item)
+                                   (clone (:id target)))
+          id (ref (:id made)))
+      (assert (ok? (show-ruling (ref settings) (clone id))))
+      (assert (ok? (notify-ruling (ref settings)
+                                  (clone id)
+                                  (session-named "manager"))))
+      (assert (ok? (read-ruling (ref settings)
+                                (clone id)
+                                (session-named "manager"))))
+      (assert (ok? (list-rulings (ref settings)
+                                 none
+                                 (some item)
+                                 ruling-visibility/live))))))
+
+(deftest a-roadmaps-list-and-settled-read-no-row-of-another-roadmap
+  (let (settings (ledger-with-two-roadmaps "ruling-rows-roadmap")
+        _ (added-ruling (ref settings)
+                        (research (ref settings)))
+        other (added-ruling (ref settings)
+                            (research-in (ref settings) other-roadmap-name))
+        decision (clone (decision-id-of (unwrap-ok
+                                          (propose-decision (ref settings)
+                                                            (proposal-in other-roadmap-name))))))
+    (mark-status (ref settings) (ref decision) "accepted")
+    (make-unreadable (ref settings)
+                     "rulings" "question"
+                     (as-str (:value (:id other))))
+    (make-unreadable (ref settings)
+                     "decisions" "title"
+                     (as-str (:value decision)))
+    (assert (err? (read-settled (ref settings) none)))
+    (assert (ok? (read-settled (ref settings)
+                               (some (roadmap-name-of roadmap-name)))))
+    (assert (= (len (unwrap-ok (list-rulings (ref settings)
+                                             (some (roadmap-name-of
+                                                     roadmap-name))
+                                             none
+                                             ruling-visibility/live)))
+               1))))

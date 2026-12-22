@@ -1,0 +1,44 @@
+(use ledger/operations/transaction connect)
+(use ledger/sqlite/connection query run-batch)
+(use ledger/sqlite/rows rows->values text-cell)
+
+(export hide-tables-outside make-unreadable)
+
+(defn hide-tables-outside (settings read-set)
+  (let (connection (unwrap-ok (connect settings)))
+    (unwrap-ok (run-batch (ref connection) "PRAGMA foreign_keys = OFF;"))
+    (for-each (table-names (ref connection))
+      (fn (table)
+        (when (not (or (contains? read-set (clone table))
+                       (contains? (event-tables) (clone table))))
+          (unwrap-ok (run-batch (ref connection)
+                                (as-str (hiding (as-str table))))))))))
+
+(defn make-unreadable (settings table column id)
+  (unwrap-ok (run-batch (ref (unwrap-ok (connect settings)))
+                        (as-str (str "UPDATE " table " SET "
+                                     column
+                                     " = x'00' WHERE id = '"
+                                     id "'")))))
+
+(defn table-names (connection)
+  (unwrap-ok (rows->values (ref (unwrap-ok (query connection
+                                                  "SELECT name FROM sqlite_master WHERE type = 'table'"
+                                                  (ref (vec)))))
+                           (fn (row) (text-cell row 0)))))
+
+(defn event-tables ()
+  (vec (str "events") (str "sqlite_sequence")))
+
+(defn hiding (table)
+  (if (contains? (event-parents) (str table))
+    (str "CREATE TABLE kept AS SELECT id FROM " table
+         "; DROP TABLE " table "; CREATE TABLE " table
+         " (id TEXT PRIMARY KEY); INSERT INTO " table
+         " SELECT id FROM kept; DROP TABLE kept;")
+    (str "DROP TABLE " table ";")))
+
+(defn event-parents ()
+  (vec (str "items")
+       (str "roadmaps")
+       (str "decisions")))

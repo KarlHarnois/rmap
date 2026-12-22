@@ -1,5 +1,7 @@
 (module
-  "Decides what recording, listing and showing rulings give, from the ledger's items, roadmaps and rulings.")
+  "Declares the rows that recording, listing and showing rulings read, and decides what each gives from them.")
+
+(use collections/lists appended joined)
 
 (use ledger/core/decided ->decided change decided
                          nothing-changed stored-record)
@@ -9,66 +11,89 @@
                          ruling-draft ruling-from
                          ruling-query)
 
-(use ledger/core/snapshot existing roadmap-named
-                          scope-named)
-
+(use ledger/core/facts existing-home facts)
+(use ledger/core/read-set rows scope-rows)
+(use ledger/core/snapshot scope-named)
 (use ledger/event-declaration insert-event)
-(use ledger/model item-id snapshot)
+(use ledger/model item-id)
 (use ledger/model/events event-stamp)
 (use ledger/model/rulings ruling ruling-id)
 (use ledger/refusal refusal)
 (use ledger/ruling-events ruling-recorded)
 
-(export ->new-ruling-facts ->ruling-facts decide-new-ruling
-        decide-ruling-list decide-shown-ruling
-        new-ruling-facts ruling-facts)
+(export decide-new-ruling decide-ruling-list
+        decide-shown-ruling new-ruling-reads
+        ruling-list-reads ruling-reads)
 
-(defstruct new-ruling-facts
-  :known ruling-facts
-  :free-id ruling-id)
+(type new-ruling-reads
+  (fn ((ref ruling-draft)) (vec rows)))
 
-(defstruct ruling-facts
-  :ledger snapshot
-  :rulings (vec ruling))
+(defn new-ruling-reads (draft)
+  (let (home (rows/item-home (clone (:item draft))))
+    (match (:supersedes draft)
+      ((some target) (vec home (rows/ruling (clone target))))
+      (none (vec home)))))
 
 (type decide-new-ruling
-  (fn ((ref new-ruling-facts)
+  (fn ((ref facts)
        (ref ruling-draft)
+       ruling-id
        (ref event-stamp))
     (result (decided ruling) refusal)))
 
-(defn decide-new-ruling (facts draft stamp)
-  (let (known (ref (:known facts)))
-    (let-try (item (existing (ref (:ledger known))
-                             (ref (:item draft)))
-              roadmap (roadmap-named (ref (:roadmaps (:ledger known)))
-                                     (ref (:roadmap-name item)))
-              _ (check-supersedes (ref (:rulings known))
-                                  (ref (:supersedes draft))))
+(defn decide-new-ruling (facts draft id stamp)
+  (let-try (home (existing-home facts (ref (:item draft)))
+            _ (check-supersedes (ref (:rulings facts))
+                                (ref (:supersedes draft))))
+    (let (roadmap (ref (:roadmap home)))
       (ok (inserted-ruling (ruling-from draft
                                         (->ruling-stamp
-                                          :id (clone (:free-id facts))
-                                          :roadmap-id (clone (:roadmap-id item))
+                                          :id id
+                                          :roadmap-id (clone (:id roadmap))
                                           :ruled-by (clone (:actor stamp))
                                           :manager (clone (:manager roadmap))
                                           :created-at (clone (:at stamp)))))))))
 
+(type ruling-list-reads
+  (fn ((ref ruling-query)) (vec rows)))
+
+(defn ruling-list-reads (query)
+  (appended (joined (scope-rows (ref (:roadmap query)))
+                    (home-rows (ref (:item query))))
+            (rows/rulings-about :roadmap (clone (:roadmap query))
+                                :item (clone (:item query)))))
+
 (type decide-ruling-list
-  (fn ((ref ruling-facts) (ref ruling-query))
+  (fn ((ref facts) (ref ruling-query))
     (result (decided (vec ruling)) refusal)))
 
 (defn decide-ruling-list (facts query)
-  (let-try (scope (scope-named (ref (:roadmaps (:ledger facts)))
+  (let-try (scope (scope-named (ref (:roadmaps facts))
                                (ref (:roadmap query)))
-            _ (check-item (ref (:ledger facts))
-                          (ref (:item query))))
+            _ (check-item facts (ref (:item query))))
     (ok (nothing-changed (collect (map (filter (iter (:rulings facts))
                                          (fn (ruling)
                                            (matches? ruling query (ref scope))))
                                        clone))))))
 
-(defn decide-shown-ruling (rulings id)
-  (map-ok (existing-ruling rulings id) nothing-changed))
+(type ruling-reads
+  (fn ((ref ruling-id)) (vec rows)))
+
+(defn ruling-reads (id)
+  (vec (rows/ruling (clone id))))
+
+(type decide-shown-ruling
+  (fn ((ref facts) (ref ruling-id))
+    (result (decided ruling) refusal)))
+
+(defn decide-shown-ruling (facts id)
+  (map-ok (existing-ruling (ref (:rulings facts)) id)
+          nothing-changed))
+
+(defn home-rows (item)
+  (match item
+    ((some id) (vec (rows/item-home (clone id))))
+    (none (vec))))
 
 (defn inserted-ruling (ruling)
   (->decided :changes (vec (change/insert (stored-record/ruling (clone
@@ -90,10 +115,10 @@
     (none (ok (do)))))
 
 (type check-item
-  (fn ((ref snapshot) (ref (option item-id)))
+  (fn ((ref facts) (ref (option item-id)))
     (result unit refusal)))
 
-(defn check-item (ledger item)
+(defn check-item (facts item)
   (match item
-    ((some id) (map-ok (existing ledger id) (fn (_) (do))))
+    ((some id) (map-ok (existing-home facts id) (fn (_) (do))))
     (none (ok (do)))))

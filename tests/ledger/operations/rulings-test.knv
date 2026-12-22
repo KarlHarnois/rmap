@@ -1,24 +1,28 @@
 (use ledger/core/decided change stored-record)
+(use ledger/core/facts ->item-home no-facts)
+(use ledger/core/read-set rows)
 (use ledger/core/rulings ->ruling-query ruling-visibility)
-(use ledger/model ->timestamp kind status)
+(use ledger/model ->timestamp)
 (use ledger/model/events ->event-stamp event-type)
 
-(use ledger/operations/rulings ->new-ruling-facts
-                               ->ruling-facts
-                               decide-new-ruling
+(use ledger/operations/rulings decide-new-ruling
                                decide-ruling-list
-                               decide-shown-ruling)
+                               decide-shown-ruling
+                               new-ruling-reads
+                               ruling-list-reads
+                               ruling-reads)
 
 (use support/decided refused-message)
-(use support/items id-of roadmap-of snapshot-of work-item)
+(use support/items id-of roadmap-of)
 (use support/references actor-of roadmap-name-of)
 
 (use support/rulings ruling-draft-for ruling-id-of
                      sample-ruling)
 
 (defn refusal-of (item supersedes rulings)
-  (refused-message (decide-new-ruling (ref (new-ruling-facts rulings))
+  (refused-message (decide-new-ruling (ref (facts rulings))
                                       (ref (draft-on item supersedes))
+                                      (ruling-id-of "rm-r009")
                                       (ref (stamp)))))
 
 (defn listed-count (roadmap item visibility)
@@ -28,18 +32,15 @@
                                                  :item item
                                                  :visibility visibility)))))))
 
-(defn new-ruling-facts (rulings)
-  (->new-ruling-facts :known (facts rulings)
-                      :free-id (ruling-id-of "rm-r009")))
-
 (defn facts (rulings)
-  (->ruling-facts
-    :ledger (assoc (snapshot-of (vec
-                                  (work-item "rm-0001" kind/build status/open))
-                                (vec))
-                   :roadmaps (vec (assoc (roadmap-of "rm-road" "boss")
-                                         :name (roadmap-name-of "road"))))
-    :rulings rulings))
+  (assoc (no-facts)
+         :item-homes (vec (->item-home :item (id-of "rm-0001") :roadmap (road)))
+         :roadmaps (vec (road))
+         :rulings rulings))
+
+(defn road ()
+  (assoc (roadmap-of "rm-road" "boss")
+         :name (roadmap-name-of "road")))
 
 (defn superseded ()
   (assoc (sample-ruling none)
@@ -53,8 +54,9 @@
                  :actor (actor-of "tester")))
 
 (deftest a-new-ruling-is-inserted-with-one-event
-  (let (outcome (unwrap-ok (decide-new-ruling (ref (new-ruling-facts (vec)))
+  (let (outcome (unwrap-ok (decide-new-ruling (ref (facts (vec)))
                                               (ref (draft-on "rm-0001" none))
+                                              (ruling-id-of "rm-r009")
                                               (ref (stamp))))
         made (clone (:reply outcome)))
     (assert (= (:id made) (ruling-id-of "rm-r009")))
@@ -103,9 +105,31 @@
              "no roadmap is named nowhere")))
 
 (deftest showing-a-ruling-changes-nothing
-  (let (outcome (unwrap-ok (decide-shown-ruling (ref (vec (sample-ruling none)))
-                                                (ref (ruling-id-of
-                                                       "rm-r001")))))
+  (let (outcome (unwrap-ok (decide-shown-ruling
+                             (ref (facts (vec (sample-ruling none))))
+                             (ref (ruling-id-of "rm-r001")))))
     (assert (= (:reply outcome) (sample-ruling none)))
     (assert (empty? (:changes outcome)))
     (assert (empty? (:events outcome)))))
+
+(deftest a-new-ruling-reads-its-item-and-the-ruling-it-supersedes
+  (assert (= (new-ruling-reads (ref (draft-on "rm-0001" none)))
+             (vec (rows/item-home (id-of "rm-0001")))))
+  (assert (= (new-ruling-reads (ref (draft-on "rm-0001"
+                                              (some (ruling-id-of "rm-r001")))))
+             (vec (rows/item-home (id-of "rm-0001"))
+                  (rows/ruling (ruling-id-of "rm-r001"))))))
+
+(deftest a-list-reads-only-the-rulings-it-asks-about
+  (assert (= (ruling-list-reads (ref (->ruling-query
+                                       :roadmap (some (roadmap-name-of "road"))
+                                       :item (some (id-of "rm-0001"))
+                                       :visibility ruling-visibility/live)))
+             (vec (rows/roadmap (roadmap-name-of "road"))
+                  (rows/item-home (id-of "rm-0001"))
+                  (rows/rulings-about :roadmap (some (roadmap-name-of "road"))
+                                      :item (some (id-of "rm-0001")))))))
+
+(deftest one-ruling-is-read-by-its-id
+  (assert (= (ruling-reads (ref (ruling-id-of "rm-r001")))
+             (vec (rows/ruling (ruling-id-of "rm-r001"))))))

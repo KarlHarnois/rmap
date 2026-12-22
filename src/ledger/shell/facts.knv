@@ -1,0 +1,105 @@
+(module
+  "Loads the facts a read set names, one query for each of its rows.")
+
+(use collections/lists appended joined)
+(use ledger/core/facts ->item-home facts no-facts)
+(use ledger/core/read-set rows)
+(use ledger/failure failure)
+(use ledger/model decision-status item-id roadmap-id)
+(use ledger/model/decisions decision)
+(use ledger/model/references roadmap-name)
+(use ledger/sqlite/connection connection database-error)
+
+(use ledger/sqlite/decisions ->decision-filter
+                             decisions-matching)
+
+(use ledger/sqlite/roadmaps roadmap-named roadmap-of-item)
+
+(use ledger/sqlite/ruling-table ruling-with-id
+                                rulings-about)
+
+(export load-facts)
+
+(type load-facts
+  (fn ((ref connection) (vec rows))
+    (result facts failure)))
+
+(defn load-facts (connection read-set)
+  (loop (pending read-set
+         loaded (no-facts))
+    (if (empty? pending)
+      (ok loaded)
+      (let (rest pending
+            next (remove-at! rest 0))
+        (let-try (more (with-rows connection loaded (ref next)))
+          (recur rest more))))))
+
+(type with-rows
+  (fn ((ref connection) facts (ref rows))
+    (result facts failure)))
+
+(defn with-rows (connection loaded rows)
+  (match rows
+    ((rows/item-home id) (with-item-home connection loaded id))
+    ((rows/roadmap name)
+     (let-try (found (roadmap-named connection name))
+       (ok (assoc (clone loaded)
+                  :roadmaps (joined (clone (:roadmaps loaded))
+                                    (option->vec found))))))
+    ((rows/ruling id)
+     (let-try (found (ruling-with-id connection id))
+       (ok (assoc (clone loaded)
+                  :rulings (joined (clone (:rulings loaded)) found)))))
+    ((rows/rulings-about :roadmap roadmap :item item)
+     (let-try (found (rulings-about connection roadmap item))
+       (ok (assoc (clone loaded)
+                  :rulings (joined (clone (:rulings loaded)) found)))))
+    ((rows/accepted-decisions roadmap)
+     (let-try (found (accepted-decisions connection roadmap))
+       (ok (assoc (clone loaded)
+                  :decisions (joined (clone (:decisions loaded)) found)))))))
+
+(type with-item-home
+  (fn ((ref connection) facts (ref item-id))
+    (result facts failure)))
+
+(defn with-item-home (connection loaded id)
+  (let-try (found (roadmap-of-item connection id))
+    (match found
+      ((some roadmap)
+       (ok (assoc (clone loaded)
+                  :item-homes (appended (clone (:item-homes loaded))
+                                        (->item-home :item (clone id)
+                                                     :roadmap roadmap)))))
+      (none (ok loaded)))))
+
+(type accepted-decisions
+  (fn ((ref connection)
+       (ref (option roadmap-name)))
+    (result (vec decision) database-error)))
+
+(defn accepted-decisions (connection roadmap)
+  (match roadmap
+    ((some name)
+     (let-try (found (roadmap-named connection name))
+       (match found
+         ((some present)
+          (accepted-in connection
+                       (some (clone (:id present)))))
+         (none (ok (vec))))))
+    (none (accepted-in connection none))))
+
+(type accepted-in
+  (fn ((ref connection) (option roadmap-id))
+    (result (vec decision) database-error)))
+
+(defn accepted-in (connection roadmap-id)
+  (decisions-matching connection
+                      (ref (->decision-filter :roadmap-id roadmap-id
+                                              :status (some decision-status/accepted)
+                                              :item none))))
+
+(defn option->vec (found)
+  (match found
+    ((some value) (vec value))
+    (none (vec))))
