@@ -1,0 +1,51 @@
+(module
+  "Reserves an unused item id for each proposal of an item, and the first unused criterion id.")
+
+(use collections/lists appended)
+(use ledger/core/follow-up-creation ->fresh-ids fresh-ids)
+(use ledger/model item-id)
+(use ledger/model/item-ids text->item-id)
+
+(use ledger/sqlite/connection connection database-error
+                              query)
+
+(use ledger/sqlite/criteria next-criterion-id)
+(use ledger/sqlite/generated fresh-id)
+(use ledger/sqlite/rows int-cell single-row)
+(use ledger/sqlite/values text->sql)
+
+(export fresh-ids-for)
+
+(type fresh-ids-for
+  (fn ((ref connection) (ref item-id))
+    (result fresh-ids database-error)))
+
+(defn fresh-ids-for (connection source)
+  (let-try (rows (query connection
+                        "SELECT COUNT(*) FROM item_proposals WHERE source_item_id = ?1"
+                        (ref (vec (text->sql (as-str (:value source))))))
+            row (single-row (ref rows))
+            count (int-cell row 0)
+            items (distinct-ids connection count)
+            first-criterion (next-criterion-id connection))
+    (ok (->fresh-ids :items items :first-criterion first-criterion))))
+
+(type distinct-ids
+  (fn ((ref connection) int)
+    (result (vec item-id) database-error)))
+
+(defn distinct-ids (connection count)
+  (loop (ids (vec))
+    (if (>= (len ids) count)
+      (ok ids)
+      (let-try (id (fresh-id connection))
+        (recur (with-new ids (text->item-id id)))))))
+
+(type with-new
+  (fn ((vec item-id) item-id)
+    (vec item-id)))
+
+(defn with-new (ids id)
+  (if (contains? ids (clone id))
+    ids
+    (appended ids id)))

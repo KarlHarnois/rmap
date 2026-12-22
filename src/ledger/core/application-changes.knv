@@ -1,0 +1,58 @@
+(module
+  "Gives the changes that store what a close application creates: the items with their criteria, their dependencies and the item each proposal became.")
+
+(use collections/lists concatenated joined)
+(use ledger/core/created-item-columns ->applied-proposal)
+(use ledger/core/criteria criterion->record)
+
+(use ledger/core/decided ->edit change edited-record
+                         stored-record)
+
+(use ledger/core/follow-up-creation close-application
+                                    created-follow-up)
+
+(use ledger/model item item-id)
+
+(export application-changes)
+
+(type application-changes
+  (fn ((ref close-application))
+    (vec change)))
+
+(defn application-changes (application)
+  (let (created (ref (:created application)))
+    (-> (concatenated (ref (collect (map (iter created)
+                                      (fn (entry)
+                                        (item-changes (ref (:item entry))))))))
+        (joined (collect (map (iter (:deps application))
+                           (fn (dep)
+                             (change/insert (stored-record/dep (clone dep)))))))
+        (joined (collect (map (iter created)
+                           (fn (entry)
+                             (applied-change (ref (:source application))
+                                             entry))))))))
+
+(type item-changes
+  (fn ((ref item)) (vec change)))
+
+(defn item-changes (item)
+  (joined (vec (change/insert (stored-record/item (clone item))))
+          (collect (map (iter (:criteria item))
+                     (fn (criterion)
+                       (change/insert (stored-record/criterion
+                                        (criterion->record (ref (:id item))
+                                                           criterion))))))))
+
+(type applied-change
+  (fn ((ref item-id) (ref created-follow-up))
+    change))
+
+(defn applied-change (source entry)
+  (let (pending (->applied-proposal :source (clone source)
+                                    :proposal (clone (:id (:follow-up entry)))
+                                    :created-item none))
+    (change/update (edited-record/applied-proposal
+                     (->edit :before (clone pending)
+                             :after (assoc pending
+                                           :created-item (some (clone (:id (:item
+                                                                             entry))))))))))

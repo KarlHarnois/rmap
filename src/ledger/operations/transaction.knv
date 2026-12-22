@@ -11,7 +11,6 @@
                               database-error finish)
 
 (use ledger/sqlite/events append-event)
-(use ledger/sqlite/generated database-now)
 (use ledger/operations/write-effects with-write-effects)
 (use ledger/operations/ledger-location ledger-location)
 (use ledger/operations/repository-locations checkout-lookups)
@@ -21,10 +20,12 @@
 (use ledger/operations/snapshot-refresh refreshed-snapshot)
 (use ledger/operations/ledger-opening ledger-connection)
 (use ledger/sqlite/touched-rows track-touched-rows)
+(use ledger/operations/clocks clock moment)
 
-(export ->resolved-settings clock connect current-snapshot
+(export ->resolved-settings begun connect current-snapshot
         in-read-transaction in-transaction now record
-        resolved-settings run-transaction transaction)
+        resolved-settings run-begun run-transaction
+        run-whole transaction)
 
 (defstruct resolved-settings
   :ledger ledger-location
@@ -35,18 +36,25 @@
   :clock clock
   :actor command-actor)
 
-(defenum clock
-  system
-  (fixed timestamp))
-
 (defstruct transaction
   :connection connection
   :stamp event-stamp
   :loaded-snapshot (option snapshot))
 
 (defn in-transaction (settings work)
-  (let-try (connection (begun settings begin)
-            before (load-snapshot (ref connection))
+  (let-try (connection (begun settings begin))
+    (run-whole settings connection work)))
+
+(type run-whole
+  (where (a)
+    (fn ((ref resolved-settings)
+         connection
+         (fn ((ref transaction))
+           (result a failure)))
+      (result a failure))))
+
+(defn run-whole (settings connection work)
+  (let-try (before (load-snapshot (ref connection))
             _ (track-touched-rows (ref connection)))
     (run-begun settings connection (some (clone before))
       (fn (transaction)
@@ -133,8 +141,3 @@
       (let-try (outcome (finish (ref (:connection transaction))
                                 (work (ref transaction))))
         outcome))))
-
-(defn moment (connection clock)
-  (match clock
-    (system (let-try (at (database-now connection)) (ok at)))
-    ((fixed at) (ok (clone at)))))

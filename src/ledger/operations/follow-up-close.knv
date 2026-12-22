@@ -1,121 +1,40 @@
 (module
-  "Plans the items the proposals of a closing item become: those the accepted decisions select for research and design, and those linked to a finding for a build.")
+  "Plans the items the proposals linked to the findings of a closing build become.")
 
-(use collections/lists appended)
-(use ledger/model item kind)
-(use ledger/model/item-ids text->item-id)
-(use ledger/model/follow-ups follow-up)
 (use ledger/core/build-proposals from-findings)
-(use ledger/core/follow-up-applications applicable)
-(use ledger/core/follow-up-skips check-skips)
+(use ledger/core/follow-up-creation close-application)
 
-(use ledger/core/follow-up-creation ->close-application
-                                    ->created-follow-up
-                                    ->follow-up-ids
-                                    application-deps
-                                    close-application
-                                    created-follow-up
-                                    item-for-follow-up)
+(use ledger/core/planned-applications ->application-plan
+                                      planned-application)
 
-(use ledger/sqlite/item-decisions decisions-raised-by)
-(use ledger/sqlite/generated fresh-id)
-(use ledger/sqlite/criteria next-criterion-id)
-(use ledger/model/criteria criterion-id)
-(use ledger/core/criteria id-after)
-(use ledger/operations/transaction now transaction)
 (use ledger/failure failure)
-(use ledger/model/references proposal-key)
+(use ledger/model item kind)
+(use ledger/operations/transaction now transaction)
+(use ledger/sqlite/fresh-ids fresh-ids-for)
 (use ledger/sqlite/proposals follow-ups-of)
 
 (export prepare-close)
 
+(type prepare-close
+  (fn ((ref transaction) (ref item))
+    (result (option close-application) failure)))
+
 (defn prepare-close (transaction item)
-  (cond
-    ((= (:kind item) kind/research)
-     (prepare-reporting-close transaction item))
-    ((= (:kind item) kind/design)
-     (prepare-reporting-close transaction item))
-    ((= (:kind item) kind/build)
-     (prepare-build-close transaction item))
-    (else (ok none))))
+  (if (= (:kind item) kind/build)
+    (prepare-build-close transaction item)
+    (ok none)))
 
 (type prepare-build-close
   (fn ((ref transaction) (ref item))
     (result (option close-application) failure)))
 
 (defn prepare-build-close (transaction item)
-  (let-try (follow-ups (follow-ups-of (ref (:connection transaction))
-                                      (ref (:id item))))
-    (plan-application transaction item
-                      (ref follow-ups)
-                      (from-findings (ref follow-ups)))))
-
-(type prepare-reporting-close
-  (fn ((ref transaction) (ref item))
-    (result (option close-application) failure)))
-
-(defn prepare-reporting-close (transaction item)
   (let (connection (ref (:connection transaction)))
     (let-try (follow-ups (follow-ups-of connection (ref (:id item)))
-              decisions (decisions-raised-by connection (ref (:id item)))
-              _ (check-skips (ref follow-ups) (ref decisions)))
-      (plan-application transaction item
-                        (ref follow-ups)
-                        (applicable (ref follow-ups) (ref decisions))))))
-
-(defn plan-application (transaction source follow-ups chosen)
-  (if (empty? chosen)
-    (ok none)
-    (allocate transaction source
-              (ref chosen)
-              (ref (proposal-ids follow-ups)))))
-
-(defn proposal-ids (follow-ups)
-  (collect (map (iter follow-ups)
-             (fn (follow-up) (clone (:id follow-up))))))
-
-(type allocate
-  (fn ((ref transaction)
-       (ref item)
-       (ref (vec follow-up))
-       (ref (vec proposal-key)))
-    (result (option close-application) failure)))
-
-(defn allocate (transaction source chosen proposal-ids)
-  (let-try (first-criterion (next-criterion-id (ref (:connection transaction))))
-    (loop (index 0
-           next-criterion first-criterion
-           created (vec))
-      (if (< index (len chosen))
-        (let-try (entry (created-entry transaction source
-                                       (at chosen index)
-                                       (ref next-criterion)))
-          (recur (inc index)
-                 (id-after (ref next-criterion)
-                           (ref (:criteria (at chosen index))))
-                 (appended created entry)))
-        (ok (some (->close-application :source (clone (:id source))
-                                       :proposal-ids (clone proposal-ids)
-                                       :created (clone created)
-                                       :deps (application-deps source
-                                                               proposal-ids
-                                                               (ref created)))))))))
-
-(type created-entry
-  (fn ((ref transaction)
-       (ref item)
-       (ref follow-up)
-       (ref criterion-id))
-    (result created-follow-up failure)))
-
-(defn created-entry (transaction source follow-up first-criterion)
-  (let-try (id (fresh-id (ref (:connection transaction))))
-    (let (item (item-for-follow-up source follow-up
-                                   (ref
-                                     (->follow-up-ids :item (text->item-id id)
-                                                      :first-criterion (clone first-criterion)))
-                                   (now transaction)))
-      (ok (->created-follow-up :follow-up (assoc (clone follow-up)
-                                                 :created-item (some (clone (:id
-                                                                              item))))
-                               :item item)))))
+              ids (fresh-ids-for connection (ref (:id item))))
+      (ok (planned-application (ref (->application-plan
+                                      :source (clone item)
+                                      :chosen (from-findings (ref follow-ups))
+                                      :follow-ups follow-ups))
+                               (ref ids)
+                               (ref (now transaction)))))))

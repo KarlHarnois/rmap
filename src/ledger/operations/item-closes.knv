@@ -1,0 +1,99 @@
+(module
+  "Declares the rows that closing a research or design item reads, and decides from them whether it may close and what its proposals become.")
+
+(use ledger/core/applied-moves applied)
+(use ledger/core/decided ->decided decided)
+(use ledger/core/facts existing-item facts)
+(use ledger/core/follow-up-applications applicable)
+(use ledger/core/follow-up-skips check-skips)
+
+(use ledger/core/item-closings ->item-closing
+                               closing-changes item-closing)
+
+(use ledger/core/move move)
+
+(use ledger/core/planned-applications ->application-plan
+                                      planned-application)
+
+(use ledger/core/read-set item-key rows)
+
+(use ledger/core/requirements ->move-evidence
+                              check-requirements)
+
+(use ledger/core/session-endings superseded-review)
+(use ledger/core/transitions approved-step)
+(use ledger/close-events item-closed)
+(use ledger/model decision-reach item item-id)
+(use ledger/model/decisions decision)
+(use ledger/model/events event-stamp)
+(use ledger/refusal refusal)
+
+(export decide-item-close item-close-reads)
+
+(type item-close-reads
+  (fn ((ref item-id)) (vec rows)))
+
+(defn item-close-reads (id)
+  (vec (rows/item (item-key/named (clone id)))
+       (rows/worker-session (item-key/named (clone id)))
+       (rows/review-session (clone id))
+       (rows/proposals-of (clone id))
+       (rows/decisions-raised-by (clone id))
+       (rows/fresh-ids-for (clone id))
+       (rows/notices-around (item-key/named (clone id)))))
+
+(type decide-item-close
+  (fn ((ref facts)
+       (ref item-id)
+       (ref event-stamp))
+    (result (decided item) refusal)))
+
+(defn decide-item-close (facts id stamp)
+  (let-try (item (existing-item facts id)
+            move (approved-step (ref item) move/close)
+            _ (check-requirements (ref item)
+                                  (ref move)
+                                  (ref (->move-evidence
+                                         :pull-request none
+                                         :verdicts (vec)
+                                         :raised-reaches (reaches-of (ref (:decisions
+                                                                            facts))))))
+            _ (check-skips (ref (:follow-ups facts))
+                           (ref (:decisions facts))))
+    (let (at (ref (:at stamp))
+          plan (->application-plan :source (clone item)
+                                   :follow-ups (clone (:follow-ups facts))
+                                   :chosen (applicable (ref (:follow-ups facts))
+                                                       (ref (:decisions
+                                                              facts)))))
+      (ok (closed (->item-closing
+                    :applied (applied (ref item) move at)
+                    :worker (map-some (first (ref (:worker-sessions facts)))
+                              (fn (worker) (clone (:id worker))))
+                    :ended-review (superseded-review (ref (:review-sessions
+                                                            facts))
+                                                     at)
+                    :application (planned-application (ref plan)
+                                                      (ref (:fresh-ids facts))
+                                                      at)))))))
+
+(type reaches-of
+  (fn ((ref (vec decision)))
+    (vec decision-reach)))
+
+(defn reaches-of (decisions)
+  (let (reaches (collect (map (iter decisions)
+                           (fn (decision)
+                             (clone (:reach decision))))))
+    (sort-by! reaches
+      (fn (reach)
+        (clone (:value (:decision reach)))))
+    reaches))
+
+(type closed
+  (fn (item-closing) (decided item)))
+
+(defn closed (closing)
+  (->decided :changes (closing-changes (ref closing))
+             :events (vec (item-closed (ref closing)))
+             :reply (clone (:after (:applied closing)))))

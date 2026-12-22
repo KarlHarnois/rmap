@@ -1,0 +1,101 @@
+(module
+  "Plans the items, criteria and dependencies the chosen proposals of a closing item become, with the fresh ids it is given.")
+
+(use collections/lists appended)
+(use ledger/core/criteria id-after)
+
+(use ledger/core/follow-up-creation ->close-application
+                                    ->created-follow-up
+                                    ->follow-up-ids
+                                    application-deps
+                                    close-application
+                                    created-follow-up
+                                    follow-up-ids fresh-ids
+                                    item-for-follow-up)
+
+(use ledger/model item timestamp)
+(use ledger/model/follow-ups follow-up)
+(use ledger/model/references proposal-key)
+
+(export ->application-plan planned-application)
+
+(defstruct application-plan
+  :source item
+  :follow-ups (vec follow-up)
+  :chosen (vec follow-up))
+
+(type planned-application
+  (fn ((ref application-plan)
+       (ref fresh-ids)
+       (ref timestamp))
+    (option close-application)))
+
+(defn planned-application (plan ids at)
+  (if (empty? (:chosen plan))
+    none
+    (some (applied-plan plan ids at))))
+
+(type applied-plan
+  (fn ((ref application-plan)
+       (ref fresh-ids)
+       (ref timestamp))
+    close-application))
+
+(defn applied-plan (plan ids at)
+  (let (source (ref (:source plan))
+        created (created-follow-ups plan ids at)
+        keys (proposal-keys (ref (:follow-ups plan))))
+    (->close-application
+      :source (clone (:id source))
+      :deps (application-deps source (ref keys) (ref created))
+      :proposal-ids keys
+      :created created)))
+
+(type proposal-keys
+  (fn ((ref (vec follow-up)))
+    (vec proposal-key)))
+
+(defn proposal-keys (follow-ups)
+  (collect (map (iter follow-ups)
+             (fn (follow-up) (clone (:id follow-up))))))
+
+(type created-follow-ups
+  (fn ((ref application-plan)
+       (ref fresh-ids)
+       (ref timestamp))
+    (vec created-follow-up)))
+
+(defn created-follow-ups (plan ids now)
+  (loop (index 0
+         next-criterion (clone (:first-criterion ids))
+         created (vec))
+    (if (< index
+           (min (len (:chosen plan))
+                (len (:items ids))))
+      (let (follow-up (at (:chosen plan) index)
+            entry (created-entry (ref (:source plan))
+                                 follow-up
+                                 (ref (->follow-up-ids :item (clone (at (:items
+                                                                          ids)
+                                                                        index))
+                                                       :first-criterion (clone next-criterion)))
+                                 now))
+        (recur (inc index)
+               (id-after (ref next-criterion)
+                         (ref (:criteria follow-up)))
+               (appended created entry)))
+      created)))
+
+(type created-entry
+  (fn ((ref item)
+       (ref follow-up)
+       (ref follow-up-ids)
+       (ref timestamp))
+    created-follow-up))
+
+(defn created-entry (source follow-up ids now)
+  (let (item (item-for-follow-up source follow-up ids (clone now)))
+    (->created-follow-up :follow-up (assoc (clone follow-up)
+                                           :created-item (some (clone (:id
+                                                                        item))))
+                         :item item)))
