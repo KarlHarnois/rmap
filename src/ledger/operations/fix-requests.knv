@@ -1,44 +1,32 @@
 (module
-  "Records a fix request with the build's move to fixing, and reads the newest fix request for the build's live work or fix session, recording its first read, each in one transaction with its event.")
+  "Records a fix request and the findings it names with the build's move to fixing, in one transaction with its event.")
 
-(use ledger/model item)
-
-(use ledger/model/fix-requests ->fix-read ->fix-request
+(use ledger/model/fix-requests ->fix-request
                                ->recorded-fix-request
-                               fix-read fix-read-request
-                               fix-reading fix-request
                                fix-request-order
                                recorded-fix-request)
 
 (use ledger/core/move move)
 (use ledger/core/snapshot existing)
-
-(use ledger/core/fix-requests approved-fix-request
-                              fix-reading-of read-by?
-                              readable-request)
-
-(use ledger/fix-request-events fix-request-read-event
-                               fix-requested)
-
+(use ledger/core/fix-requests approved-fix-request)
+(use ledger/core/finding-ids sorted-finding-ids)
+(use ledger/fix-request-events fix-requested)
 (use ledger/operations/move-writes applied write-move)
 (use ledger/operations/pull-requests pull-request-for)
-(use ledger/operations/claims claimant-id)
 
 (use ledger/operations/transaction in-transaction now record
                                    resolved-settings
                                    transaction)
 
 (use ledger/sqlite/fix-requests insert-fix-request
-                                item-fix-requests
-                                mark-fix-request-read
                                 next-fix-request-id)
 
-(use ledger/sqlite/criterion-verdicts criterion-verdicts-for)
+(use ledger/sqlite/reviews all-reviews)
 (use ledger/operations/snapshot load-snapshot)
 (use ledger/failure failure)
 (use ledger/model/references text->command-actor)
 
-(export read-fix-request record-fix-request)
+(export record-fix-request)
 
 (type record-fix-request
   (fn ((ref resolved-settings) fix-request-order)
@@ -48,15 +36,6 @@
   (in-transaction settings
     (fn (transaction)
       (store-request transaction (ref order)))))
-
-(type read-fix-request
-  (fn ((ref resolved-settings) fix-read-request)
-    (result fix-reading failure)))
-
-(defn read-fix-request (settings request)
-  (in-transaction settings
-    (fn (transaction)
-      (store-read transaction (ref request)))))
 
 (type store-request
   (fn ((ref transaction) (ref fix-request-order))
@@ -68,17 +47,20 @@
               item (existing (ref snapshot)
                              (ref (:item order)))
               pull-request (pull-request-for connection (ref (:id item)))
+              reviews (all-reviews connection)
               head (approved-fix-request (ref snapshot)
                                          (ref item)
                                          (ref pull-request)
-                                         (ref (:head order))
-                                         (ref (:instructions order)))
+                                         (ref reviews)
+                                         order)
               id (next-fix-request-id connection))
       (let (applied (applied (ref item) move/request-fixes (now transaction))
             request (->fix-request :id id
                                    :item (clone (:id item))
                                    :head head
                                    :instructions (clone (:instructions order))
+                                   :findings (sorted-finding-ids (ref (:findings
+                                                                        order)))
                                    :requested-by (requester transaction order)
                                    :created-at (now transaction)
                                    :read none))
@@ -94,50 +76,3 @@
     ((some session)
      (text->command-actor (clone (:name session))))
     (none (clone (:actor (:stamp transaction))))))
-
-(type store-read
-  (fn ((ref transaction) (ref fix-read-request))
-    (result fix-reading failure)))
-
-(defn store-read (transaction request)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (load-snapshot connection)
-              item (existing (ref snapshot)
-                             (ref (:item request)))
-              requests (item-fix-requests connection (ref (:id item)))
-              newest (readable-request (ref item)
-                                       (ref (:session request))
-                                       (ref requests))
-              reader (claimant-id connection (ref item))
-              shown (first-read transaction
-                                (ref item)
-                                newest
-                                (->fix-read :session-id reader
-                                            :session (clone (:session request))
-                                            :at (now transaction)))
-              verdicts (criterion-verdicts-for connection (ref (:id item))))
-      (ok (fix-reading-of (ref item)
-                          (ref shown)
-                          (ref verdicts))))))
-
-(type first-read
-  (fn ((ref transaction) (ref item) fix-request fix-read)
-    (result fix-request failure)))
-
-(defn first-read (transaction item request read)
-  (if (read-by? (ref request)
-                (ref (:session-id read)))
-    (ok request)
-    (store-first-read transaction item request read)))
-
-(type store-first-read
-  (fn ((ref transaction) (ref item) fix-request fix-read)
-    (result fix-request failure)))
-
-(defn store-first-read (transaction item before read)
-  (let-try (_ (mark-fix-request-read (ref (:connection transaction))
-                                     (ref (:id before))
-                                     (ref read))
-            _ (record transaction
-                      (fix-request-read-event item (ref before) (ref read))))
-    (ok (assoc before :read (some read)))))

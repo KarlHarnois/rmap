@@ -75,9 +75,11 @@ To move several ledgers into one:
 
 When a review of a build asks for changes, `rmap next` lists `request-fixes` for the manager. The manager records what the worker must fix with `rmap fix request <build> --head <sha> --text <text>`, or `--file <path|->`. The request moves the build from `in_review` or `merging` to `fixing`.
 
-`rmap next` then lists `deliver-fixes` for the controller, with the build's live work or fix session and the fix request's id. Whoever takes the controller actions tells that session to run `rmap fix read <build> --session <name>`. The worker reads the instructions and each criterion that failed on the request's head, with its note. rmap records the first read by that session, and `rmap next` lists `fix` for the worker from then on. A session that takes the build over has not read the request, so `deliver-fixes` lists again.
+`--file` reads plain instructions, or a JSON document that also names the findings to fix. `rmap fix request --help --json` shows the shape of that document. If the request leaves a blocking finding of the review unanswered, rmap refuses the request and lists the finding. A finding is answered when the request names it or when the user decided it.
 
-`rmap item show` prints the newest fix request in text and every fix request in JSON, each with the session that read it and when. `rmap export` lists them under `fix_requests`.
+`rmap next` then lists `deliver-fixes` for the controller, with the build's live work or fix session and the fix request's id. Whoever takes the controller actions tells that session to run `rmap fix read <build> --session <name>`. The worker reads the instructions, each finding the request names and each criterion that failed on the request's head, with its note. rmap records the first read by that session, and `rmap next` lists `fix` for the worker from then on. A session that takes the build over has not read the request, so `deliver-fixes` lists again.
+
+`rmap item show` prints the newest fix request in text and every fix request in JSON, each with the ids of its findings, the session that read it and when. `rmap export` lists them under `fix_requests`, and each link to a finding under `fix_request_findings`.
 
 ## Usage
 
