@@ -1,0 +1,102 @@
+(module
+  "Runs one command: loads the rows of its read set, calls its decide function, and applies the changes and records the events that function gives, in one transaction. A write here records no held start and clears no notice, so it fits only a command whose changes move no item and no decision.")
+
+(use ledger/core/decided decided)
+(use ledger/core/facts facts)
+(use ledger/core/read-set rows)
+(use ledger/failure failure)
+(use ledger/model/events event-draft event-stamp)
+
+(use ledger/operations/transaction in-read-transaction
+                                   record resolved-settings
+                                   run-transaction
+                                   transaction)
+
+(use ledger/refusal refusal)
+(use ledger/sqlite/changes apply-changes)
+(use ledger/shell/facts load-facts)
+(use ledger/sqlite/connection begin)
+(use ledger/sqlite/generated fresh-id)
+
+(export run-insert run-read run-write)
+
+(type run-write
+  (where (reply)
+    (fn ((ref resolved-settings)
+         (vec rows)
+         (fn ((ref facts) (ref event-stamp))
+           (result (decided reply) refusal)))
+      (result reply failure))))
+
+(defn run-write (settings read-set decide)
+  (run-transaction settings begin
+    (fn (transaction)
+      (decided-reply transaction read-set decide))))
+
+(type run-insert
+  (where (reply)
+    (fn ((ref resolved-settings)
+         (vec rows)
+         (fn ((ref facts) string (ref event-stamp))
+           (result (decided reply) refusal)))
+      (result reply failure))))
+
+(defn run-insert (settings read-set decide)
+  (run-transaction settings begin
+    (fn (transaction)
+      (let-try (id (fresh-id (ref (:connection transaction))))
+        (decided-reply transaction read-set
+          (fn (facts stamp)
+            (decide facts (clone id) stamp)))))))
+
+(type run-read
+  (where (reply)
+    (fn ((ref resolved-settings)
+         (vec rows)
+         (fn ((ref facts) (ref event-stamp))
+           (result (decided reply) refusal)))
+      (result reply failure))))
+
+(defn run-read (settings read-set decide)
+  (in-read-transaction settings
+    (fn (transaction)
+      (decided-reply transaction read-set decide))))
+
+(type decided-reply
+  (where (reply)
+    (fn ((ref transaction)
+         (vec rows)
+         (fn ((ref facts) (ref event-stamp))
+           (result (decided reply) refusal)))
+      (result reply failure))))
+
+(defn decided-reply (transaction read-set decide)
+  (let-try (facts (load-facts (ref (:connection transaction)) read-set)
+            outcome (decide (ref facts)
+                            (ref (:stamp transaction)))
+            _ (apply-changes (ref (:connection transaction))
+                             (ref (:changes outcome))))
+    (recorded-reply transaction outcome)))
+
+(type recorded-reply
+  (where (reply)
+    (fn ((ref transaction) (decided reply))
+      (result reply failure))))
+
+(defn recorded-reply (transaction outcome)
+  (let-match ((decided :changes _ :events events :reply reply) outcome)
+    (let-try (_ (record-events transaction events))
+      (ok reply))))
+
+(type record-events
+  (fn ((ref transaction) (vec event-draft))
+    (result unit failure)))
+
+(defn record-events (transaction events)
+  (loop (pending events)
+    (if (empty? pending)
+      (ok (do))
+      (let (rest pending
+            next (remove-at! rest 0))
+        (let-try (_ (record transaction next))
+          (recur rest))))))

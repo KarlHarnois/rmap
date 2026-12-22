@@ -1,0 +1,77 @@
+(use ledger/core/facts no-facts)
+(use ledger/core/read-set rows)
+(use ledger/operations/transaction connect)
+(use ledger/shell/facts load-facts)
+(use support/item-drafts research research-in)
+
+(use support/ledger ledger-with-two-roadmaps
+                    other-roadmap-name roadmap-name)
+
+(use support/items id-of)
+(use support/references roadmap-name-of)
+(use support/rulings added-ruling ruling-id-of)
+
+(defn facts-of (settings read-set)
+  (unwrap-ok (load-facts (ref (unwrap-ok (connect settings)))
+                         read-set)))
+
+(deftest an-empty-read-set-loads-nothing
+  (let (settings (ledger-with-two-roadmaps "facts-none"))
+    (assert (= (facts-of (ref settings) (vec))
+               (no-facts)))))
+
+(deftest a-ruling-row-loads-that-ruling-alone
+  (let (settings (ledger-with-two-roadmaps "facts-ruling")
+        item (research (ref settings))
+        made (added-ruling (ref settings) (clone item))
+        _ (added-ruling (ref settings) item))
+    (assert (= (facts-of (ref settings)
+                         (vec (rows/ruling (clone (:id made)))))
+               (assoc (no-facts)
+                      :rulings (vec (clone made)))))))
+
+(deftest rulings-about-load-only-those-of-the-roadmap-and-the-item
+  (let (settings (ledger-with-two-roadmaps "facts-rulings-about")
+        here (research (ref settings))
+        there (research-in (ref settings) other-roadmap-name)
+        made (added-ruling (ref settings) (clone here))
+        elsewhere (added-ruling (ref settings) there))
+    (assert (= (:rulings (facts-of (ref settings)
+                                   (vec (rows/rulings-about :roadmap none
+                                                            :item (some
+                                                                    here)))))
+               (vec made)))
+    (assert (= (:rulings (facts-of (ref settings)
+                                   (vec (rows/rulings-about :roadmap (some (roadmap-name-of
+                                                                             other-roadmap-name))
+                                                            :item none))))
+               (vec elsewhere)))))
+
+(deftest an-item-home-holds-the-roadmap-of-the-item
+  (let (settings (ledger-with-two-roadmaps "facts-home")
+        item (research-in (ref settings) other-roadmap-name)
+        homes (:item-homes (facts-of (ref settings)
+                                     (vec (rows/item-home (clone item))))))
+    (assert (= (len homes) 1))
+    (assert (= (:item (at homes 0)) item))
+    (assert (= (:name (:roadmap (at homes 0)))
+               (roadmap-name-of other-roadmap-name)))))
+
+(deftest a-roadmap-row-loads-the-named-roadmap-alone
+  (let (settings (ledger-with-two-roadmaps "facts-roadmap")
+        roadmaps (:roadmaps (facts-of (ref settings)
+                                      (vec (rows/roadmap (roadmap-name-of
+                                                           roadmap-name))))))
+    (assert (= (len roadmaps) 1))
+    (assert (= (:name (at roadmaps 0))
+               (roadmap-name-of roadmap-name)))))
+
+(deftest a-row-that-does-not-exist-loads-nothing
+  (let (settings (ledger-with-two-roadmaps "facts-absent"))
+    (assert (= (facts-of (ref settings)
+                         (vec (rows/item-home (id-of "rm-ffff"))
+                              (rows/roadmap (roadmap-name-of "nowhere"))
+                              (rows/ruling (ruling-id-of "rm-eeee"))
+                              (rows/accepted-decisions (some (roadmap-name-of
+                                                               "nowhere")))))
+               (no-facts)))))

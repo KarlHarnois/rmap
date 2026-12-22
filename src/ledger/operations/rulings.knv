@@ -1,96 +1,124 @@
 (module
-  "Records a ruling in one transaction with its event, and lists and shows rulings.")
+  "Declares the rows that recording, listing and showing rulings read, and decides what each gives from them.")
 
-(use ledger/model/rulings ruling text->ruling-id)
+(use collections/lists appended joined)
 
-(use ledger/core/rulings ->ruling-query ->ruling-stamp
-                         check-not-superseded ruling-draft
-                         ruling-from)
+(use ledger/core/decided ->decided change decided
+                         nothing-changed stored-record)
 
-(use ledger/operations/lookups existing-item existing-ruling
-                               optional-roadmap-id
-                               roadmap-required)
+(use ledger/core/rulings ->ruling-stamp check-not-superseded
+                         existing-ruling matches?
+                         ruling-draft ruling-from
+                         ruling-query)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-read-transaction
-                                   in-transaction now record
-                                   transaction)
-
+(use ledger/core/facts existing-home facts)
+(use ledger/core/read-set rows scope-rows)
+(use ledger/core/snapshot scope-named)
+(use ledger/event-declaration insert-event)
+(use ledger/model item-id)
+(use ledger/model/events event-stamp)
+(use ledger/model/rulings ruling ruling-id)
+(use ledger/refusal refusal)
 (use ledger/ruling-events ruling-recorded)
-(use ledger/sqlite/generated fresh-id)
 
-(use ledger/sqlite/rulings ->ruling-filter insert-ruling
-                           rulings-matching successor-of)
+(export decide-new-ruling decide-ruling-list
+        decide-shown-ruling new-ruling-reads
+        ruling-list-reads ruling-reads)
 
-(use ledger/failure failure)
-(use ledger/core/snapshot existing)
+(type new-ruling-reads
+  (fn ((ref ruling-draft)) (vec rows)))
 
-(export add-ruling list-rulings show-ruling)
+(defn new-ruling-reads (draft)
+  (let (home (rows/item-home (clone (:item draft))))
+    (match (:supersedes draft)
+      ((some target) (vec home (rows/ruling (clone target))))
+      (none (vec home)))))
 
-(defn add-ruling (settings draft)
-  (in-transaction settings
-    (fn (transaction)
-      (store-ruling transaction (ref draft)))))
+(type decide-new-ruling
+  (fn ((ref facts)
+       (ref ruling-draft)
+       ruling-id
+       (ref event-stamp))
+    (result (decided ruling) refusal)))
 
-(defn list-rulings (settings roadmap item visibility)
-  (in-read-transaction settings
-    (fn (transaction)
-      (rulings-within (ref (:connection transaction))
-                      (->ruling-query :roadmap (clone roadmap)
-                                      :item (clone item)
-                                      :visibility visibility)))))
+(defn decide-new-ruling (facts draft id stamp)
+  (let-try (home (existing-home facts (ref (:item draft)))
+            _ (check-supersedes (ref (:rulings facts))
+                                (ref (:supersedes draft))))
+    (let (roadmap (ref (:roadmap home)))
+      (ok (inserted-ruling (ruling-from draft
+                                        (->ruling-stamp
+                                          :id id
+                                          :roadmap-id (clone (:id roadmap))
+                                          :ruled-by (clone (:actor stamp))
+                                          :manager (clone (:manager roadmap))
+                                          :created-at (clone (:at stamp)))))))))
 
-(defn show-ruling (settings id)
-  (in-read-transaction settings
-    (fn (transaction)
-      (existing-ruling (ref (:connection transaction)) id))))
+(type ruling-list-reads
+  (fn ((ref ruling-query)) (vec rows)))
 
-(type store-ruling
-  (fn ((ref transaction) (ref ruling-draft))
-    (result ruling failure)))
+(defn ruling-list-reads (query)
+  (appended (joined (scope-rows (ref (:roadmap query)))
+                    (home-rows (ref (:item query))))
+            (rows/rulings-about :roadmap (clone (:roadmap query))
+                                :item (clone (:item query)))))
 
-(defn store-ruling (transaction request)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              item (existing (ref snapshot)
-                             (ref (:item request)))
-              roadmap (roadmap-required connection (ref (:roadmap-name item)))
-              _ (check-supersedes connection (ref (:supersedes request)))
-              id (fresh-id connection))
-      (let (ruling (ruling-from request
-                                (->ruling-stamp
-                                  :id (text->ruling-id id)
-                                  :roadmap-id (clone (:roadmap-id item))
-                                  :ruled-by (clone (:actor (:stamp
-                                                             transaction)))
-                                  :manager (clone (:manager roadmap))
-                                  :created-at (now transaction))))
-        (let-try (_ (insert-ruling connection (ref ruling))
-                  _ (record transaction (ruling-recorded (ref ruling))))
-          (ok ruling))))))
+(type decide-ruling-list
+  (fn ((ref facts) (ref ruling-query))
+    (result (decided (vec ruling)) refusal)))
 
-(defn check-supersedes (connection target)
+(defn decide-ruling-list (facts query)
+  (let-try (scope (scope-named (ref (:roadmaps facts))
+                               (ref (:roadmap query)))
+            _ (check-item facts (ref (:item query))))
+    (ok (nothing-changed (collect (map (filter (iter (:rulings facts))
+                                         (fn (ruling)
+                                           (matches? ruling query (ref scope))))
+                                       clone))))))
+
+(type ruling-reads
+  (fn ((ref ruling-id)) (vec rows)))
+
+(defn ruling-reads (id)
+  (vec (rows/ruling (clone id))))
+
+(type decide-shown-ruling
+  (fn ((ref facts) (ref ruling-id))
+    (result (decided ruling) refusal)))
+
+(defn decide-shown-ruling (facts id)
+  (map-ok (existing-ruling (ref (:rulings facts)) id)
+          nothing-changed))
+
+(defn home-rows (item)
+  (match item
+    ((some id) (vec (rows/item-home (clone id))))
+    (none (vec))))
+
+(defn inserted-ruling (ruling)
+  (->decided :changes (vec (change/insert (stored-record/ruling (clone
+                                                                  ruling))))
+             :events (vec (insert-event (ref (ruling-recorded))
+                                        (ref ruling)))
+             :reply ruling))
+
+(type check-supersedes
+  (fn ((ref (vec ruling))
+       (ref (option ruling-id)))
+    (result unit refusal)))
+
+(defn check-supersedes (rulings target)
   (match target
     ((some id)
-     (let-try (found (existing-ruling connection id)
-               successor (successor-of connection id))
-       (map-err (check-not-superseded (ref found) successor)
-         (fn (refused) (failure/refused refused)))))
+     (let-try (found (existing-ruling rulings id))
+       (check-not-superseded (ref found))))
     (none (ok (do)))))
 
-(defn rulings-within (connection query)
-  (let-try (roadmap-id (optional-roadmap-id connection (ref (:roadmap query)))
-            _ (check-item connection (ref (:item query)))
-            rulings (rulings-matching connection
-                                      (->ruling-filter
-                                        :roadmap-id roadmap-id
-                                        :item (clone (:item query))
-                                        :visibility (:visibility query))))
-    (ok rulings)))
+(type check-item
+  (fn ((ref facts) (ref (option item-id)))
+    (result unit refusal)))
 
-(defn check-item (connection item)
+(defn check-item (facts item)
   (match item
-    ((some id)
-     (map-ok (existing-item connection (ref id))
-       (fn (_) (do))))
+    ((some id) (map-ok (existing-home facts id) (fn (_) (do))))
     (none (ok (do)))))

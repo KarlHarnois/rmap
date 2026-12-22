@@ -1,39 +1,61 @@
 (module
-  "Reads what agents must know is settled: accepted decisions and rulings nothing supersedes.")
+  "Declares the rows that make up what is settled, and decides what agents must know of them: accepted decisions and rulings nothing supersedes.")
 
-(use ledger/model decision-status)
+(use collections/lists joined)
+(use ledger/core/decided decided nothing-changed)
+(use ledger/core/facts facts)
+(use ledger/core/read-set rows scope-rows)
+(use ledger/core/rulings live?)
+
+(use ledger/core/snapshot roadmap-in-scope? scope
+                          scope-named)
+
 (use ledger/model/decisions decision)
+(use ledger/model/references roadmap-name)
 (use ledger/model/rulings ruling)
-(use ledger/core/rulings ->settled-query ruling-visibility)
-(use ledger/operations/lookups optional-roadmap-id)
-(use ledger/operations/transaction in-read-transaction)
+(use ledger/refusal refusal)
 
-(use ledger/sqlite/decisions ->decision-filter
-                             decisions-matching)
-
-(use ledger/sqlite/rulings ->ruling-filter rulings-matching)
-
-(export ->settled read-settled settled)
+(export ->settled decide-settled settled settled-reads)
 
 (defstruct settled
   :decisions (vec decision)
   :rulings (vec ruling))
 
-(defn read-settled (settings roadmap)
-  (in-read-transaction settings
-    (fn (transaction)
-      (settled-within (ref (:connection transaction))
-                      (->settled-query :roadmap (clone roadmap))))))
+(type settled-reads
+  (fn ((ref (option roadmap-name)))
+    (vec rows)))
 
-(defn settled-within (connection query)
-  (let-try (roadmap-id (optional-roadmap-id connection (ref (:roadmap query)))
-            decisions (decisions-matching connection
-                                          (->decision-filter :roadmap-id (clone roadmap-id)
-                                                             :status (some decision-status/accepted)
-                                                             :item none))
-            rulings (rulings-matching connection
-                                      (->ruling-filter
-                                        :roadmap-id roadmap-id
-                                        :item none
-                                        :visibility ruling-visibility/live)))
-    (ok (->settled :decisions decisions :rulings rulings))))
+(defn settled-reads (roadmap)
+  (joined (scope-rows roadmap)
+          (vec (rows/accepted-decisions (clone roadmap))
+               (rows/rulings-about :roadmap (clone roadmap) :item none))))
+
+(type decide-settled
+  (fn ((ref facts)
+       (ref (option roadmap-name)))
+    (result (decided settled) refusal)))
+
+(defn decide-settled (facts roadmap)
+  (let-try (scope (scope-named (ref (:roadmaps facts)) roadmap))
+    (ok (nothing-changed (settled-within facts (ref scope))))))
+
+(type settled-within
+  (fn ((ref facts) (ref scope)) settled))
+
+(defn settled-within (facts scope)
+  (->settled
+    :decisions (-> (:decisions facts)
+                   iter
+                   (filter (fn (decision)
+                             (roadmap-in-scope? (ref (:roadmap-id decision))
+                                                scope)))
+                   (map clone)
+                   collect)
+    :rulings (-> (:rulings facts)
+                 iter
+                 (filter (fn (ruling)
+                           (and (live? ruling)
+                                (roadmap-in-scope? (ref (:roadmap-id ruling))
+                                                   scope))))
+                 (map clone)
+                 collect)))

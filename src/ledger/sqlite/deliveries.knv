@@ -6,7 +6,13 @@
 (use ledger/model/deliveries ->awaited-read ->manager-read
                              delivery notice)
 
-(use ledger/sqlite/values sql-value text->sql)
+(use collections/lists joined)
+
+(use ledger/core/delivery-cells deliver-to-cell
+                                notified-at-cell
+                                read-at-cell)
+
+(use ledger/sqlite/values cell->sql sql-value text->sql)
 (use ledger/model/roadmap-changes ->redelivery redelivery)
 
 (use ledger/sqlite/connection connection database-error
@@ -35,19 +41,10 @@
     (none delivery/not-due)))
 
 (defn with-delivery (delivery values)
-  (match delivery
-    (not-due (with-cells values sql-value/null
-                         sql-value/null sql-value/null))
-    ((unread awaited)
-     (with-cells values
-                 (text->sql (as-str (:name (:manager awaited))))
-                 sql-value/null
-                 (notice->sql (ref (:notice awaited)))))
-    ((read reading)
-     (with-cells values
-                 (text->sql (as-str (:name (:session reading))))
-                 (text->sql (as-str (:value (:at reading))))
-                 (notice->sql (ref (:notice reading)))))))
+  (joined values
+          (vec (cell->sql (ref (deliver-to-cell delivery)))
+               (cell->sql (ref (read-at-cell delivery)))
+               (cell->sql (ref (notified-at-cell delivery))))))
 
 (type redirect-unread-deliveries
   (fn ((ref connection) (ref roadmap))
@@ -76,21 +73,6 @@
   (match notified-at
     ((some at) (notice/sent (text->timestamp at)))
     (none notice/unsent)))
-
-(defn with-cells (values deliver-to read-at notified-at)
-  (let (all values)
-    (push! all deliver-to)
-    (push! all read-at)
-    (push! all notified-at)
-    all))
-
-(type notice->sql
-  (fn ((ref notice)) sql-value))
-
-(defn notice->sql (notice)
-  (match notice
-    (unsent sql-value/null)
-    ((sent at) (text->sql (as-str (:value at))))))
 
 (type unread-ids
   (fn ((ref connection)
