@@ -1,0 +1,122 @@
+(module
+  "Runs an invocation: reads the document or the texts it names, makes its ledger call, and gives the response.")
+
+(use ledger/api perform request settings)
+(use cli/invocations invocation)
+
+(use cli/ledger-calls ->ledger-call document-call
+                      document-call->ledger-call)
+
+(use cli/proposal-document proposal-document->ledger-call
+                           proposal-document-call
+                           read-proposal-drafts)
+
+(use cli/proposal-files read-proposal)
+
+(use cli/finding-proposal-document finding-proposal->ledger-call
+                                   finding-proposal-call
+                                   read-finding-proposal)
+
+(use cli/findings-document findings-document->ledger-call
+                           findings-document-call
+                           read-finding-drafts)
+
+(use cli/misuses misuse)
+(use cli/text-files read-body read-item-texts)
+(use cli/pending-items pending-item with-item-texts)
+(use cli/pending-bodies pending-body with-file-text)
+(use cli/responses response)
+
+(export executed)
+
+(defn executed (invocation)
+  (match invocation
+    ((invocation/on-ledger call) (call-ledger call))
+    ((invocation/on-document call) (call-with-document call))
+    ((invocation/on-proposal-document call)
+     (call-with-proposal-document call))
+    ((invocation/on-findings-document call)
+     (call-with-findings-document call))
+    ((invocation/on-finding-proposal call)
+     (call-with-finding-proposal call))
+    ((invocation/on-item-texts settings pending)
+     (call-with-item-texts settings pending))
+    ((invocation/on-body settings pending)
+     (call-with-body settings pending))))
+
+(type call-with-document (fn (document-call) response))
+
+(defn call-with-document (call)
+  (match (read-proposal (ref (:source call)))
+    ((ok proposal)
+     (call-ledger (document-call->ledger-call call proposal)))
+    ((err message)
+     (response/misused (misuse/unusable-arguments message)))))
+
+(type call-with-proposal-document
+  (fn (proposal-document-call) response))
+
+(defn call-with-proposal-document (call)
+  (match (read-proposal-drafts (ref (:source call)))
+    ((ok drafts)
+     (call-ledger (proposal-document->ledger-call call drafts)))
+    ((err message)
+     (response/misused (misuse/unusable-arguments message)))))
+
+(type call-with-findings-document
+  (fn (findings-document-call) response))
+
+(defn call-with-findings-document (call)
+  (match (read-finding-drafts (ref (:source call)))
+    ((ok drafts)
+     (call-ledger (findings-document->ledger-call call drafts)))
+    ((err message)
+     (response/misused (misuse/unusable-arguments message)))))
+
+(type call-with-finding-proposal
+  (fn (finding-proposal-call) response))
+
+(defn call-with-finding-proposal (call)
+  (match (read-finding-proposal (ref (:source call)))
+    ((ok proposal)
+     (call-ledger (finding-proposal->ledger-call call proposal)))
+    ((err message)
+     (response/misused (misuse/unusable-arguments message)))))
+
+(type call-with-item-texts
+  (fn (settings pending-item) response))
+
+(defn call-with-item-texts (settings pending)
+  (match (read-item-texts (ref (:sources pending)))
+    ((ok texts)
+     (call-ledger (->ledger-call :settings settings
+                                 :request (request/item (with-item-texts
+                                                          (clone (:request
+                                                                   pending))
+                                                          texts)))))
+    ((err unreadable) (response/unread unreadable))))
+
+(type call-with-body (fn (settings pending-body) response))
+
+(defn call-with-body (settings pending)
+  (match (read-body (ref pending))
+    ((ok text)
+     (call-completed settings
+                     (with-file-text (clone (:owner pending)) text)))
+    ((err unreadable) (response/unread unreadable))))
+
+(defn call-completed (settings completed)
+  (match completed
+    ((ok request)
+     (call-ledger (->ledger-call :settings settings :request request)))
+    ((err message)
+     (response/misused (misuse/unusable-arguments message)))))
+
+(defn call-ledger (call)
+  (match (ledger-result call)
+    ((ok reply) (response/replied reply))
+    ((err failure) (response/failed failure))))
+
+(defn ledger-result (call)
+  (perform (ref (:settings call))
+           (clone (:request call))))

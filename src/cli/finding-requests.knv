@@ -1,19 +1,27 @@
 (module
-  "Builds the finding decide request from the command line.")
+  "Builds the finding decide call from the command line: the request, or the call that first reads the proposal of a follow-up.")
 
-(use ledger/api outcome-kind parse-number parse-text
-                pr-operation request)
+(use ledger/api parse-number parse-text pr-operation request
+                requested-outcome)
 
 (use knave-commandant switch-state)
 (use cli/parsed-options parsed-option)
+(use cli/documents path->document-source)
 (use cli/invocation invocation requested-on-ledger)
 (use cli/misuses misuse)
 (use cli/ledger-calls call-context)
+(use cli/finding-proposal-document ->finding-proposal-call)
 
-(use cli/command-line/finding-commands finding-group
+(use cli/command-line/finding-commands finding-decide-args
+                                       finding-group
                                        finding-group-command)
 
 (export finding-invocation)
+
+(defenum outcome-flag
+  folded
+  follow-up
+  waived)
 
 (type finding-invocation
   (fn ((ref call-context) (ref finding-group))
@@ -22,21 +30,61 @@
 (defn finding-invocation (context group)
   (match (:command group)
     ((finding-group-command/finding-decide-args args)
-     (requested-on-ledger context
-                          (map-ok (decide-finding-operation args)
-                            (fn (operation)
-                              (request/pull-request operation)))))))
+     (decide-invocation context args))))
 
-(defn decide-finding-operation (args)
+(type decide-invocation
+  (fn ((ref call-context) (ref finding-decide-args))
+    (result invocation misuse)))
+
+(defn decide-invocation (context args)
+  (match (pair (outcome-flag-of args)
+               (clone (:file args)))
+    ((pair outcome-flag/follow-up (some path))
+     (follow-up-invocation context args path))
+    ((pair outcome-flag/follow-up none)
+     (err (misuse/unusable-arguments (str "--follow-up needs --file with its proposal"))))
+    ((pair _ (some _))
+     (err (misuse/unusable-arguments (str
+                                       "--file goes with --follow-up only"))))
+    ((pair outcome-flag/folded none)
+     (settling-invocation context args requested-outcome/folded))
+    ((pair outcome-flag/waived none)
+     (settling-invocation context args requested-outcome/waived))))
+
+(defn outcome-flag-of (args)
+  (cond
+    ((given? (:folded args)) outcome-flag/folded)
+    ((given? (:follow-up args)) outcome-flag/follow-up)
+    (else outcome-flag/waived)))
+
+(defn given? (switch)
+  (match switch
+    (switch-state/on true)
+    (switch-state/off false)))
+
+(type follow-up-invocation
+  (fn ((ref call-context) (ref finding-decide-args) string)
+    (result invocation misuse)))
+
+(defn follow-up-invocation (context args path)
+  (let-try (finding (parse-number (:finding-id args))
+            by (parsed-option (clone (:by args)) parse-text))
+    (ok (invocation/on-finding-proposal (->finding-proposal-call
+                                          :settings (clone (:settings context))
+                                          :source (path->document-source path)
+                                          :finding finding
+                                          :reason (clone (:reason args))
+                                          :by by)))))
+
+(defn settling-invocation (context args outcome)
+  (requested-on-ledger context
+                       (map-ok (settling-operation args outcome)
+                         (fn (operation) (request/pull-request operation)))))
+
+(defn settling-operation (args outcome)
   (let-try (finding (parse-number (:finding-id args))
             by (parsed-option (clone (:by args)) parse-text))
     (ok (pr-operation/decide-finding :finding finding
-                                     :outcome (outcome-of (clone (:folded
-                                                                   args)))
+                                     :outcome outcome
                                      :reason (clone (:reason args))
                                      :by by))))
-
-(defn outcome-of (folded)
-  (match folded
-    (switch-state/on outcome-kind/folded)
-    (switch-state/off outcome-kind/waived)))

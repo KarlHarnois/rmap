@@ -1,0 +1,67 @@
+(module
+  "Reads one proposal out of a JSON object, and lists the fields that object takes, each with a placeholder. The caller reads what the proposal is linked to.")
+
+(use ledger/api ->follow-up named parse-text proposal-link)
+
+(use json/value array field int->json json json->int
+                text->json)
+
+(use cli/documents check-object present-field text-field)
+(use cli/parsed-options parsed-each)
+(use cli/document-text-fields json->texts texts-field)
+
+(export json->proposal-draft proposal-draft-entries)
+
+(type proposal-draft-entries
+  (fn () (vec (pair string json))))
+
+(defn proposal-draft-entries ()
+  (vec (pair (str "id") (placeholder "<text>"))
+       (pair (str "title") (placeholder "<text>"))
+       (pair (str "kind") (placeholder "build"))
+       (pair (str "priority") (int->json 2))
+       (pair (str "description") (placeholder "<text>"))
+       (pair (str "criteria")
+             (array (vec (placeholder "<text>"))))
+       (pair (str "after")
+             (array (vec (placeholder "<proposal id or item id>"))))))
+
+(defn json->proposal-draft (value owner)
+  (let-try (_ (check-object value owner)
+            id (text-field value "id" owner)
+            title (text-field value "title" owner)
+            kind (kind-field value owner)
+            priority (int-field value "priority" owner)
+            description (text-field value "description" owner)
+            criteria (required-texts-field value "criteria" owner)
+            after (texts-field value "after" owner)
+            key (parse-text id)
+            targets (parsed-each after parse-text))
+    (ok (->follow-up :id key
+                     :title title
+                     :kind kind
+                     :priority priority
+                     :description description
+                     :criteria criteria
+                     :after targets
+                     :linked-to proposal-link/unlinked
+                     :created-item none))))
+
+(defn int-field (value key owner)
+  (ok-or (then-some (field value key)
+           (fn (found) (json->int (ref found))))
+         (str owner " needs \"" key "\" as a whole number")))
+
+(defn kind-field (value owner)
+  (let-try (text (text-field value "kind" owner))
+    (map-err (named (as-str text))
+      (fn (_)
+        (str owner
+             " needs \"kind\" as one of epic, research, design or build")))))
+
+(defn required-texts-field (value key owner)
+  (match (present-field value key)
+    ((some found) (json->texts (ref found) key owner))
+    (none (err (str owner " needs \"" key "\" as a list of texts")))))
+
+(defn placeholder (text) (text->json text))

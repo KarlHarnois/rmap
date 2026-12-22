@@ -1,13 +1,20 @@
-(use json/value copy-of field json->items json->text)
+(use json/value copy-of field json->int json->items
+                json->text)
 
 (use support/rmap database-with-roadmap error-code run-rmap
-                  run-rmap-with-stdin)
+                  run-rmap-text run-rmap-with-stdin)
 
-(use support/pr-commands build-id report-build review-start)
+(use support/pr-commands build-id first-criterion-id
+                         report-build review-start
+                         verify-criterion)
+
 (use support/shas first-sha)
 
 (def two-findings-document
   "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"the loop never ends\"}, {\"kind\": \"non-blocking\", \"text\": \"rename x\"}]}")
+
+(def approving-findings-document
+  "{\"findings\": [{\"kind\": \"non-blocking\", \"text\": \"cache the shelf\"}, {\"kind\": \"non-blocking\", \"text\": \"measure the shelf\"}]}")
 
 (defn reviewed-with-findings (name)
   (let (database (database-with-roadmap name)
@@ -32,9 +39,52 @@
                0))
     (pair database id)))
 
+(defn approved-with-findings (name)
+  (let (database (database-with-roadmap name)
+        id (build-id (ref database)))
+    (assert (= (:exit-code (report-build (ref database)
+                                         (ref id)
+                                         "done"
+                                         (vec "--pr" "1" "--head" first-sha)))
+               0))
+    (assert (= (:exit-code (review-start (ref database) (ref id) "r1"))
+               0))
+    (assert (= (:exit-code (verify-criterion (ref database)
+                                             (ref id)
+                                             "r1"
+                                             (first-criterion-id (ref database)
+                                                                 (ref id))
+                                             first-sha))
+               0))
+    (assert (= (:exit-code
+                 (run-rmap-with-stdin
+                   (clone database)
+                   (owned (vec "pr" "review"
+                               (as-str id)
+                               "--verdict" "approve"
+                               "--kind" "behavior" "--head"
+                               first-sha "--reviewer" "r1"
+                               "--findings" "-"))
+                   (str approving-findings-document)))
+               0))
+    (pair database id)))
+
+(defn follow-up (database finding document)
+  (run-rmap-with-stdin
+    (clone database)
+    (owned (vec "finding" "decide" finding "--follow-up"
+                "--reason" "its own change" "--by" "m1"
+                "--file" "-"))
+    document))
+
 (defn owned (words)
   (collect (map (iter words)
              (fn (word) (str word)))))
+
+(defn proposal-document (id after)
+  (str "{\"id\": \"" id "\", \"title\": \"Title " id
+       "\", \"kind\": \"build\", \"priority\": 1, \"description\": \"a spec\", \"criteria\": [\"WHEN it runs, it SHALL work\"], \"after\": ["
+       after "]}"))
 
 (defn decide (database finding outcome by)
   (run-rmap (clone database)
@@ -61,6 +111,75 @@
                   (= (json->text (ref (unwrap (field event "type"))))
                      (some (str "finding-decided")))))
         count)))
+
+(defn merge-build (database id)
+  (run-ok database
+          (vec "item" "advance" (as-str id) "merging"))
+  (run-ok database (vec "item" "close" (as-str id)))
+  (do))
+
+(defn epic-holding (database id)
+  (let (added (run-ok database
+                      (vec "item" "add" "--roadmap" "road"
+                           "--title" "epic" "--kind" "epic"
+                           "--description" "a group"
+                           "--criterion" "a criterion")))
+    (let (epic (unwrap (text-of (ref (unwrap (field (ref (:json added))
+                                                    "item")))
+                                "id")))
+      (run-ok database
+              (vec "item" "edit" (as-str id) "--parent" (as-str epic)))
+      epic)))
+
+(defn closed-proposals (database id)
+  (let (events (listed-in (run-ok database (vec "log" "--item" (as-str id)))
+                          "events"))
+    (-> (unwrap (find (iter events)
+                  (fn (event)
+                    (= (text-of (deref event) "type")
+                       (some (str "item-closed"))))))
+        (field "payload")
+        unwrap
+        (field "proposals")
+        unwrap json->items unwrap iter
+        (map (fn (entry)
+               (str (unwrap (text-of entry "proposal"))
+                    " "
+                    (unwrap (text-of entry "item")))))
+        collect)))
+
+(defn proposal-ids (database id)
+  (collect (map (iter (proposals-of database id))
+             (fn (proposal)
+               (unwrap (text-of proposal "id"))))))
+
+(defn proposals-of (database id)
+  (listed-in (run-ok database (vec "proposal" "list" (as-str id)))
+             "proposals"))
+
+(defn item-titles (database)
+  (collect (map (iter (listed-in (run-ok database (vec "item" "list")) "items"))
+             (fn (item)
+               (unwrap (text-of item "title"))))))
+
+(defn dependency-lines (database id)
+  (let (lines (collect (map (iter (listed-in (run-ok database
+                                                     (vec "item" "show" id))
+                                             "deps"))
+                            (fn (dep)
+                              (str (unwrap (text-of dep "type"))
+                                   " "
+                                   (unwrap (text-of dep "on")))))))
+    (sort! lines)
+    lines))
+
+(defn listed-in (reply key)
+  (unwrap (json->items (ref (unwrap (field (ref (:json reply)) key))))))
+
+(defn run-ok (database words)
+  (let (reply (run-rmap (clone database) words))
+    (assert (= (:exit-code reply) 0))
+    reply))
 
 (defn text-of (value key)
   (json->text (ref (unwrap (field value key)))))
@@ -123,3 +242,177 @@
     (assert (= (text-of (ref (finding-shown (ref database) (ref id) 0))
                         "decided_by")
                (some (str "user"))))))
+
+(deftest a-follow-up-stores-the-outcome-and-its-proposal
+  (let (setup (reviewed-with-findings "e2e-follow-up-store")
+        database (first setup)
+        id (second setup))
+    (assert (= (:exit-code
+                 (follow-up (ref database) "2" (proposal-document "p1" "")))
+               0))
+    (assert (= (text-of (ref (finding-shown (ref database) (ref id) 1))
+                        "outcome")
+               (some (str "follow-up"))))
+    (let (proposals (proposals-of (ref database) (ref id)))
+      (assert (= (len proposals) 1))
+      (assert (= (json->int (ref (unwrap (field (at proposals 0) "finding"))))
+                 (some 2))))
+    (assert (= (decided-event-count (ref database) (ref id))
+               1))
+    (assert (contains? (as-str (:stdout (run-rmap-text (vec "--db"
+                                                            (as-str database)
+                                                            "item"
+                                                            "show"
+                                                            (as-str id)))))
+                       "finding: 2"))))
+
+(deftest a-bad-proposal-stores-nothing
+  (let (setup (reviewed-with-findings "e2e-follow-up-bad")
+        database (first setup)
+        id (second setup)
+        incomplete (follow-up (ref database) "2" (proposal-document " " ""))
+        unknown (follow-up (ref database)
+                           "2"
+                           (proposal-document "p1" "\"nope\"")))
+    (assert (= (error-code (ref incomplete))
+               (str "proposal-incomplete")))
+    (assert (= (error-code (ref unknown))
+               (str "proposal-target-not-found")))
+    (assert (empty? (proposals-of (ref database) (ref id))))
+    (assert (= (text-of (ref (finding-shown (ref database) (ref id) 1))
+                        "outcome")
+               none))
+    (assert (= (decided-event-count (ref database) (ref id))
+               0))))
+
+(deftest a-repeated-proposal-id-stores-nothing
+  (let (setup (approved-with-findings "e2e-follow-up-repeat")
+        database (first setup)
+        id (second setup))
+    (assert (= (:exit-code
+                 (follow-up (ref database) "1" (proposal-document "p1" "")))
+               0))
+    (assert (= (error-code (ref (follow-up (ref database)
+                                           "2"
+                                           (proposal-document "p1" ""))))
+               (str "proposal-duplicate")))
+    (assert (= (len (proposals-of (ref database) (ref id)))
+               1))
+    (assert (= (text-of (ref (finding-shown (ref database) (ref id) 1))
+                        "outcome")
+               none))))
+
+(deftest only-the-user-turns-a-blocking-finding-into-a-follow-up
+  (let (setup (reviewed-with-findings "e2e-follow-up-blocking")
+        database (first setup)
+        id (second setup))
+    (assert (= (error-code (ref (follow-up (ref database)
+                                           "1"
+                                           (proposal-document "p1" ""))))
+               (str "blocking-follow-up-by-manager")))
+    (assert (empty? (proposals-of (ref database) (ref id))))
+    (assert (= (:exit-code
+                 (run-rmap-with-stdin
+                   (clone database)
+                   (owned (vec "--actor" "user" "finding"
+                               "decide" "1" "--follow-up"
+                               "--reason" "its own change"
+                               "--file" "-"))
+                   (proposal-document "p1" "")))
+               0))
+    (assert (= (proposal-ids (ref database) (ref id))
+               (vec (str "p1"))))))
+
+(deftest another-outcome-removes-only-the-proposal-of-its-finding
+  (let (setup (approved-with-findings "e2e-follow-up-again")
+        database (first setup)
+        id (second setup))
+    (assert (= (:exit-code
+                 (follow-up (ref database) "1" (proposal-document "p1" "")))
+               0))
+    (assert (= (:exit-code (follow-up (ref database)
+                                      "2"
+                                      (proposal-document "p2" "\"p1\"")))
+               0))
+    (assert (= (:exit-code
+                 (follow-up (ref database) "1" (proposal-document "p3" "")))
+               0))
+    (assert (= (proposal-ids (ref database) (ref id))
+               (vec (str "p3") (str "p2"))))
+    (assert (= (:exit-code (decide (ref database) "1" "--waived" "m1"))
+               0))
+    (assert (= (proposal-ids (ref database) (ref id))
+               (vec (str "p2"))))
+    (merge-build (ref database) (ref id))
+    (assert (contains? (item-titles (ref database))
+                       (str "Title p2")))))
+
+(deftest a-merged-build-turns-its-proposals-into-open-items
+  (let (setup (approved-with-findings "e2e-follow-up-merge")
+        database (first setup)
+        id (second setup)
+        epic (epic-holding (ref database) (ref id)))
+    (assert (= (:exit-code
+                 (follow-up (ref database) "1" (proposal-document "p1" "")))
+               0))
+    (assert (= (:exit-code (follow-up (ref database)
+                                      "2"
+                                      (proposal-document "p2" "\"p1\"")))
+               0))
+    (merge-build (ref database) (ref id))
+    (let (proposals (proposals-of (ref database) (ref id))
+          cache (unwrap (text-of (at proposals 0) "created_item"))
+          measure (unwrap (text-of (at proposals 1) "created_item"))
+          item (copy-of (unwrap (field (ref (:json (run-ok (ref database)
+                                                           (vec "item"
+                                                                "show"
+                                                                (as-str
+                                                                  measure)))))
+                                       "item"))))
+      (assert (= (text-of (ref item) "status")
+                 (some (str "open"))))
+      (assert (= (text-of (ref item) "origin")
+                 (some (str "follow-up"))))
+      (assert (= (text-of (ref item) "parent_id")
+                 (some epic)))
+      (assert (= (closed-proposals (ref database) (ref id))
+                 (vec (str "p1 " cache) (str "p2 " measure))))
+      (assert (= (dependency-lines (ref database) (as-str cache))
+                 (vec (str "discovered_from " id))))
+      (assert (= (dependency-lines (ref database) (as-str measure))
+                 (vec (str "blocks " cache) (str "discovered_from " id)))))
+    (assert (= (error-code (ref (follow-up (ref database)
+                                           "1"
+                                           (proposal-document "p3" ""))))
+               (str "follow-up-on-closed-build")))
+    (assert (= (error-code (ref (decide (ref database) "1" "--waived" "m1")))
+               (str "follow-up-on-closed-build")))
+    (assert (= (len (proposals-of (ref database) (ref id)))
+               2))))
+
+(deftest a-dropped-build-creates-no-item
+  (let (setup (approved-with-findings "e2e-follow-up-drop")
+        database (first setup)
+        id (second setup))
+    (assert (= (:exit-code
+                 (follow-up (ref database) "1" (proposal-document "p1" "")))
+               0))
+    (run-ok (ref database)
+            (vec "item" "drop" (as-str id) "--reason" "late"))
+    (assert (= (item-titles (ref database))
+               (vec (str "b"))))
+    (assert (= (error-code (ref (follow-up (ref database)
+                                           "2"
+                                           (proposal-document "p2" ""))))
+               (str "follow-up-on-closed-build")))))
+
+(deftest the-export-links-a-proposal-to-its-finding
+  (let (setup (reviewed-with-findings "e2e-follow-up-export")
+        database (first setup))
+    (assert (= (:exit-code
+                 (follow-up (ref database) "2" (proposal-document "p1" "")))
+               0))
+    (let (records (listed-in (run-ok (ref database) (vec "export"))
+                             "item_proposals"))
+      (assert (= (json->int (ref (unwrap (field (at records 0) "finding_id"))))
+                 (some 2))))))

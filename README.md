@@ -81,6 +81,12 @@ When a review of a build asks for changes, `rmap next` lists `request-fixes` for
 
 `rmap item show` prints the newest fix request in text and every fix request in JSON, each with the ids of its findings, the session that read it and when. `rmap export` lists them under `fix_requests`, and each link to a finding under `fix_request_findings`.
 
+## Follow-ups from findings
+
+`rmap finding decide <finding> --follow-up --reason <text> --file <path|->` turns a review's finding into a proposal of its build. `rmap finding decide --help --json` prints the shape of the proposal document.
+
+When the build closes as `merged`, each proposal becomes an open item. The item links to the build by `discovered_from`. A dropped build creates no item. `rmap proposal list <build>` lists each proposal with its finding and the item it became.
+
 ## Usage
 
 ```text
