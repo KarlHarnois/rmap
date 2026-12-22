@@ -1,5 +1,5 @@
 (module
-  "Records the outcome of a finding, decided by the roadmap's manager or the user, in one transaction with its event. It never changes the pull request's approval.")
+  "Records the outcome of a finding, decided by the roadmap's manager or the user, and the proposal a follow-up carries, in one transaction with its event. It never changes the pull request's approval.")
 
 (use ledger/model/decided-findings ->decided-finding
                                    decided-finding
@@ -12,6 +12,9 @@
 (use ledger/core/located-findings decided
                                   located-finding-of)
 
+(use ledger/core/finding-changes ->finding-change)
+(use ledger/core/follow-up-outcomes check-follow-up-open)
+(use ledger/operations/finding-proposals store-finding-proposal)
 (use ledger/core/item-pull-requests present-pull-request)
 (use ledger/core/snapshot existing)
 (use ledger/finding-events finding-decided)
@@ -58,7 +61,14 @@
                                         (ref located)
                                         (ref manager)
                                         (authority-of transaction)
-                                        (ref (:head pull-request))))
+                                        (ref (:head pull-request)))
+              _ (check-follow-up-open request
+                                      (ref (:finding located))
+                                      (ref item))
+              proposal (store-finding-proposal connection
+                                               (ref snapshot)
+                                               (ref item)
+                                               request))
       (let (outcome (outcome-of request decider (now transaction))
             after (decided (ref located) (clone outcome)))
         (let-try (_ (store-outcome connection
@@ -69,8 +79,10 @@
                                  (failure/database (database-failure (str "the pull request is gone"))))
                   _ (record transaction
                             (finding-decided (ref item)
-                                             (ref after)
-                                             (ref (:outcome (:finding located)))
+                                             (ref (->finding-change
+                                                    :undecided (clone located)
+                                                    :decided (clone after)
+                                                    :proposal proposal))
                                              (ref pull-request))))
           (ok (->decided-finding :review (clone (:review after))
                                  :finding (clone (:finding after))

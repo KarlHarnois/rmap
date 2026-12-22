@@ -1,19 +1,28 @@
 (module
-  "Builds the finding decide request from the command line.")
+  "Builds the finding decide call from the command line: the request, or the call that first reads the proposal of a follow-up.")
 
-(use ledger/api outcome-kind parse-number parse-text
-                pr-operation request)
+(use ledger/api finding-id outcome-kind parse-number
+                parse-text pr-operation request
+                requested-outcome session)
 
 (use knave-commandant switch-state)
 (use cli/parsed-options parsed-option)
+(use cli/documents path->document-source)
 (use cli/invocation invocation requested-on-ledger)
 (use cli/misuses misuse)
 (use cli/ledger-calls call-context)
+(use cli/finding-proposal-document ->finding-proposal-call)
 
-(use cli/command-line/finding-commands finding-group
+(use cli/command-line/finding-commands finding-decide-args
+                                       finding-group
                                        finding-group-command)
 
 (export finding-invocation)
+
+(defstruct given-decision
+  :finding finding-id
+  :reason string
+  :by (option session))
 
 (type finding-invocation
   (fn ((ref call-context) (ref finding-group))
@@ -22,21 +31,65 @@
 (defn finding-invocation (context group)
   (match (:command group)
     ((finding-group-command/finding-decide-args args)
-     (requested-on-ledger context
-                          (map-ok (decide-finding-operation args)
-                            (fn (operation)
-                              (request/pull-request operation)))))))
+     (decide-invocation context args))))
 
-(defn decide-finding-operation (args)
+(type decide-invocation
+  (fn ((ref call-context) (ref finding-decide-args))
+    (result invocation misuse)))
+
+(defn decide-invocation (context args)
+  (let-try (given (given-decision-of args))
+    (match (pair (outcome-kind-of args)
+                 (clone (:file args)))
+      ((pair outcome-kind/follow-up (some path))
+       (ok (follow-up-invocation context given path)))
+      ((pair outcome-kind/follow-up none)
+       (err (misuse/unusable-arguments (str "--follow-up needs --file with its proposal"))))
+      ((pair _ (some _))
+       (err (misuse/unusable-arguments (str
+                                         "--file goes with --follow-up only"))))
+      ((pair outcome-kind/folded none)
+       (settling-invocation context given requested-outcome/folded))
+      ((pair outcome-kind/waived none)
+       (settling-invocation context given requested-outcome/waived)))))
+
+(type given-decision-of
+  (fn ((ref finding-decide-args))
+    (result given-decision string)))
+
+(defn given-decision-of (args)
   (let-try (finding (parse-number (:finding-id args))
             by (parsed-option (clone (:by args)) parse-text))
-    (ok (pr-operation/decide-finding :finding finding
-                                     :outcome (outcome-of (clone (:folded
-                                                                   args)))
-                                     :reason (clone (:reason args))
-                                     :by by))))
+    (ok (->given-decision :finding finding
+                          :reason (clone (:reason args))
+                          :by by))))
 
-(defn outcome-of (folded)
-  (match folded
-    (switch-state/on outcome-kind/folded)
-    (switch-state/off outcome-kind/waived)))
+(defn outcome-kind-of (args)
+  (cond
+    ((given? (:folded args)) outcome-kind/folded)
+    ((given? (:follow-up args)) outcome-kind/follow-up)
+    (else outcome-kind/waived)))
+
+(defn given? (switch)
+  (match switch
+    (switch-state/on true)
+    (switch-state/off false)))
+
+(defn follow-up-invocation (context given path)
+  (invocation/on-finding-proposal (->finding-proposal-call
+                                    :settings (clone (:settings context))
+                                    :source (path->document-source path)
+                                    :finding (:finding given)
+                                    :reason (clone (:reason given))
+                                    :by (clone (:by given)))))
+
+(defn settling-invocation (context given outcome)
+  (requested-on-ledger context
+                       (ok (request/pull-request
+                             (settling-operation given outcome)))))
+
+(defn settling-operation (given outcome)
+  (pr-operation/decide-finding :finding (:finding given)
+                               :outcome outcome
+                               :reason (clone (:reason given))
+                               :by (clone (:by given))))

@@ -1,32 +1,32 @@
 (module
-  "Reads a source item's proposals with their criteria, what they come after and the item each became.")
+  "Reads a source item's proposals with their criteria, what they come after, what each is linked to and the item each became.")
 
 (use ledger/sqlite/values text->sql)
 
 (use ledger/model/follow-ups ->follow-up
-                             ->follow-up-decision)
+                             ->follow-up-decision
+                             proposal-link)
 
 (use ledger/names kind-names)
 (use ledger/sqlite/connection query)
 
 (use ledger/sqlite/rows int-cell named-cell
-                        optional-text-cell rows->values
-                        text-cell)
+                        optional-int-cell optional-text-cell
+                        rows->values text-cell)
 
 (use ledger/sqlite/proposal-criteria criteria-of texts-for)
 (use ledger/sqlite/proposal-deps deps-of targets-for)
 
-(use ledger/sqlite/proposal-writes delete-follow-ups
-                                   insert-follow-ups
-                                   mark-created-item)
+(use ledger/sqlite/proposal-writes mark-created-item
+                                   replace-follow-ups)
 
 (use ledger/model/decisions text->option-id)
+(use ledger/model/findings number->finding-id)
 (use ledger/model/items text->item-id)
 (use ledger/model/references text->proposal-key)
 (use ledger/model/decision-ids text->decision-id)
 
-(export delete-follow-ups follow-ups-of insert-follow-ups
-        mark-created-item)
+(export follow-ups-of mark-created-item replace-follow-ups)
 
 (defn follow-ups-of (connection source)
   (let-try (proposal-rows (proposals-of connection source)
@@ -38,7 +38,7 @@
 
 (defn proposals-of (connection source)
   (query connection
-         "SELECT proposal_id, title, kind, priority, description, decision_id, decision_option_id, created_item_id FROM item_proposals WHERE source_item_id = ?1 ORDER BY position"
+         "SELECT proposal_id, title, kind, priority, description, decision_id, decision_option_id, finding_id, created_item_id FROM item_proposals WHERE source_item_id = ?1 ORDER BY position"
          (ref (vec (text->sql (as-str (:value source)))))))
 
 (defn row->follow-up (row criteria deps)
@@ -49,7 +49,8 @@
             description (text-cell row 4)
             decision (optional-text-cell row 5)
             option (optional-text-cell row 6)
-            created (optional-text-cell row 7))
+            finding (optional-int-cell row 7)
+            created (optional-text-cell row 8))
     (let (id (text->proposal-key text-id))
       (ok (->follow-up :id (clone id)
                        :title title
@@ -58,14 +59,18 @@
                        :description description
                        :criteria (texts-for criteria (ref id))
                        :after (targets-for deps (ref id))
-                       :decision (decision-of (ref decision) option)
+                       :linked-to (link-of decision option finding)
                        :created-item (map-some created text->item-id))))))
 
-(defn decision-of (id option)
-  (match id
-    ((some present)
-     (map-some (clone option)
-       (fn (id)
-         (->follow-up-decision :decision (text->decision-id (clone present))
-                               :option (text->option-id id)))))
-    (none none)))
+(defn link-of (decision option finding)
+  (match (pair (pair decision option) finding)
+    ((pair _ (some number))
+     (proposal-link/to-finding (number->finding-id number)))
+    ((pair (pair (some id) (some chosen)) _)
+     (decision-link id chosen))
+    (_ proposal-link/unlinked)))
+
+(defn decision-link (decision option)
+  (proposal-link/to-decision (->follow-up-decision
+                               :decision (text->decision-id decision)
+                               :option (text->option-id option))))

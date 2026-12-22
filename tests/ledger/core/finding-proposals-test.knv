@@ -1,0 +1,70 @@
+(use support/follow-ups draft with-draft-after)
+(use ledger/model/findings ->finding-id)
+(use ledger/model/follow-ups follow-up proposal-link)
+
+(use ledger/model/decided-findings ->finding-decision
+                                   requested-outcome)
+
+(use ledger/core/finding-proposals proposal-key-of
+                                   proposals-after)
+
+(type held
+  (fn ((ref str) int) follow-up))
+
+(defn held (id finding)
+  (assoc (draft id)
+         :linked-to (proposal-link/to-finding (->finding-id :value finding))))
+
+(defn after-deciding (proposals finding outcome)
+  (proposals-after (ref proposals)
+                   (ref (->finding-decision :finding (->finding-id
+                                                       :value finding)
+                                            :outcome outcome
+                                            :reason (str "own change")
+                                            :by none))))
+
+(deftest a-first-follow-up-joins-the-proposals-of-the-build
+  (assert (= (after-deciding (vec (held "p1" 1))
+                             2
+                             (requested-outcome/follow-up (draft "p2")))
+             (vec (held "p1" 1) (held "p2" 2)))))
+
+(deftest a-second-follow-up-replaces-only-the-proposal-of-its-finding
+  (assert (= (after-deciding (vec (held "p1" 1) (held "p2" 2))
+                             1
+                             (requested-outcome/follow-up (draft "p3")))
+             (vec (held "p3" 1) (held "p2" 2)))))
+
+(deftest a-proposal-after-a-replaced-one-comes-after-its-replacement
+  (assert (= (after-deciding (vec (held "p1" 1)
+                                  (with-draft-after (ref (held "p2" 2))
+                                                    (ref (vec (str "p1")
+                                                              (str "rm-1")))))
+                             1
+                             (requested-outcome/follow-up (draft "p3")))
+             (vec (held "p3" 1)
+                  (with-draft-after (ref (held "p2" 2))
+                                    (ref (vec (str "p3") (str "rm-1"))))))))
+
+(deftest another-outcome-removes-the-proposal-and-what-came-after-it-stays
+  (assert (= (after-deciding (vec (held "p1" 1)
+                                  (with-draft-after (ref (held "p2" 2))
+                                                    (ref (vec (str "p1")
+                                                              (str "rm-1")))))
+                             1 requested-outcome/waived)
+             (vec (with-draft-after (ref (held "p2" 2))
+                                    (ref (vec (str "rm-1"))))))))
+
+(deftest a-finding-without-a-proposal-changes-nothing
+  (assert (= (after-deciding (vec (held "p1" 1))
+                             2 requested-outcome/folded)
+             (vec (held "p1" 1)))))
+
+(deftest a-finding-names-its-own-proposal
+  (let (proposals (vec (held "p1" 1) (held "p2" 2)))
+    (assert (= (proposal-key-of (ref proposals)
+                                (ref (->finding-id :value 2)))
+               (some (clone (:id (draft "p2"))))))
+    (assert (= (proposal-key-of (ref proposals)
+                                (ref (->finding-id :value 3)))
+               none))))
