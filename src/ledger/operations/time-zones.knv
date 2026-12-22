@@ -1,26 +1,17 @@
 (module
-  "Reads the time zone database: the name of the zone that a text names, and a time zone, the one a zone name gives, or else the system's, which is TZ when set and otherwise the machine's zone.")
+  "Reads the name of the zone that a text names in the time zone database, and chooses a time zone: the one a zone name gives, or else the system's.")
 
-(use ledger/model/zones ->time-zone ->zone-name time-zone
-                        zone-name zone-rules)
+(use ledger/model/zones ->zone-name rules->time-zone
+                        time-zone time-zone-copy zone-name
+                        zone-rules)
 
 (use ledger/failure failure)
 
 (export time-zone-for zone-name-of)
 
-(def unnamed-zone "Etc/Unknown")
-
 (def rules-named
   (rust "jiff::tz::TimeZone::get({0}).ok()"
     (fn ((ref str)) (option zone-rules))))
-
-(def iana-name
-  (rust "{0}.iana_name().map(str::to_string)"
-    (fn ((ref zone-rules)) (option string))))
-
-(def system-rules
-  (rust "jiff::tz::TimeZone::try_system().map_err(|failure| failure.to_string())"
-    (fn () (result zone-rules string))))
 
 (type zone-name-of
   (fn ((ref str))
@@ -32,25 +23,26 @@
       (->zone-name :value (clone (:zone-name zone))))))
 
 (type time-zone-for
-  (fn ((ref (option zone-name)))
+  (fn ((ref (option zone-name))
+       (ref (result time-zone string)))
     (result time-zone failure)))
 
-(defn time-zone-for (requested)
+(defn time-zone-for (requested system-zone)
   (match requested
     ((some name) (named-zone (as-str (:value name))))
-    (none (system-zone))))
+    (none (readable-zone system-zone))))
 
 (defn named-zone (name)
   (match (rules-named name)
-    ((some rules) (ok (zone-of rules (str name))))
+    ((some rules) (ok (rules->time-zone rules (str name))))
     (none (err (failure/unknown-time-zone (str name))))))
 
-(defn system-zone ()
-  (match (system-rules)
-    ((ok rules) (ok (zone-of rules (str unnamed-zone))))
-    ((err cause)
-     (err (failure/system-time-zone-unreadable cause)))))
+(type readable-zone
+  (fn ((ref (result time-zone string)))
+    (result time-zone failure)))
 
-(defn zone-of (rules fallback-name)
-  (->time-zone :zone-name (unwrap-or (iana-name (ref rules)) fallback-name)
-               :rules rules))
+(defn readable-zone (system-zone)
+  (match system-zone
+    ((ok zone) (ok (time-zone-copy zone)))
+    ((err cause)
+     (err (failure/system-time-zone-unreadable (clone cause))))))
