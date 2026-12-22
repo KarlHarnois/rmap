@@ -5,9 +5,13 @@
                           report-reading)
 
 (use ledger/model ->item-id ->session)
-(use support/command-lines refusal-of request-of words-of)
+(use cli/documents document-source)
+(use cli/invocation invocation)
+
+(use support/command-lines invocation-of refusal-of
+                           request-of words-of)
+
 (use support/references commit-sha-of)
-(use ledger/model/text-sources text-source)
 
 (defn body-in (extra)
   (match (recorded extra)
@@ -15,21 +19,30 @@
      (some body))
     (_ none)))
 
+(defn awaited-source (extra)
+  (match (invocation-of (report-words extra))
+    ((ok (invocation/on-body _ pending))
+     (some (clone (:source pending))))
+    (_ none)))
+
 (defn recorded (extra)
+  (unwrap (request-of (report-words extra))))
+
+(defn report-words (extra)
   (let (words (words-of (vec "report" "add" "rm-0001"
                              "--session" "s1" "--kind"
                              "done")))
     (for-each (iter extra)
       (fn (word) (push! words (str word))))
-    (unwrap (request-of words))))
+    words))
 
 (deftest a-report-reads-its-text
   (assert (= (body-in (vec "--text" "done"))
-             (some (text-source/given (str "done"))))))
+             (some (str "done")))))
 
-(deftest a-dash-file-reads-the-body-from-stdin
-  (assert (= (body-in (vec "--file" "-"))
-             (some text-source/from-stdin))))
+(deftest a-dash-file-waits-on-stdin-for-the-body
+  (assert (= (awaited-source (vec "--file" "-"))
+             (some document-source/stdin))))
 
 (deftest a-build-report-reads-its-pull-request-and-head
   (assert (= (recorded (vec "--text" "x" "--pr" "12" "--head" "abc"))
@@ -37,7 +50,7 @@
                                :item (->item-id :value (str "rm-0001"))
                                :session (->session :name (str "s1"))
                                :kind report-kind/done
-                               :body (text-source/given (str "x"))
+                               :body (str "x")
                                :pr (some 12)
                                :head (some (commit-sha-of "abc")))))))
 
@@ -71,13 +84,13 @@
                                :item (->item-id :value (str "rm-0001"))
                                :session (->session :name (str "s1"))
                                :kind report-kind/done
-                               :body (text-source/given (str "found it"))
+                               :body (str "found it")
                                :pr none
                                :head none)))))
 
-(deftest a-report-reads-its-body-from-a-file
-  (assert (= (body-in (vec "--file" "body.md"))
-             (some (text-source/from-file (str "body.md"))))))
+(deftest a-report-waits-on-its-body-file
+  (assert (= (awaited-source (vec "--file" "body.md"))
+             (some (document-source/file (str "body.md"))))))
 
 (deftest a-report-takes-only-one-body
   (assert (some? (refusal-of (vec "report" "add" "rm-0001"

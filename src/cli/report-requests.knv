@@ -1,47 +1,62 @@
 (module
-  "Builds each report request from the command line.")
+  "Builds each report request from the command line, and the invocation that runs it.")
 
 (use ledger/api named parse-number parse-text
-                report-operation report-reading text-source)
+                report-operation report-reading request)
 
 (use knave-commandant switch-state)
 (use cli/choices choice-of)
 (use cli/parsed-options parsed-option)
-(use cli/text-sources source-of-path)
-(use cli/command-line/report-commands report-group-command)
 
-(export body-source-of report-operation-of)
+(use cli/invocation body-invocation invocation
+                    requested-on-ledger)
 
-(defn report-operation-of (group)
+(use cli/misuses misuse)
+(use cli/ledger-calls call-context)
+(use cli/pending-bodies body-owner)
+
+(use cli/command-line/report-commands report-group
+                                      report-group-command)
+
+(export report-invocation)
+
+(type report-invocation
+  (fn ((ref call-context) (ref report-group))
+    (result invocation misuse)))
+
+(defn report-invocation (context group)
   (match (:command group)
     ((report-group-command/report-add-args args)
-     (record-request args))
+     (let-try (owner (report-owner-of args))
+       (ok (body-invocation context owner
+                            (clone (:text args))
+                            (clone (:file args))))))
     ((report-group-command/report-list-args args)
-     (list-request args))
+     (on-report context (list-request args)))
     ((report-group-command/report-show-args args)
-     (map-ok (parse-number (clone (:id args)))
-       (fn (id) (report-operation/show id))))
+     (on-report context
+                (map-ok (parse-number (clone (:id args)))
+                  (fn (id) (report-operation/show id)))))
     ((report-group-command/report-read-args args)
-     (map-ok (parse-number (clone (:id args)))
-       (fn (id) (report-operation/read id))))))
+     (on-report context
+                (map-ok (parse-number (clone (:id args)))
+                  (fn (id) (report-operation/read id)))))))
 
-(defn body-source-of (text file)
-  (match file
-    ((some path) (source-of-path path))
-    (none (text-source/given (unwrap-or text (str))))))
-
-(defn record-request (args)
+(defn report-owner-of (args)
   (let-try (kind (choice-of "--kind" (clone (:kind args)) named)
             item (parse-text (clone (:item args)))
             session (parse-text (clone (:session args)))
             head (parsed-option (clone (:head args)) parse-text))
-    (ok (report-operation/record :item item
-                                 :session session
-                                 :kind kind
-                                 :body (body-source-of (clone (:text args))
-                                                       (clone (:file args)))
-                                 :pr (clone (:pr args))
-                                 :head head))))
+    (ok (body-owner/report :item item
+                           :session session
+                           :kind kind
+                           :pr (clone (:pr args))
+                           :head head))))
+
+(defn on-report (context requested)
+  (requested-on-ledger context
+                       (map-ok requested
+                         (fn (operation) (request/report operation)))))
 
 (defn list-request (args)
   (map-ok (parsed-option (clone (:item args)) parse-text)
