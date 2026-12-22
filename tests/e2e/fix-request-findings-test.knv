@@ -17,10 +17,14 @@
   "{\"findings\": [{\"kind\": \"blocking\", \"text\": \"the loop never ends\", \"file\": \"src/loop.knv\", \"line\": 7}, {\"kind\": \"non-blocking\", \"text\": \"rename x\"}]}")
 
 (defn requested-to-fix-all (name)
+  (requested-to-fix-all-by name (vec "--by" "m1")))
+
+(defn requested-to-fix-all-by (name requester)
   (let (built (reviewed name))
-    (assert (= (:exit-code (request-document
+    (assert (= (:exit-code (request-document-by
                              (ref (first built))
                              (ref (second built))
+                             requester
                              "{\"instructions\": \"\", \"findings\": [1, 2]}"))
                0))
     built))
@@ -59,13 +63,24 @@
     reply))
 
 (defn request-document (database id document)
-  (run-rmap-with-stdin (clone database)
-                       (words-of (vec "fix" "request"
-                                      (as-str id)
-                                      "--head" first-sha
-                                      "--file" "-" "--by"
-                                      "m1"))
-                       (str document)))
+  (request-document-by database id (vec "--by" "m1") document))
+
+(type request-document-by
+  (fn ((ref string)
+       (ref string)
+       (vec (ref str))
+       (ref str))
+    reply))
+
+(defn request-document-by (database id requester document)
+  (let (words (vec "fix" "request"
+                   (as-str id)
+                   "--head" first-sha "--file" "-"))
+    (for-each requester
+      (fn (word) (push! words word)))
+    (run-rmap-with-stdin (clone database)
+                         (words-of words)
+                         (str document))))
 
 (type request-text
   (fn ((ref string) (ref string)) reply))
@@ -347,3 +362,31 @@
                          "outcome")
                (vec (some (str "folded"))
                     (some (str "waived")))))))
+
+(deftest a-fixed-report-folds-the-findings-the-user-requested
+  (let (built (requested-to-fix-all-by "e2e-fix-folds-user"
+                                       (vec "--actor" "user"))
+        database (first built)
+        id (second built))
+    (report-fixed (ref database) (ref id) second-sha)
+    (assert (= (texts-of (ref (findings-of (ref database) (ref id)))
+                         "decided_by")
+               (vec (some (str "user"))
+                    (some (str "user")))))
+    (assert (= (folded-by-last-event (ref database) (ref id))
+               (vec 1 2)))))
+
+(deftest a-fixed-report-leaves-the-findings-anyone-else-requested-to-triage
+  (let (built (requested-to-fix-all-by "e2e-fix-folds-other"
+                                       (vec "--by" "c1"))
+        database (first built)
+        id (second built))
+    (report-fixed (ref database) (ref id) second-sha)
+    (assert (= (texts-of (ref (findings-of (ref database) (ref id)))
+                         "outcome")
+               (vec none none)))
+    (assert (empty? (folded-by-last-event (ref database) (ref id))))
+    (assert (contains? (clone (:stdout (run-rmap-text (vec "--db"
+                                                           (as-str database)
+                                                           "next"))))
+                       "triage"))))
