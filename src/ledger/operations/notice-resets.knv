@@ -5,6 +5,7 @@
                               notice-line notice-subject
                               noticed-subjects subjects-of)
 
+(use ledger/core/next next-entry)
 (use ledger/operations/next-listing every-next-entry)
 
 (use ledger/sqlite/item-notices all-item-notices
@@ -17,7 +18,7 @@
 (use ledger/sqlite/connection connection)
 (use ledger/failure failure)
 
-(export clear-moved-notices clear-subjects noticed-lines)
+(export clear-moved-notices current-lines noticed-lines)
 
 (type noticed-lines
   (fn ((ref connection)
@@ -28,14 +29,33 @@
 (defn noticed-lines (connection snapshot now)
   (let-try (item-notices (all-item-notices connection)
             decision-notices (all-decision-notices connection))
-    (current-lines connection snapshot now
-                   (noticed-subjects (ref item-notices)
-                                     (ref decision-notices)))))
+    (current-lines (ref (noticed-subjects (ref item-notices)
+                                          (ref decision-notices)))
+                   (fn (_) (every-next-entry connection snapshot now)))))
 
-(defn clear-moved-notices (connection before snapshot now)
-  (let-try (after (current-lines connection snapshot now (subjects-of before)))
+(type clear-moved-notices
+  (fn ((ref connection)
+       (ref (vec notice-line))
+       (fn ((ref (vec notice-subject)))
+         (result (vec next-entry) failure)))
+    (result unit failure)))
+
+(defn clear-moved-notices (connection before entries-about)
+  (let-try (after (current-lines (ref (subjects-of before)) entries-about))
     (clear-subjects connection
                     (moved-subjects before (ref after)))))
+
+(type current-lines
+  (fn ((ref (vec notice-subject))
+       (fn ((ref (vec notice-subject)))
+         (result (vec next-entry) failure)))
+    (result (vec notice-line) failure)))
+
+(defn current-lines (subjects entries-about)
+  (if (empty? subjects)
+    (ok (vec))
+    (let-try (entries (entries-about subjects))
+      (ok (lines-of (ref entries) subjects)))))
 
 (type clear-subjects
   (fn ((ref connection) (vec notice-subject))
@@ -49,12 +69,6 @@
             subject (remove-at! rest 0))
         (let-try (_ (clear-subject connection (ref subject)))
           (recur rest))))))
-
-(defn current-lines (connection snapshot now subjects)
-  (if (empty? subjects)
-    (ok (vec))
-    (let-try (entries (every-next-entry connection snapshot now))
-      (ok (lines-of (ref entries) (ref subjects))))))
 
 (type clear-subject
   (fn ((ref connection) (ref notice-subject))
