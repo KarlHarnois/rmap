@@ -1,0 +1,130 @@
+(module
+  "Indexes the links of a snapshot once: the children of each epic, the items each item comes after, and each decision's reach by the decision, by the item that raised it and by each item it blocks.")
+
+(use collections/lists group-of grouped-pairs value-at)
+
+(use ledger/model decision-id decision-reach dep item
+                  item-id snapshot)
+
+(use ledger/core/snapshot blocks?)
+
+(export blocked-by child-ids-of links links-of reach-of
+        reaches-blocking reaches-raised-by)
+
+(defstruct links
+  :child-ids (hash-map item-id (vec item-id))
+  :blockers (hash-map item-id (vec item-id))
+  :reaches (hash-map decision-id decision-reach)
+  :raised (hash-map item-id (vec decision-reach))
+  :blocking (hash-map item-id (vec decision-reach)))
+
+(type links-of
+  (fn ((ref snapshot)) links))
+
+(defn links-of (snapshot)
+  (let (reaches (ref (:decision-reaches snapshot)))
+    (->links :child-ids (children-by-epic (ref (:items snapshot)))
+             :blockers (blockers-by-item (ref (:deps snapshot)))
+             :reaches (reaches-by-decision reaches)
+             :raised (reaches-by-raiser reaches)
+             :blocking (reaches-by-blocked-item reaches))))
+
+(type child-ids-of
+  (fn ((ref links) (ref item-id))
+    (vec item-id)))
+
+(defn child-ids-of (links epic)
+  (group-of (ref (:child-ids links)) epic))
+
+(type blocked-by
+  (fn ((ref links) (ref item-id))
+    (vec item-id)))
+
+(defn blocked-by (links item)
+  (group-of (ref (:blockers links)) item))
+
+(type reach-of
+  (fn ((ref links) (ref decision-id))
+    (option decision-reach)))
+
+(defn reach-of (links decision)
+  (value-at (ref (:reaches links)) decision))
+
+(type reaches-raised-by
+  (fn ((ref links) (ref item-id))
+    (vec decision-reach)))
+
+(defn reaches-raised-by (links item)
+  (group-of (ref (:raised links)) item))
+
+(type reaches-blocking
+  (fn ((ref links) (ref item-id))
+    (vec decision-reach)))
+
+(defn reaches-blocking (links item)
+  (group-of (ref (:blocking links)) item))
+
+(type children-by-epic
+  (fn ((ref (vec item)))
+    (hash-map item-id (vec item-id))))
+
+(defn children-by-epic (items)
+  (let (children (vec))
+    (for-each items
+      (fn (item)
+        (match (:parent item)
+          ((some epic)
+           (push! children
+                  (pair (clone epic) (clone (:id item)))))
+          (none (do)))))
+    (grouped-pairs (ref children))))
+
+(type blockers-by-item
+  (fn ((ref (vec dep)))
+    (hash-map item-id (vec item-id))))
+
+(defn blockers-by-item (deps)
+  (grouped-pairs (ref (collect (map (filter (iter deps)
+                                      (fn (dep) (blocks? dep)))
+                                    (fn (dep)
+                                      (pair (clone (:item dep))
+                                            (clone (:on dep)))))))))
+
+(type reaches-by-decision
+  (fn ((ref (vec decision-reach)))
+    (hash-map decision-id decision-reach)))
+
+(defn reaches-by-decision (reaches)
+  (into-hash-map (collect (map (iter reaches)
+                            (fn (reach)
+                              (pair (clone (:decision reach))
+                                    (clone reach)))))))
+
+(type reaches-by-raiser
+  (fn ((ref (vec decision-reach)))
+    (hash-map item-id (vec decision-reach))))
+
+(defn reaches-by-raiser (reaches)
+  (let (raised (vec))
+    (for-each reaches
+      (fn (reach)
+        (match (:raised-by reach)
+          ((some raiser)
+           (push! raised
+                  (pair (clone raiser) (clone reach))))
+          (none (do)))))
+    (grouped-pairs (ref raised))))
+
+(type reaches-by-blocked-item
+  (fn ((ref (vec decision-reach)))
+    (hash-map item-id (vec decision-reach))))
+
+(defn reaches-by-blocked-item (reaches)
+  (let (blocking (vec))
+    (for-each reaches
+      (fn (reach)
+        (for-each (:blocks reach)
+          (fn (item)
+            (push! blocking
+                   (pair (clone item) (clone reach)))))))
+    (grouped-pairs (ref blocking))))

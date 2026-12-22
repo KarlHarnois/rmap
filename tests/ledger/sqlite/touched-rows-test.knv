@@ -1,0 +1,95 @@
+(use ledger/operations/transaction connect)
+(use ledger/operations/snapshot load-snapshot)
+
+(use ledger/sqlite/connection connection database-error
+                              query run-batch)
+
+(use ledger/sqlite/rows rows->values text-cell)
+
+(use ledger/sqlite/touched-rows touched-part touched-rows-of
+                                track-touched-rows
+                                watched-table-names)
+
+(use support/item-drafts research)
+(use support/ledger scratch-ledger)
+
+(def reread-table "roadmaps")
+
+(defn touched-after (name part write)
+  (let (settings (scratch-ledger name)
+        item (research (ref settings))
+        connection (unwrap-ok (connect (ref settings))))
+    (unwrap-ok (track-touched-rows (ref connection)))
+    (unwrap-ok (run-batch (ref connection)
+                          (as-str (write (as-str (:value item))))))
+    (pair (clone (:value item))
+          (clone (:touched-ids
+                   (unwrap-ok
+                     (touched-rows-of (ref connection) part "id" no-rows)))))))
+
+(type no-rows
+  (fn ((ref connection) (ref str))
+    (result (vec string) database-error)))
+
+(defn no-rows (_connection _condition)
+  (ok (vec)))
+
+(defn tables-the-snapshot-reads (connection)
+  (collect (map (filter (iter (table-names connection))
+                  (fn (table) (snapshot-reads? connection table)))
+                clone)))
+
+(defn table-names (connection)
+  (let (rows (unwrap-ok (query connection
+                               "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+                               (ref (vec)))))
+    (unwrap-ok (rows->values (ref rows)
+                 (fn (row) (text-cell row 0))))))
+
+(defn snapshot-reads? (connection table)
+  (unwrap-ok (run-batch connection
+                        (as-str (str "BEGIN; ALTER TABLE "
+                                     table
+                                     " RENAME TO absent_table;"))))
+  (let (loaded (load-snapshot connection))
+    (unwrap-ok (run-batch connection "ROLLBACK;"))
+    (err? loaded)))
+
+(deftest an-updated-row-is-noted-once
+  (let (noted (touched-after "touched-update" touched-part/items
+                (fn (id)
+                  (str "UPDATE items SET priority = 1 WHERE id = '"
+                       id "';"
+                       "UPDATE items SET priority = 2 WHERE id = '"
+                       id "';"))))
+    (assert (= (second noted)
+               (vec (clone (first noted)))))))
+
+(deftest a-deleted-row-is-noted
+  (let (noted (touched-after "touched-delete" touched-part/items
+                (fn (id)
+                  (str "DELETE FROM item_criteria WHERE item_id = '" id "';"))))
+    (assert (= (second noted)
+               (vec (clone (first noted)))))))
+
+(deftest a-session-of-no-item-is-not-noted
+  (let (noted (touched-after "touched-no-item" touched-part/items
+                (fn (_)
+                  (str "INSERT INTO sessions (name, started_at) VALUES ('s', '2026-01-01T00:00:00Z');"))))
+    (assert (empty? (second noted)))))
+
+(deftest a-write-is-noted-for-its-own-part-alone
+  (let (noted (touched-after "touched-other-part" touched-part/deps
+                (fn (id)
+                  (str "UPDATE items SET priority = 1 WHERE id = '" id "';"))))
+    (assert (empty? (second noted)))))
+
+(deftest every-table-the-snapshot-reads-is-watched-or-reread
+  (let (settings (scratch-ledger "touched-watched")
+        connection (unwrap-ok (connect (ref settings)))
+        read (tables-the-snapshot-reads (ref connection))
+        refreshed (watched-table-names))
+    (push! refreshed (str reread-table))
+    (sort! read)
+    (sort! refreshed)
+    (assert (= read refreshed))))

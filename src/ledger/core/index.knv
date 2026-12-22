@@ -1,24 +1,38 @@
 (module
-  "Indexes a snapshot once: items by id and the status and close time each item shows.")
+  "Indexes a snapshot once: items by id, the links between items and decisions, and the status and close time each item shows.")
 
-(use collections/lists appended)
-(use ledger/model item item-id)
+(use collections/lists grouped-pairs value-at)
+(use ledger/model item item-id snapshot)
 (use ledger/core/epics own-state shown-state shown-state-of)
+(use ledger/core/links links links-of)
 (use ledger/core/phases delivered?)
 
-(export delivered-id? index-of indexed-status ledger-index
-        with-shown-state)
+(export delivered-id? index-of indexed-item indexed-status
+        ledger-index with-shown-state)
 
 (defstruct ledger-index
   :items (hash-map string item)
+  :links links
   :states (hash-map string shown-state))
+
+(type index-of
+  (fn ((ref snapshot)) ledger-index))
 
 (defn index-of (snapshot)
   (let (items (items-by-id (ref (:items snapshot)))
         children (child-states (ref (:items snapshot))))
     (->ledger-index :states (shown-states (ref (:items snapshot))
                                           (ref children))
+                    :links (links-of snapshot)
                     :items items)))
+
+(type indexed-item
+  (fn ((ref ledger-index) (ref item-id))
+    (option item)))
+
+(defn indexed-item (index id)
+  (value-at (ref (:items index))
+            (ref (:value id))))
 
 (type with-shown-state
   (fn ((ref ledger-index) (ref item))
@@ -52,9 +66,8 @@
     (option shown-state)))
 
 (defn indexed-state (index id)
-  (map-some (get (:states index)
-                 (as-str (:value id)))
-            (fn (state) (clone state))))
+  (value-at (ref (:states index))
+            (ref (:value id))))
 
 (defn items-by-id (items)
   (into-hash-map (collect (map (iter items)
@@ -62,28 +75,21 @@
                               (pair (clone (:value (:id item)))
                                     (clone item)))))))
 
-(defn child-states (items)
-  (loop (index 0
-         (groups (hash-map string (vec shown-state))) (hash-map))
-    (if (< index (len items))
-      (recur (inc index)
-             (with-child-state groups (at items index)))
-      groups)))
-
-(type with-child-state
-  (fn ((hash-map string (vec shown-state))
-       (ref item))
+(type child-states
+  (fn ((ref (vec item)))
     (hash-map string (vec shown-state))))
 
-(defn with-child-state (groups item)
-  (match (ref (:parent item))
-    ((some parent)
-     (update groups
-             (clone (:value parent))
-             (fn (states)
-               (appended states (own-state item)))
-             (vec)))
-    (none groups)))
+(defn child-states (items)
+  (let (children (vec))
+    (for-each items
+      (fn (item)
+        (match (:parent item)
+          ((some epic)
+           (push! children
+                  (pair (clone (:value epic))
+                        (own-state item))))
+          (none (do)))))
+    (grouped-pairs (ref children))))
 
 (type shown-states
   (fn ((ref (vec item))

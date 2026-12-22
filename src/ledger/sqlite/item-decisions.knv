@@ -20,9 +20,13 @@
 
 (use ledger/model/decision-ids text->decision-id)
 (use ledger/model/item-ids text->item-id)
+(use collections/lists group-of grouped-by)
+
+(use ledger/sqlite/touched-rows touched-part
+                                touched-rows-of)
 
 (export all-reaches decisions-blocking decisions-raised-by
-        reaches-raised-by)
+        reaches-raised-by touched-reaches)
 
 (def raised-clause
   " WHERE d.item_id = ?1 ORDER BY d.created_at, d.rowid")
@@ -48,6 +52,11 @@
 
 (defn all-reaches (connection)
   (reaches-of connection "" (vec)))
+
+(defn touched-reaches (connection)
+  (touched-rows-of connection touched-part/decision-reaches "d.id"
+    (fn (connection clause)
+      (reaches-of connection clause (vec)))))
 
 (type reaches-raised-by
   (fn ((ref connection) (ref item-id))
@@ -94,8 +103,16 @@
                                 (str reach-blocks clause " ORDER BY b.item_id"))
                               (ref params))
             blocks (rows->values (ref block-rows) row->block-row))
-    (rows->values (ref decision-rows)
-      (fn (row) (row->reach row (ref blocks))))))
+    (let (blocks-by-decision (grouped-by (ref blocks) blocking-decision))
+      (rows->values (ref decision-rows)
+        (fn (row)
+          (row->reach row (ref blocks-by-decision)))))))
+
+(type blocking-decision
+  (fn ((ref block-row)) decision-id))
+
+(defn blocking-decision (block)
+  (clone (:decision block)))
 
 (defn row->reach (row blocks)
   (let-try (id (text-cell row 0)
@@ -108,15 +125,13 @@
                             :raised-by (map-some raised-by text->item-id))))))
 
 (type blocked-by
-  (fn ((ref (vec block-row))
+  (fn ((ref (hash-map decision-id (vec block-row)))
        (ref decision-id))
     (vec item-id)))
 
 (defn blocked-by (blocks decision)
-  (collect (map (filter (iter blocks)
-                  (fn (block)
-                    (= (ref (:decision block)) decision)))
-                (fn (block) (clone (:item block))))))
+  (collect (map (iter (group-of blocks decision))
+             (fn (block) (clone (:item block))))))
 
 (defn row->block-row (row)
   (let-try (decision (text-cell row 0)

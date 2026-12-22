@@ -24,9 +24,10 @@
                            text->item-id text->session)
 
 (use ledger/model/items text->timestamp)
+(use ledger/sqlite/item-filter item-condition item-filter)
 
 (export blocked-reports insert-report mark-read
-        newest-done-reports next-report-id report-with-id
+        newest-done-reports-in next-report-id report-with-id
         reports-matching)
 
 (def selected-columns
@@ -77,28 +78,34 @@
                         (ref (filter->row filter))))
     (rows->values (ref rows) row->report)))
 
-(defn blocked-reports (connection)
-  (let-try (rows (query connection
-                        (as-str (str selected-columns
-                                     " WHERE r.kind = ?1 ORDER BY r.id"))
-                        (ref (vec (text->sql (case-name
-                                               report-kind-names
-                                               report-kind/blocked))))))
-    (rows->values (ref rows) row->report)))
-
-(type newest-done-reports
+(type blocked-reports
   (fn ((ref connection))
     (result (vec report) database-error)))
 
-(defn newest-done-reports (connection)
-  (let-try (rows (query connection
-                        (as-str (str
-                                  selected-columns
-                                  " WHERE r.id IN (SELECT MAX(id) FROM reports"
-                                  " WHERE kind = ?1 GROUP BY item_id)"
-                                  " ORDER BY r.id"))
-                        (ref (vec (text->sql (case-name report-kind-names
-                                                        report-kind/done))))))
+(defn blocked-reports (connection)
+  (reports-of-kind connection report-kind/blocked
+                   "r.kind = ?1"))
+
+(type newest-done-reports-in
+  (fn ((ref connection) item-filter)
+    (result (vec report) database-error)))
+
+(defn newest-done-reports-in (connection filter)
+  (reports-of-kind connection report-kind/done
+                   (as-str (str "r.id IN (SELECT MAX(id) FROM reports WHERE kind = ?1 AND "
+                                (item-condition filter "item_id")
+                                " GROUP BY item_id)"))))
+
+(type reports-of-kind
+  (fn ((ref connection) report-kind (ref str))
+    (result (vec report) database-error)))
+
+(defn reports-of-kind (connection kind condition)
+  (let-try (rows (query
+                   connection
+                   (as-str (str selected-columns " WHERE "
+                                condition " ORDER BY r.id"))
+                   (ref (vec (text->sql (case-name report-kind-names kind))))))
     (rows->values (ref rows) row->report)))
 
 (type filter->row

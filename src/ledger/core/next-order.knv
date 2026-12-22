@@ -1,8 +1,10 @@
 (module
   "Orders a roadmap's next entries in the order ready uses: an item by its own place, a decision by the place of the most urgent unfinished item it holds, and a ruling by the place of its item. A decision comes before a ruling and a ruling before an item in the same place, and an entry that holds no unfinished item comes last.")
 
+(use ledger/model item item-id)
 (use ledger/core/order item-rank order-key)
-(use ledger/core/item-scope unfinished-covered)
+(use ledger/core/index ledger-index)
+(use ledger/core/item-scope covered-ids unfinished-items)
 (use ledger/core/decision-holds held-items)
 (use ledger/core/next-entry next-entry)
 
@@ -21,25 +23,39 @@
 
 (derive entry-rank clone partial-eq eq hash show ord)
 
-(defn in-next-order (snapshot entries)
-  (let (sorted entries)
-    (sort-by! sorted
-      (fn (entry) (entry-order snapshot entry)))
-    sorted))
+(defn in-next-order (index entries)
+  (let (ranked (collect (map (iter entries)
+                          (fn (entry)
+                            (pair (entry-order index entry) (clone entry))))))
+    (sort-by! ranked
+      (fn (entry) (clone (first entry))))
+    (collect (map (iter ranked)
+               (fn (entry) (clone (second entry)))))))
 
-(defn entry-order (snapshot entry)
+(type entry-order
+  (fn ((ref ledger-index) (ref next-entry))
+    (pair urgency entry-rank)))
+
+(defn entry-order (index entry)
   (match entry
     ((next-entry/listed-decision listed)
-     (pair (urgency-of (ref (held-items snapshot (ref (:decision listed)))))
+     (pair (urgency-of (ref (held-items index (ref (:decision listed)))))
            entry-rank/decision))
     ((next-entry/listed-ruling listed)
-     (pair (urgency-of (ref (unfinished-covered snapshot
-                                                (ref (vec (clone (:item
-                                                                   listed)))))))
+     (pair (urgency-of (ref (items-at index (ref (:item listed)))))
            entry-rank/ruling))
     ((next-entry/listed-item listed)
      (pair (urgency-of (ref (vec (clone (:item listed)))))
            entry-rank/item))))
+
+(type items-at
+  (fn ((ref ledger-index) (ref item-id))
+    (vec item)))
+
+(defn items-at (index id)
+  (unfinished-items index
+                    (ref (covered-ids index
+                                      (ref (vec (clone id)))))))
 
 (defn urgency-of (items)
   (match (min (map (iter items) order-key))

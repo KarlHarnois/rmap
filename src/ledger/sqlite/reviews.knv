@@ -1,104 +1,87 @@
 (module
-  "Reads and writes the `reviews` table, with the name of the reviewer session that gave each review, the findings it holds, the dismissals it accepted and its own dismissal.")
+  "Reads the `reviews` table, with the name of the reviewer session that gave each review, the findings it holds, the dismissals it accepted and its own dismissal.")
 
-(use ledger/sqlite/values int->sql text->sql)
-(use ledger/model/dismissals ->dismissal dismissal)
+(use ledger/model/dismissals ->dismissal)
 (use ledger/model/sessions number->session-id)
 
 (use ledger/model/pull-requests ->head ->review review
                                 review-id)
 
 (use ledger/model/findings filed-finding number->review-id)
-(use ledger/names case-name review-kind-names verdict-names)
-(use ledger/sqlite/findings all-findings)
+(use ledger/names review-kind-names verdict-names)
 
 (use ledger/sqlite/accepted-dismissals accepted-dismissal
-                                       all-accepted-dismissals)
+                                       accepted-dismissals-in)
 
 (use ledger/sqlite/connection connection database-error
-                              execute query)
+                              query)
 
 (use ledger/sqlite/carry-cells carried-review-cells)
 
 (use ledger/sqlite/rows int-cell named-cell
                         optional-text-cell rows->values
-                        single-row text-cell)
+                        text-cell)
 
 (use ledger/model/item-ids text->item-id text->session)
 (use ledger/model/items text->timestamp)
+(use ledger/sqlite/item-filter item-condition item-filter)
+(use ledger/sqlite/findings findings-in)
+(use collections/lists group-of grouped-by)
 
-(export all-reviews dismiss-review insert-review
-        next-review-id)
+(export reviews-in)
 
-(defn next-review-id (connection)
+(type reviews-in
+  (fn ((ref connection) item-filter)
+    (result (vec review) database-error)))
+
+(defn reviews-in (connection filter)
   (let-try (rows (query connection
-                        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'reviews'), 0) + 1"
-                        (ref (vec)))
-            row (single-row (ref rows))
-            id (int-cell row 0))
-    (ok (number->review-id id))))
-
-(defn insert-review (connection review)
-  (execute connection
-           "INSERT INTO reviews (id, item_id, session_id, kind, head_sha, verdict, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
-           (ref (vec (int->sql (:value (:id review)))
-                     (text->sql (as-str (:value (:item review))))
-                     (int->sql (:value (:session-id review)))
-                     (text->sql (case-name review-kind-names (:kind review)))
-                     (text->sql (as-str (:sha (:head review))))
-                     (text->sql (case-name verdict-names (:verdict review)))
-                     (text->sql (as-str (:value (:created-at review))))))))
-
-(type dismiss-review
-  (fn ((ref connection)
-       (ref review-id)
-       (ref dismissal))
-    (result int database-error)))
-
-(defn dismiss-review (connection review dismissal)
-  (execute connection
-           "UPDATE reviews SET dismissed_at = ?1, dismissed_by = ?2, dismissal_reason = ?3 WHERE id = ?4"
-           (ref (vec (text->sql (as-str (:value (:at dismissal))))
-                     (text->sql (as-str (:name (:by dismissal))))
-                     (text->sql (as-str (:reason dismissal)))
-                     (int->sql (:value review))))))
-
-(defn all-reviews (connection)
-  (let-try (rows (query connection
-                        "SELECT r.id, r.item_id, r.session_id, s.name, r.kind, r.head_sha, r.verdict, r.created_at, r.dismissed_at, r.dismissed_by, r.dismissal_reason, r.carry_id, r.carried_from_review_id, c.from_head, c.reason FROM reviews r JOIN sessions s ON s.id = r.session_id LEFT JOIN verdict_carries c ON c.id = r.carry_id ORDER BY r.id"
+                        (as-str (str "SELECT r.id, r.item_id, r.session_id, s.name, r.kind, r.head_sha, r.verdict, r.created_at, r.dismissed_at, r.dismissed_by, r.dismissal_reason, r.carry_id, r.carried_from_review_id, c.from_head, c.reason FROM reviews r JOIN sessions s ON s.id = r.session_id LEFT JOIN verdict_carries c ON c.id = r.carry_id WHERE "
+                                     (item-condition filter "r.item_id")
+                                     " ORDER BY r.id"))
                         (ref (vec)))
             reviews (rows->values (ref rows) row->review)
-            findings (all-findings connection)
-            accepted (all-accepted-dismissals connection))
-    (ok (collect (map (iter reviews)
-                   (fn (review)
-                     (-> (with-findings review (ref findings))
-                         (with-accepted-dismissals (ref accepted)))))))))
+            findings (findings-in connection filter)
+            accepted (accepted-dismissals-in connection filter))
+    (let (findings-by-review (grouped-by (ref findings) filed-under)
+          accepted-by-review (grouped-by (ref accepted) accepted-by))
+      (ok (collect (map (iter reviews)
+                     (fn (review)
+                       (-> (with-findings review (ref findings-by-review))
+                           (with-accepted-dismissals (ref accepted-by-review))))))))))
+
+(type filed-under
+  (fn ((ref filed-finding)) review-id))
+
+(defn filed-under (filed)
+  (clone (:review filed)))
+
+(type accepted-by
+  (fn ((ref accepted-dismissal)) review-id))
+
+(defn accepted-by (accepted)
+  (clone (:review accepted)))
 
 (type with-findings
-  (fn ((ref review) (ref (vec filed-finding)))
+  (fn ((ref review)
+       (ref (hash-map review-id (vec filed-finding))))
     review))
 
 (defn with-findings (review findings)
   (assoc (clone review)
-         :findings (collect (map (filter (iter findings)
-                                   (fn (filed)
-                                     (= (ref (:review filed))
-                                        (ref (:id review)))))
-                                 (fn (filed) (clone (:finding filed)))))))
+         :findings (collect (map (iter (group-of findings (ref (:id review))))
+                              (fn (filed) (clone (:finding filed)))))))
 
 (type with-accepted-dismissals
-  (fn (review (ref (vec accepted-dismissal)))
+  (fn (review (ref (hash-map review-id (vec accepted-dismissal))))
     review))
 
 (defn with-accepted-dismissals (review accepted)
-  (let (id (clone (:id review)))
+  (let (dismissals (group-of accepted (ref (:id review))))
     (assoc review
-           :accepted-dismissals (collect (map (filter (iter accepted)
-                                                (fn (entry)
-                                                  (= (:review entry) id)))
-                                              (fn (entry)
-                                                (clone (:dismissed entry))))))))
+           :accepted-dismissals (collect (map (iter dismissals)
+                                           (fn (entry)
+                                             (clone (:dismissed entry))))))))
 
 (defn row->review (row)
   (let-try (id (int-cell row 0)

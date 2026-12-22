@@ -1,0 +1,123 @@
+(module
+  "Brings a loaded snapshot up to date with the writes since track-touched-rows ran, by reading only the rows they touched.")
+
+(use ledger/model ->snapshot decision-reach dep
+                  external-blocker item snapshot)
+
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/touched-rows touched-rows)
+(use ledger/sqlite/items touched-items)
+(use ledger/sqlite/deps touched-deps)
+(use ledger/sqlite/roadmaps all-roadmaps)
+(use ledger/sqlite/item-decisions touched-reaches)
+(use ledger/sqlite/external-blockers touched-external-blockers)
+(use ledger/sqlite/raised-asks all-raised-asks)
+(use ledger/model/raised-asks raised-ask)
+(use ledger/sqlite/criteria touched-criterion-records)
+(use ledger/core/current-criteria with-criteria)
+(use ledger/core/parkings with-parkings)
+
+(export refreshed-snapshot)
+
+(type refreshed-snapshot
+  (fn ((ref connection) (ref snapshot))
+    (result snapshot database-error)))
+
+(defn refreshed-snapshot (connection loaded)
+  (let-try (roadmaps (all-roadmaps connection)
+            asks (all-raised-asks connection)
+            items (refreshed-items connection
+                                   (ref (:items loaded))
+                                   (ref asks))
+            deps (refreshed-deps connection (ref (:deps loaded)))
+            decision-reaches (refreshed-reaches connection
+                                                (ref (:decision-reaches
+                                                       loaded)))
+            external-blockers (refreshed-external-blockers connection
+                                                           (ref (:external-blockers
+                                                                  loaded))))
+    (ok (->snapshot :roadmaps roadmaps
+                    :items items
+                    :deps deps
+                    :decision-reaches decision-reaches
+                    :external-blockers external-blockers
+                    :raised-asks asks))))
+
+(type refreshed-items
+  (fn ((ref connection)
+       (ref (vec item))
+       (ref (vec raised-ask)))
+    (result (vec item) database-error)))
+
+(defn refreshed-items (connection loaded asks)
+  (let-try (touched (touched-items connection)
+            criteria (touched-criterion-records connection))
+    (let (fresh (with-criteria (ref (:fresh-rows touched))
+                               (ref criteria))
+          items (refreshed-rows loaded
+                                (ref (assoc touched :fresh-rows fresh))
+                                (fn (item) (clone (:value (:id item))))
+                                (fn (item)
+                                  (pair (clone (:value (:created-at item)))
+                                        (clone (:value (:id item)))))))
+      (ok (with-parkings items asks)))))
+
+(type refreshed-deps
+  (fn ((ref connection) (ref (vec dep)))
+    (result (vec dep) database-error)))
+
+(defn refreshed-deps (connection loaded)
+  (let-try (touched (touched-deps connection))
+    (ok (refreshed-rows loaded
+                        (ref touched)
+                        (fn (dep) (clone (:value (:item dep))))
+                        (fn (dep)
+                          (pair (clone (:value (:item dep)))
+                                (clone (:value (:on dep)))))))))
+
+(type refreshed-reaches
+  (fn ((ref connection)
+       (ref (vec decision-reach)))
+    (result (vec decision-reach) database-error)))
+
+(defn refreshed-reaches (connection loaded)
+  (let-try (touched (touched-reaches connection))
+    (ok (refreshed-rows loaded
+                        (ref touched)
+                        (fn (reach)
+                          (clone (:value (:decision reach))))
+                        (fn (reach)
+                          (clone (:value (:decision reach))))))))
+
+(type refreshed-external-blockers
+  (fn ((ref connection)
+       (ref (vec external-blocker)))
+    (result (vec external-blocker) database-error)))
+
+(defn refreshed-external-blockers (connection loaded)
+  (let-try (touched (touched-external-blockers connection))
+    (ok (refreshed-rows loaded
+                        (ref touched)
+                        (fn (blocker)
+                          (clone (:value (:id blocker))))
+                        (fn (blocker)
+                          (clone (:value (:id blocker))))))))
+
+(type refreshed-rows
+  (where ((row clone) (key ord))
+    (fn ((ref (vec row))
+         (ref (touched-rows row))
+         (fn ((ref row)) string)
+         (fn ((ref row)) key))
+      (vec row))))
+
+(defn refreshed-rows (loaded touched id-of sort-key-of)
+  (let (rows (collect (map (filter (iter loaded)
+                             (fn (row)
+                               (not (contains? (ref (:touched-ids touched))
+                                               (id-of row)))))
+                           clone)))
+    (for-each (:fresh-rows touched)
+      (fn (row) (push! rows (clone row))))
+    (sort-by! rows sort-key-of)
+    rows))

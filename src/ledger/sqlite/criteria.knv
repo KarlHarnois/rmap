@@ -1,7 +1,7 @@
 (module
   "Reads and writes the `item_criteria` table: each criterion keeps its id, and one that leaves an item's list is retired, never deleted.")
 
-(use ledger/model item item-id timestamp)
+(use ledger/model item-id timestamp)
 
 (use ledger/model/criteria ->criterion ->criterion-record
                            criterion criterion-id
@@ -18,19 +18,22 @@
 
 (use ledger/model/items text->item-id text->timestamp)
 (use ledger/model/item-criteria number->criterion-id)
+(use ledger/sqlite/touched-rows touched-part touched-where)
 
 (export all-criterion-records criterion-record-of
         insert-criteria next-criterion-id retire-criteria
-        with-criteria)
+        touched-criterion-records)
 
 (def record-columns
   "SELECT id, item_id, text, retired_at FROM item_criteria")
 
 (defn all-criterion-records (connection)
-  (let-try (rows (query connection
-                        (as-str (str record-columns " ORDER BY id"))
-                        (ref (vec))))
-    (rows->values (ref rows) row->criterion-record)))
+  (criterion-records-where connection ""))
+
+(defn touched-criterion-records (connection)
+  (criterion-records-where connection
+                           (as-str (touched-where touched-part/items
+                                                  "item_id"))))
 
 (type criterion-record-of
   (fn ((ref connection) (ref criterion-id))
@@ -71,17 +74,15 @@
   (try-each ids
     (fn (id) (retire-criterion connection id at))))
 
-(type with-criteria
-  (fn ((ref (vec item))
-       (ref (vec criterion-record)))
-    (vec item)))
+(type criterion-records-where
+  (fn ((ref connection) (ref str))
+    (result (vec criterion-record) database-error)))
 
-(defn with-criteria (items records)
-  (collect (map (iter items)
-             (fn (item)
-               (assoc (clone item)
-                      :criteria (current-criteria-of records
-                                                     (ref (:id item))))))))
+(defn criterion-records-where (connection condition)
+  (let-try (rows (query connection
+                        (as-str (str record-columns condition " ORDER BY id"))
+                        (ref (vec))))
+    (rows->values (ref rows) row->criterion-record)))
 
 (defn row->criterion-record (row)
   (let-try (id (int-cell row 0)
@@ -115,17 +116,3 @@
                    (ref (vec (int->sql (:value id))
                              (text->sql (as-str (:value at))))))
           (fn (_) (do))))
-
-(type current-criteria-of
-  (fn ((ref (vec criterion-record))
-       (ref item-id))
-    (vec criterion)))
-
-(defn current-criteria-of (records id)
-  (collect (map (filter (iter records)
-                  (fn (record)
-                    (and (= (ref (:item record)) id)
-                         (none? (:retired-at record)))))
-                (fn (record)
-                  (->criterion :id (clone (:id record))
-                               :text (clone (:text record)))))))

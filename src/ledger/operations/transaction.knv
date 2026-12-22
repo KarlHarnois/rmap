@@ -1,35 +1,28 @@
 (module
   "Opens the ledger and runs each write in one transaction that also records its event and the effects of the write on held starts and notices.")
 
-(use ledger/model repository timestamp)
+(use ledger/model repository snapshot timestamp)
 (use ledger/failure failure)
 
 (use ledger/model/events ->event-stamp event-draft
                          event-stamp)
 
 (use ledger/sqlite/connection begin begin-read connection
-                              database-error
-                              database-failure finish
-                              open-existing)
+                              database-error finish)
 
-(use ledger/sqlite/migrations migrate)
-(use ledger/sqlite/migration-sources migration-sources)
 (use ledger/sqlite/events append-event)
 (use ledger/sqlite/generated database-now)
 (use ledger/operations/write-effects with-write-effects)
-(use files/presence file-presence file-presence-at)
-
-(use ledger/operations/ledger-location absent-ledger-policy
-                                       ledger-location)
-
-(use ledger/operations/ledger-file migrated-ledger
-                                   opened-ledger)
-
+(use ledger/operations/ledger-location ledger-location)
 (use ledger/operations/repository-locations checkout-lookups)
 (use ledger/model/references branch-name command-actor)
 (use ledger/model/zones time-zone)
+(use ledger/operations/snapshot load-snapshot)
+(use ledger/operations/snapshot-refresh refreshed-snapshot)
+(use ledger/operations/ledger-opening ledger-connection)
+(use ledger/sqlite/touched-rows track-touched-rows)
 
-(export ->resolved-settings clock connect
+(export ->resolved-settings clock connect current-snapshot
         in-read-transaction in-transaction now record
         resolved-settings run-transaction transaction)
 
@@ -48,14 +41,19 @@
 
 (defstruct transaction
   :connection connection
-  :stamp event-stamp)
+  :stamp event-stamp
+  :loaded-snapshot (option snapshot))
 
 (defn in-transaction (settings work)
-  (run-transaction settings begin
-    (fn (transaction)
-      (with-write-effects (ref (:connection transaction))
-                          (ref (:at (:stamp transaction)))
-                          (fn () (work transaction))))))
+  (let-try (connection (begun settings begin)
+            before (load-snapshot (ref connection))
+            _ (track-touched-rows (ref connection)))
+    (run-begun settings connection (some (clone before))
+      (fn (transaction)
+        (with-write-effects (ref (:connection transaction))
+                            (ref before)
+                            (ref (:at (:stamp transaction)))
+                            (fn () (work transaction)))))))
 
 (defn in-read-transaction (settings work)
   (run-transaction settings begin-read work))
@@ -70,28 +68,26 @@
       (result a failure))))
 
 (defn run-transaction (settings start work)
-  (let-try (connection (connect settings)
-            _ (start (ref connection))
-            at (moment (ref connection)
-                       (ref (:clock settings))))
-    (let (transaction (->transaction :connection connection
-                                     :stamp (->event-stamp :at at
-                                                           :actor (clone (:actor
-                                                                           settings)))))
-      (let-try (outcome (finish (ref (:connection transaction))
-                                (work (ref transaction))))
-        outcome))))
+  (let-try (connection (begun settings start))
+    (run-begun settings connection none work)))
+
+(type current-snapshot
+  (fn ((ref transaction))
+    (result snapshot failure)))
+
+(defn current-snapshot (transaction)
+  (let (connection (ref (:connection transaction)))
+    (ok (try (match (:loaded-snapshot transaction)
+               ((some loaded) (refreshed-snapshot connection loaded))
+               (none (load-snapshot connection)))))))
 
 (type connect
   (fn ((ref resolved-settings))
     (result connection failure)))
 
 (defn connect (settings)
-  (let-try (presence (map-err (file-presence-at (as-str (:value (:path (:ledger settings)))))
-                              database-failure))
-    (match presence
-      (file-presence/present (open-ledger settings))
-      (file-presence/absent (absent-ledger settings)))))
+  (ledger-connection (ref (:ledger settings))
+                     (ref (:checkout-lookups settings))))
 
 (defn now (transaction)
   (clone (:at (:stamp transaction))))
@@ -106,39 +102,37 @@
                             (ref draft)))
     (ok (do))))
 
-(type absent-ledger
-  (fn ((ref resolved-settings))
+(type begun
+  (fn ((ref resolved-settings)
+       (fn ((ref connection))
+         (result unit database-error)))
     (result connection failure)))
 
-(defn absent-ledger (settings)
-  (let (location (ref (:ledger settings)))
-    (match (:absent-ledger-policy location)
-      (absent-ledger-policy/refuse (err (failure/no-ledger (clone (:value (:path
-                                                                            location))))))
-      (absent-ledger-policy/create (map-ok (migrated-ledger location
-                                                            (ref (:checkout-lookups
-                                                                   settings)))
-                                           opened-ledger->connection)))))
-
-(type opened-ledger->connection
-  (fn (opened-ledger) connection))
-
-(defn opened-ledger->connection (opened)
-  (let-match ((opened-ledger :ledger-connection connection) opened)
-    connection))
-
-(type open-ledger
-  (fn ((ref resolved-settings))
-    (result connection failure)))
-
-(defn open-ledger (settings)
-  (let-try (connection (open-existing (as-str (:value (:path (:ledger
-                                                               settings)))))
-            _ (migrate (ref connection) (migration-sources)
-                (fn ()
-                  ((:main-checkout-holding (:checkout-lookups settings))
-                   (as-str (:value (:path (:ledger settings))))))))
+(defn begun (settings start)
+  (let-try (connection (connect settings)
+            _ (start (ref connection)))
     (ok connection)))
+
+(type run-begun
+  (where (a)
+    (fn ((ref resolved-settings)
+         connection
+         (option snapshot)
+         (fn ((ref transaction))
+           (result a failure)))
+      (result a failure))))
+
+(defn run-begun (settings connection loaded work)
+  (let-try (at (moment (ref connection)
+                       (ref (:clock settings))))
+    (let (transaction (->transaction :connection connection
+                                     :stamp (->event-stamp :at at
+                                                           :actor (clone (:actor
+                                                                           settings)))
+                                     :loaded-snapshot loaded))
+      (let-try (outcome (finish (ref (:connection transaction))
+                                (work (ref transaction))))
+        outcome))))
 
 (defn moment (connection clock)
   (match clock

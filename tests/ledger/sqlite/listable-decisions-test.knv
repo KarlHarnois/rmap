@@ -1,0 +1,35 @@
+(use ledger/operations/transaction connect)
+(use ledger/sqlite/connection run-batch)
+(use ledger/sqlite/listable-decisions listable-decisions)
+(use support/decisions mark-status proposed-id)
+(use support/ledger scratch-ledger)
+
+(defn listed-with-status (name status)
+  (let (settings (scratch-ledger name)
+        id (proposed-id (ref settings)))
+    (mark-status (ref settings) (ref id) status)
+    (listable-count (ref settings))))
+
+(defn listable-count (settings)
+  (let (connection (unwrap-ok (connect settings)))
+    (len (unwrap-ok (listable-decisions (ref connection))))))
+
+(deftest a-proposed-or-rejected-decision-is-listable
+  (assert (= (listed-with-status "listable-proposed" "proposed") 1))
+  (assert (= (listed-with-status "listable-rejected" "rejected") 1)))
+
+(deftest a-settled-decision-with-no-delivery-is-not-listable
+  (assert (= (listed-with-status "listable-accepted" "accepted") 0)))
+
+(deftest a-settled-decision-is-listable-until-the-manager-reads-it
+  (let (settings (scratch-ledger "listable-unread")
+        id (proposed-id (ref settings))
+        connection (unwrap-ok (connect (ref settings))))
+    (mark-status (ref settings) (ref id) "accepted")
+    (unwrap-ok (run-batch (ref connection)
+                          "UPDATE decisions SET deliver_to = 'manager'"))
+    (assert (= (listable-count (ref settings)) 1))
+    (unwrap-ok (run-batch
+                 (ref connection)
+                 "UPDATE decisions SET read_at = '2026-03-04T00:00:00Z'"))
+    (assert (= (listable-count (ref settings)) 0))))

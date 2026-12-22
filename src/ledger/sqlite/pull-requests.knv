@@ -1,12 +1,12 @@
 (module
   "Reads and writes the `pull_requests` table, each pull request with its reviews and review sessions.")
 
-(use collections/lists appended)
-(use ledger/sqlite/values int->sql text->sql)
-(use ledger/model design-gate roadmap-id)
+(use collections/lists appended group-of grouped-by)
+(use ledger/sqlite/values int->sql sql-value text->sql)
+(use ledger/model design-gate item-id roadmap-id)
 
 (use ledger/model/pull-requests ->design-terms ->head
-                                ->pull-request
+                                ->pull-request design-terms
                                 number->pr-number
                                 pull-request review
                                 review-session)
@@ -15,21 +15,26 @@
                               execute query)
 
 (use ledger/sqlite/rows int-cell rows->values text-cell)
-(use ledger/sqlite/reviews all-reviews)
-(use ledger/sqlite/review-sessions all-review-sessions)
-(use ledger/sqlite/design-terms design-terms-for)
 (use ledger/model/item-ids text->item-id)
 (use ledger/model/items text->timestamp)
+(use ledger/sqlite/reviews reviews-in)
+(use ledger/sqlite/review-sessions review-sessions-in)
+(use ledger/sqlite/design-terms all-design-terms terms-of)
+(use ledger/sqlite/item-filter item-condition item-filter)
 
-(export all-pull-requests insert-pull-request
+(export insert-pull-request pull-requests-in
         roadmap-pull-requests update-pull-request-head)
 
 (def pull-request-columns
   "SELECT item_id, number, head_sha, opened_at FROM pull_requests")
 
-(defn all-pull-requests (connection)
-  (pull-requests-matching connection
-                          (str pull-request-columns " ORDER BY number")
+(type pull-requests-in
+  (fn ((ref connection) item-filter)
+    (result (vec pull-request) database-error)))
+
+(defn pull-requests-in (connection filter)
+  (pull-requests-matching connection filter
+                          (str " WHERE " (item-condition filter "item_id"))
                           (vec)))
 
 (type roadmap-pull-requests
@@ -37,9 +42,8 @@
     (result (vec pull-request) database-error)))
 
 (defn roadmap-pull-requests (connection roadmap)
-  (pull-requests-matching connection
-                          (str pull-request-columns
-                               " WHERE roadmap_id = ?1 ORDER BY number")
+  (pull-requests-matching connection item-filter/every-item
+                          (str " WHERE roadmap_id = ?1")
                           (vec (text->sql (as-str (:value roadmap))))))
 
 (type insert-pull-request
@@ -60,28 +64,53 @@
            (ref (vec (text->sql (as-str (:value (:item pull-request))))
                      (text->sql (as-str (:sha (:head pull-request))))))))
 
-(defn pull-requests-matching (connection sql parameters)
-  (let-try (rows (query connection (as-str sql) (ref parameters))
-            pull-requests (rows->values (ref rows) row->pull-request)
-            reviews (all-reviews connection)
-            sessions (all-review-sessions connection))
-    (with-design-terms connection
-                       (collect (map (iter pull-requests)
-                                  (fn (pull-request)
-                                    (with-reviews pull-request
-                                                  (ref reviews)
-                                                  (ref sessions))))))))
-
-(type with-design-terms
-  (fn ((ref connection) (vec pull-request))
+(type pull-requests-matching
+  (fn ((ref connection) item-filter string (vec sql-value))
     (result (vec pull-request) database-error)))
 
-(defn with-design-terms (connection pull-requests)
+(defn pull-requests-matching (connection filter condition parameters)
+  (let-try (rows (query connection
+                        (as-str (str pull-request-columns
+                                     condition
+                                     " ORDER BY number"))
+                        (ref parameters))
+            pull-requests (rows->values (ref rows) row->pull-request)
+            reviews (reviews-in connection filter)
+            sessions (review-sessions-in connection filter)
+            terms (all-design-terms connection))
+    (let (reviews-by-item (grouped-by (ref reviews) reviewed-item)
+          sessions-by-item (grouped-by (ref sessions) session-item))
+      (with-design-terms (ref terms)
+                         (collect (map (iter pull-requests)
+                                    (fn (pull-request)
+                                      (with-reviews pull-request
+                                                    (ref reviews-by-item)
+                                                    (ref
+                                                      sessions-by-item)))))))))
+
+(type reviewed-item
+  (fn ((ref review)) item-id))
+
+(defn reviewed-item (review)
+  (clone (:item review)))
+
+(type session-item
+  (fn ((ref review-session)) item-id))
+
+(defn session-item (session)
+  (clone (:item session)))
+
+(type with-design-terms
+  (fn ((ref (hash-map item-id design-terms))
+       (vec pull-request))
+    (result (vec pull-request) database-error)))
+
+(defn with-design-terms (terms-by-item pull-requests)
   (loop (index 0
          loaded (vec))
     (if (< index (len pull-requests))
-      (let-try (terms (design-terms-for connection
-                                        (ref (:item (at pull-requests index)))))
+      (let-try (terms (terms-of terms-by-item
+                                (ref (:item (at pull-requests index)))))
         (recur (inc index)
                (appended loaded
                          (assoc (clone (at pull-requests index))
@@ -90,22 +119,14 @@
 
 (type with-reviews
   (fn ((ref pull-request)
-       (ref (vec review))
-       (ref (vec review-session)))
+       (ref (hash-map item-id (vec review)))
+       (ref (hash-map item-id (vec review-session))))
     pull-request))
 
 (defn with-reviews (pull-request reviews sessions)
   (assoc (clone pull-request)
-         :reviews (collect (map (filter (iter reviews)
-                                  (fn (review)
-                                    (= (ref (:item review))
-                                       (ref (:item pull-request)))))
-                                clone))
-         :review-sessions (collect (map (filter (iter sessions)
-                                          (fn (session)
-                                            (= (ref (:item session))
-                                               (ref (:item pull-request)))))
-                                        clone))))
+         :reviews (group-of reviews (ref (:item pull-request)))
+         :review-sessions (group-of sessions (ref (:item pull-request)))))
 
 (defn row->pull-request (row)
   (let-try (item (text-cell row 0)
