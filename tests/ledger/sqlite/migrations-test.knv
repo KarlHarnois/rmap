@@ -63,6 +63,15 @@ INSERT INTO items (id, roadmap_id, title, kind, status, claimed_by, created_at) 
   ('rm-0002', 'rm-0001', 'older', 'build', 'dispatched', 's1', '2026-01-02T00:00:00Z'),
   ('rm-0003', 'rm-0001', 'newer', 'build', 'dispatched', 's1', '2026-01-03T00:00:00Z');")
 
+(def version-thirty-four-rows
+  "BEGIN;
+INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
+INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-0002', 'rm-0001', 'b', 'build', 'fixing', 't');
+INSERT INTO sessions (name, item_id, kind, started_at) VALUES ('s1', 'rm-0002', 'work', 't');
+INSERT INTO fix_requests (id, item_id, head_sha, instructions, requested_by, created_at, read_session_id, read_at) VALUES
+  (4, 'rm-0002', 'abc', 'Sort first.', 'm1', 't1', 1, 't2');
+COMMIT;")
+
 (def version-seven-rows
   "INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', '2026-01-01T00:00:00Z');
 INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES
@@ -340,6 +349,15 @@ INSERT INTO reports (id, item_id, session_id, kind, body, created_at, read_at) V
                         (migrations-through 28)
                         no-repository))
     (unwrap-ok (run-batch (ref connection) version-twenty-eight-rows))
+    (unwrap-ok (migrate (ref connection) (migration-sources) no-repository))
+    connection))
+
+(defn upgraded-from-version-thirty-four (name)
+  (let (connection (opened name))
+    (unwrap-ok (migrate (ref connection)
+                        (migrations-through 34)
+                        no-repository))
+    (unwrap-ok (run-batch (ref connection) version-thirty-four-rows))
     (unwrap-ok (migrate (ref connection) (migration-sources) no-repository))
     connection))
 
@@ -1106,3 +1124,25 @@ INSERT INTO external_blockers (id, item_id, text, created_at, created_by, cleare
     (assert (= (row-count (ref connection)
                           "external_blockers WHERE id = 'rm-0003' AND item_id = 'rm-0002' AND text = 'vendor key' AND created_at = '2026-01-01T00:00:00.000Z' AND created_by = 'karl' AND cleared_at = '2026-01-02T00:00:00.000Z' AND cleared_by = 'mgr' AND clear_note = 'arrived' AND checked_by = 'manager' AND check_after = created_at")
                1))))
+
+(deftest the-fix-request-findings-migration-keeps-each-request-with-no-findings
+  (let (connection (upgraded-from-version-thirty-four
+                     "fix-request-findings-keep"))
+    (assert (= (row-count (ref connection)
+                          "fix_requests WHERE id = 4 AND instructions = 'Sort first.' AND read_session_id = 1 AND read_at = 't2'")
+               1))
+    (assert (= (row-count (ref connection) "fix_request_findings") 0))))
+
+(deftest the-fix-request-findings-migration-allows-blank-instructions
+  (let (connection (upgraded-from-version-thirty-four
+                     "fix-request-findings-blank"))
+    (assert (ok? (run-batch (ref connection)
+                            "INSERT INTO fix_requests (item_id, head_sha, instructions, requested_by, created_at) VALUES ('rm-0002', 'abc', '', 'm1', 't3');")))
+    (assert (= (row-count (ref connection) "fix_requests WHERE id = 5")
+               1))))
+
+(deftest a-fix-request-finding-needs-a-request-and-a-finding
+  (let (connection (upgraded-from-version-thirty-four
+                     "fix-request-findings-links"))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO fix_request_findings (fix_request_id, finding_id) VALUES (4, 9);")))))

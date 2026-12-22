@@ -1,13 +1,16 @@
 (module
-  "Holds a report or a fix request that waits on its body, and completes it into a ledger request once the body is known.")
+  "Holds a report or a fix request that waits on its body, and completes it into a ledger request once the body is known. A fix request reads its file as plain instructions or as the document that names findings.")
 
 (use ledger/api commit-sha item-id report-kind
                 report-operation request session)
 
 (use cli/documents document-source)
 
+(use cli/fix-document-json ->fix-document fix-document
+                           text->fix-document)
+
 (export ->pending-body body-owner body-subject pending-body
-        with-body)
+        with-body with-file-text)
 
 (defstruct pending-body
   :owner body-owner
@@ -28,6 +31,19 @@
     ((body-owner/report :item _) "report")
     ((body-owner/fix-request :item _) "fix request")))
 
+(type with-file-text
+  (fn (body-owner string) (result request string)))
+
+(defn with-file-text (owner text)
+  (match owner
+    ((body-owner/fix-request :item item
+                             :head head
+                             :requested-by requester)
+     (map-ok (text->fix-document (as-str text))
+       (fn (document)
+         (fix-request-of item head requester document))))
+    (report (ok (with-body report text)))))
+
 (type with-body (fn (body-owner string) request))
 
 (defn with-body (owner body)
@@ -46,7 +62,16 @@
     ((body-owner/fix-request :item item
                              :head head
                              :requested-by requester)
-     (request/request-fixes :item item
-                            :head head
-                            :instructions body
-                            :requested-by requester))))
+     (fix-request-of item head requester
+                     (->fix-document :instructions body :findings (vec))))))
+
+(type fix-request-of
+  (fn (item-id commit-sha (option session) fix-document)
+    request))
+
+(defn fix-request-of (item head requester document)
+  (request/request-fixes :item item
+                         :head head
+                         :instructions (clone (:instructions document))
+                         :findings (clone (:findings document))
+                         :requested-by requester))

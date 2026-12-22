@@ -2,7 +2,13 @@
                            criterion-result)
 
 (use ledger/model/fix-requests ->fix-reading)
-(use cli/fix-replies fix-read-text)
+(use cli/fix-replies fix-read-fields fix-read-text)
+(use json/value field json->int json->items object)
+
+(use ledger/model/findings ->filed-finding ->finding-id
+                           ->review-id finding-place)
+
+(use support/factories/findings a-finding)
 (use support/factories/criteria a-criterion-verdict)
 
 (use support/factories/fix-requests a-fix-request
@@ -15,10 +21,23 @@
                                             :verdict criterion-result/failed
                                             :note note))))
 
+(defn reading-with-a-finding ()
+  (->fix-reading
+    :request (assoc (a-fix-request)
+                    :instructions (str "")
+                    :findings (vec (->finding-id :value 1)))
+    :named-findings (vec (->filed-finding :review (->review-id :value 7)
+                                          :finding (assoc (a-finding)
+                                                          :place (finding-place/at-line
+                                                                   (str "src/x.knv")
+                                                                   12))))
+    :failed-criteria (vec)))
+
 (deftest a-read-shows-the-instructions-and-who-read-it
   (let (text (fix-read-text (ref (->fix-reading :request (read-by-session (a-fix-request)
                                                                           4
                                                                           "s1")
+                                                :named-findings (vec)
                                                 :failed-criteria (vec)))))
     (assert (contains? (clone text) "Handle an empty list."))
     (assert (contains? (clone text) "read by"))
@@ -27,6 +46,7 @@
 
 (deftest a-read-lists-each-failed-criterion-with-its-note
   (let (text (fix-read-text (ref (->fix-reading :request (a-fix-request)
+                                                :named-findings (vec)
                                                 :failed-criteria (vec (failed-status
                                                                         (some (str
                                                                                 "prints nothing"))))))))
@@ -35,6 +55,24 @@
 
 (deftest a-failed-criterion-without-a-note-shows-only-its-text
   (let (text (fix-read-text (ref (->fix-reading :request (a-fix-request)
+                                                :named-findings (vec)
                                                 :failed-criteria (vec (failed-status
                                                                         none))))))
     (assert (contains? (clone text) "2. WHEN empty, it SHALL print 0."))))
+
+(deftest a-read-shows-each-named-finding-with-its-review-and-place
+  (let (text (fix-read-text (ref (reading-with-a-finding))))
+    (assert (contains? (clone text) "Findings to fix:"))
+    (assert (every? (vec "7" "1" "blocking" "src/x.knv" "12" "a finding")
+              (fn (shown)
+                (contains? (as-str text) (deref shown)))))))
+
+(deftest a-read-gives-each-named-finding-with-its-review-in-json
+  (let (document (object (fix-read-fields (ref (reading-with-a-finding))))
+        findings (unwrap (json->items (ref (unwrap (field (ref document)
+                                                          "findings"))))))
+    (assert (= (len findings) 1))
+    (assert (= (json->int (ref (unwrap (field (at findings 0) "review_id"))))
+               (some 7)))
+    (assert (= (json->int (ref (unwrap (field (at findings 0) "line"))))
+               (some 12)))))

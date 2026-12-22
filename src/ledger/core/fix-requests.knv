@@ -6,11 +6,12 @@
 (use ledger/model/criteria criterion-result
                            criterion-verdict)
 
-(use ledger/model/pull-requests head pull-request)
+(use ledger/model/pull-requests head pull-request review)
 (use ledger/model/sessions session-id)
 
 (use ledger/model/fix-requests ->fix-reading fix-reading
-                               fix-request)
+                               fix-request
+                               fix-request-order)
 
 (use ledger/refusal fix-refusal refusal)
 (use ledger/core/move move)
@@ -19,7 +20,9 @@
 (use ledger/core/item-pull-requests present-pull-request)
 (use ledger/core/claims check-claimant)
 (use ledger/core/criterion-statuses criterion-statuses)
-(use ledger/model/references commit-sha)
+(use ledger/core/filed-findings named-findings)
+(use ledger/core/named-finding-checks check-named-findings)
+(use ledger/core/unanswered-findings check-none-unanswered)
 
 (export approved-fix-request fix-reading-of pending-request
         read-by? readable-request)
@@ -28,15 +31,19 @@
   (fn ((ref snapshot)
        (ref item)
        (ref (option pull-request))
-       (ref commit-sha)
-       (ref string))
+       (ref (vec review))
+       (ref fix-request-order))
     (result head refusal)))
 
-(defn approved-fix-request (snapshot item pull-request head instructions)
+(defn approved-fix-request (snapshot item pull-request reviews order)
   (let-try (_ (approved-move snapshot item move/request-fixes)
             present (present-pull-request item pull-request)
-            head (current-head (ref present) head)
-            _ (check-instructions instructions))
+            head (current-head (ref present)
+                               (ref (:head order)))
+            _ (check-not-empty order)
+            _ (check-named-findings item reviews (ref (:findings order)))
+            _ (check-none-unanswered (ref present)
+                                     (ref (:findings order))))
     (ok head)))
 
 (type readable-request
@@ -71,10 +78,11 @@
 (type fix-reading-of
   (fn ((ref item)
        (ref fix-request)
+       (ref (vec review))
        (ref (vec criterion-verdict)))
     fix-reading))
 
-(defn fix-reading-of (item request verdicts)
+(defn fix-reading-of (item request reviews verdicts)
   (let (head (some (clone (:head request)))
         on-head (-> (iter verdicts)
                     (filter (fn (verdict)
@@ -82,6 +90,8 @@
                     (map clone)
                     collect))
     (->fix-reading :request (clone request)
+                   :named-findings (named-findings reviews
+                                                   (ref (:findings request)))
                    :failed-criteria (-> (criterion-statuses item (ref on-head))
                                         iter
                                         (filter failed?)
@@ -97,11 +107,12 @@
 (defn newest-request (requests)
   (map-some (last requests) clone))
 
-(type check-instructions
-  (fn ((ref string))
+(type check-not-empty
+  (fn ((ref fix-request-order))
     (result unit refusal)))
 
-(defn check-instructions (instructions)
-  (if (empty? (trim instructions))
+(defn check-not-empty (order)
+  (if (and (empty? (trim (as-str (:instructions order))))
+           (empty? (:findings order)))
     (err (refusal/fix fix-refusal/fix-instructions-empty))
     (ok (do))))

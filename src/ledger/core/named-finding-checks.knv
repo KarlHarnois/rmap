@@ -1,0 +1,75 @@
+(module
+  "Decides whether each finding a fix request names is an open finding of its build, on a review that is not dismissed.")
+
+(use ledger/model item)
+(use ledger/model/findings finding finding-id)
+(use ledger/model/pull-requests review)
+
+(use ledger/core/located-findings located-finding
+                                  located-finding-of)
+
+(use ledger/refusal fix-refusal refusal)
+
+(export check-named-findings)
+
+(type check-named-findings
+  (fn ((ref item)
+       (ref (vec review))
+       (ref (vec finding-id)))
+    (result unit refusal)))
+
+(defn check-named-findings (item reviews ids)
+  (loop (index 0)
+    (if (< index (len ids))
+      (let-try (_ (check-named-finding item reviews (at ids index)))
+        (recur (inc index)))
+      (ok (do)))))
+
+(type check-named-finding
+  (fn ((ref item)
+       (ref (vec review))
+       (ref finding-id))
+    (result unit refusal)))
+
+(defn check-named-finding (item reviews id)
+  (let-try (located (located-finding-of reviews id)
+            _ (check-own-build item (ref located))
+            _ (check-review-stands (ref located)))
+    (check-undecided (ref (:finding located)))))
+
+(type check-own-build
+  (fn ((ref item) (ref located-finding))
+    (result unit refusal)))
+
+(defn check-own-build (item located)
+  (let (owner (ref (:item (:review located))))
+    (if (= owner (ref (:id item)))
+      (ok (do))
+      (refused (fix-refusal/finding-of-other-item (clone (:id (:finding
+                                                                located)))
+                                                  (clone owner))))))
+
+(type check-review-stands
+  (fn ((ref located-finding))
+    (result unit refusal)))
+
+(defn check-review-stands (located)
+  (if (none? (:dismissal (:review located)))
+    (ok (do))
+    (refused (fix-refusal/finding-of-dismissed-review (clone (:id (:finding
+                                                                    located)))
+                                                      (clone (:id (:review located)))))))
+
+(type check-undecided
+  (fn ((ref finding))
+    (result unit refusal)))
+
+(defn check-undecided (finding)
+  (match (ref (:outcome finding))
+    ((some outcome)
+     (refused (fix-refusal/finding-already-decided (clone (:id finding))
+                                                   (:kind outcome))))
+    (none (ok (do)))))
+
+(defn refused (refusal)
+  (err (refusal/fix refusal)))
