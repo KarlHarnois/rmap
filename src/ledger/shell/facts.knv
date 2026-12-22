@@ -1,106 +1,136 @@
 (module
-  "Loads the facts a read set names, one query for each of its rows.")
+  "Loads the facts a read set names, as they stand at one time, one query for each of its rows.")
 
-(use collections/lists appended joined)
-(use ledger/core/facts ->item-home facts no-facts)
+(use collections/lists option->vec)
+(use ledger/core/facts facts no-facts)
+
+(use ledger/core/gathered-facts with-decisions
+                                with-item-homes with-items
+                                with-pull-requests
+                                with-reports with-roadmaps
+                                with-rulings)
+
 (use ledger/core/read-set rows)
 (use ledger/failure failure)
-(use ledger/model decision-status item-id roadmap-id)
-(use ledger/model/decisions decision)
-(use ledger/model/references roadmap-name)
-(use ledger/sqlite/connection connection database-error)
+(use ledger/model timestamp)
+(use ledger/shell/decision-rows accepted-decisions)
 
-(use ledger/sqlite/decisions ->decision-filter
-                             decisions-matching)
+(use ledger/shell/item-rows home-of keyed-item keyed-lines
+                            keyed-worker)
 
-(use ledger/sqlite/roadmaps roadmap-named roadmap-of-item)
+(use ledger/sqlite/connection connection)
+(use ledger/sqlite/design-terms design-waivers-of)
+(use ledger/sqlite/fix-requests item-fix-requests)
+(use ledger/sqlite/item-filter item-filter)
+(use ledger/sqlite/live-sessions live-review-session)
+
+(use ledger/sqlite/pull-requests pull-request-beside
+                                 pull-requests-in)
+
+(use ledger/sqlite/roadmaps roadmap-named)
 
 (use ledger/sqlite/ruling-table ruling-with-id
                                 rulings-about)
 
+(use ledger/sqlite/report-queries next-report-id
+                                  report-with-id
+                                  reports-matching)
+
+(use ledger/operations/snapshot items-within)
+(use ledger/sqlite/proposals follow-ups-of)
+(use ledger/sqlite/decisions decision-with-id)
+(use ledger/sqlite/item-decisions decisions-raised-by)
+(use ledger/sqlite/fresh-ids fresh-ids-for)
+
 (export load-facts)
 
 (type load-facts
-  (fn ((ref connection) (vec rows))
+  (fn ((ref connection)
+       (vec rows)
+       (ref timestamp))
     (result facts failure)))
 
-(defn load-facts (connection read-set)
+(defn load-facts (connection read-set at)
   (loop (pending read-set
          loaded (no-facts))
     (if (empty? pending)
       (ok loaded)
       (let (rest pending
             next (remove-at! rest 0))
-        (let-try (more (with-rows connection loaded (ref next)))
+        (let-try (more (with-rows connection loaded (ref next) at))
           (recur rest more))))))
 
 (type with-rows
-  (fn ((ref connection) facts (ref rows))
+  (fn ((ref connection)
+       facts
+       (ref rows)
+       (ref timestamp))
     (result facts failure)))
 
-(defn with-rows (connection loaded rows)
+(defn with-rows (connection loaded rows at)
   (match rows
-    ((rows/item-home id) (with-item-home connection loaded id))
+    ((rows/item key)
+     (let-try (found (keyed-item connection key))
+       (ok (with-items loaded found))))
+    ((rows/item-home id)
+     (let-try (found (home-of connection id))
+       (ok (with-item-homes loaded found))))
+    ((rows/worker-session key)
+     (let-try (found (keyed-worker connection key))
+       (ok (assoc loaded :worker-sessions found))))
+    ((rows/review-session id)
+     (let-try (found (live-review-session connection id))
+       (ok (assoc loaded :review-sessions (option->vec found)))))
+    ((rows/pull-request-of id)
+     (let-try (found (pull-requests-in connection
+                                       (item-filter/named-items (vec (clone
+                                                                       id)))))
+       (ok (with-pull-requests loaded found))))
+    ((rows/pull-request-beside :item id :number number)
+     (let-try (found (pull-request-beside connection id number))
+       (ok (with-pull-requests loaded found))))
+    ((rows/design-waivers id)
+     (let-try (found (design-waivers-of connection id))
+       (ok (assoc loaded :design-waivers found))))
+    ((rows/fix-requests-of id)
+     (let-try (found (item-fix-requests connection id))
+       (ok (assoc loaded :fix-requests found))))
+    ((rows/notices-around key)
+     (let-try (found (keyed-lines connection key at))
+       (ok (assoc loaded :noticed-lines found))))
+    ((rows/report id)
+     (let-try (found (report-with-id connection id))
+       (ok (with-reports loaded (option->vec found)))))
+    ((rows/reports query)
+     (let-try (found (reports-matching connection query))
+       (ok (with-reports loaded found))))
+    (rows/next-report-id (let-try (id (next-report-id connection))
+                           (ok (assoc loaded :next-report id))))
     ((rows/roadmap name)
      (let-try (found (roadmap-named connection name))
-       (ok (assoc (clone loaded)
-                  :roadmaps (joined (clone (:roadmaps loaded))
-                                    (option->vec found))))))
+       (ok (with-roadmaps loaded (option->vec found)))))
     ((rows/ruling id)
      (let-try (found (ruling-with-id connection id))
-       (ok (assoc (clone loaded)
-                  :rulings (joined (clone (:rulings loaded))
-                                   (option->vec found))))))
+       (ok (with-rulings loaded (option->vec found)))))
     ((rows/rulings-about :roadmap roadmap :item item)
      (let-try (found (rulings-about connection roadmap item))
-       (ok (assoc (clone loaded)
-                  :rulings (joined (clone (:rulings loaded)) found)))))
+       (ok (with-rulings loaded found))))
+    ((rows/items-named ids)
+     (let-try (found (items-within connection
+                                   (ref (item-filter/named-items (clone ids)))))
+       (ok (with-items loaded found))))
+    ((rows/proposals-of id)
+     (let-try (found (follow-ups-of connection id))
+       (ok (assoc loaded :follow-ups found))))
+    ((rows/decisions-raised-by id)
+     (let-try (found (decisions-raised-by connection id))
+       (ok (with-decisions loaded found))))
+    ((rows/fresh-ids-for id)
+     (let-try (ids (fresh-ids-for connection id))
+       (ok (assoc loaded :fresh-ids ids))))
+    ((rows/decision id)
+     (let-try (found (decision-with-id connection id))
+       (ok (with-decisions loaded (option->vec found)))))
     ((rows/accepted-decisions roadmap)
      (let-try (found (accepted-decisions connection roadmap))
-       (ok (assoc (clone loaded)
-                  :decisions (joined (clone (:decisions loaded)) found)))))))
-
-(type with-item-home
-  (fn ((ref connection) facts (ref item-id))
-    (result facts failure)))
-
-(defn with-item-home (connection loaded id)
-  (let-try (found (roadmap-of-item connection id))
-    (match found
-      ((some roadmap)
-       (ok (assoc (clone loaded)
-                  :item-homes (appended (clone (:item-homes loaded))
-                                        (->item-home :item (clone id)
-                                                     :roadmap roadmap)))))
-      (none (ok loaded)))))
-
-(type accepted-decisions
-  (fn ((ref connection)
-       (ref (option roadmap-name)))
-    (result (vec decision) database-error)))
-
-(defn accepted-decisions (connection roadmap)
-  (match roadmap
-    ((some name)
-     (let-try (found (roadmap-named connection name))
-       (match found
-         ((some present)
-          (accepted-in connection
-                       (some (clone (:id present)))))
-         (none (ok (vec))))))
-    (none (accepted-in connection none))))
-
-(type accepted-in
-  (fn ((ref connection) (option roadmap-id))
-    (result (vec decision) database-error)))
-
-(defn accepted-in (connection roadmap-id)
-  (decisions-matching connection
-                      (ref (->decision-filter :roadmap-id roadmap-id
-                                              :status (some decision-status/accepted)
-                                              :item none))))
-
-(defn option->vec (found)
-  (match found
-    ((some value) (vec value))
-    (none (vec))))
+       (ok (with-decisions loaded found))))))

@@ -1,0 +1,123 @@
+(module
+  "Declares the rows that recording a report reads, and decides from them the move it makes, the pull request it opens or pushes to, the findings it folds and the review it ends.")
+
+(use collections/lists joined)
+(use ledger/core/applied-moves applied)
+(use ledger/core/claims claiming-session-id)
+(use ledger/core/decided ->decided decided)
+(use ledger/core/facts existing-home existing-item facts)
+(use ledger/core/item-pull-requests pull-request-of)
+(use ledger/core/pull-request-updates changed-pull-request)
+(use ledger/core/pull-request-views pull-request-view-of)
+(use ledger/core/pull-requests pr-change-of)
+(use ledger/core/read-set item-key rows)
+
+(use ledger/core/report-filings ->report-filing
+                                filing-changes
+                                report-filing)
+
+(use ledger/core/reports ->report-stamp approved-report
+                         stamped-report)
+
+(use ledger/model/events event-stamp)
+
+(use ledger/model/pull-requests ->design-terms
+                                number->pr-number)
+
+(use ledger/model/reports ->recorded-report recorded-report
+                          report-draft)
+
+(use ledger/refusal refusal)
+(use ledger/report-events item-reported)
+(use ledger/core/filed-pull-requests pull-request-left)
+
+(use ledger/core/report-consequences folds-in
+                                     review-ended-by)
+
+(export decide-new-report new-report-reads)
+
+(type new-report-reads
+  (fn ((ref report-draft)) (vec rows)))
+
+(defn new-report-reads (draft)
+  (let (id (ref (:item draft)))
+    (joined (vec (rows/item (item-key/named (clone id)))
+                 (rows/item-home (clone id))
+                 (rows/worker-session (item-key/named (clone id)))
+                 (rows/review-session (clone id))
+                 (rows/pull-request-of (clone id))
+                 (rows/design-waivers (clone id))
+                 (rows/fix-requests-of (clone id))
+                 (rows/notices-around (item-key/named (clone id)))
+                 rows/next-report-id)
+            (numbered-rows draft))))
+
+(type decide-new-report
+  (fn ((ref facts)
+       (ref report-draft)
+       (ref event-stamp))
+    (result (decided recorded-report) refusal)))
+
+(defn decide-new-report (facts draft stamp)
+  (let-try (item (existing-item facts (ref (:item draft)))
+            home (existing-home facts (ref (:item draft)))
+            move (approved-report (ref item)
+                                  (ref (:session draft))
+                                  (:kind draft)
+                                  (ref (:body draft)))
+            change (pr-change-of (ref item)
+                                 draft
+                                 (ref (:pull-requests facts)))
+            sender (claiming-session-id (ref item)
+                                        (ref (:session draft))
+                                        (ref (:worker-sessions facts))))
+    (let (at (ref (:at stamp))
+          update (changed-pull-request
+                   (pull-request-of (ref (:pull-requests facts))
+                                    (ref (:id item)))
+                   (ref item)
+                   change at
+                   (ref (->design-terms :gate (:design-gate (:roadmap home))
+                                        :waivers (clone (:design-waivers
+                                                          facts)))))
+          folds (folds-in facts
+                          (ref item)
+                          (ref update)
+                          (ref (:manager (:roadmap home))))
+          report (stamped-report (ref item)
+                                 (ref (:session draft))
+                                 (:kind draft)
+                                 (clone (:body draft))
+                                 (->report-stamp :id (clone (:next-report
+                                                              facts))
+                                                 :session-id sender
+                                                 :created-at (clone at))))
+      (ok (filed (->report-filing :applied (applied (ref item) move at)
+                                  :report report
+                                  :folds folds
+                                  :ended-review (review-ended-by facts
+                                                                 (ref update))
+                                  :update update))))))
+
+(type numbered-rows
+  (fn ((ref report-draft)) (vec rows)))
+
+(defn numbered-rows (draft)
+  (match (:pr draft)
+    ((some number)
+     (vec (rows/pull-request-beside :item (clone (:item draft))
+                                    :number (number->pr-number number))))
+    (none (vec))))
+
+(type filed
+  (fn (report-filing) (decided recorded-report)))
+
+(defn filed (filing)
+  (->decided :changes (filing-changes (ref filing))
+             :events (vec (item-reported (ref filing)))
+             :reply (->recorded-report
+                      :pull-request (map-some (pull-request-left (ref filing))
+                                      (fn (left)
+                                        (pull-request-view-of (ref left))))
+                      :report (clone (:report filing))
+                      :item (clone (:after (:applied filing))))))

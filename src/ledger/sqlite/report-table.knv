@@ -1,0 +1,63 @@
+(module
+  "Declares the `reports` table, turns each of its rows, with the name of the session that sent it, into a report.")
+
+(use ledger/core/columns cell)
+
+(use ledger/core/report-columns report-columns
+                                report-key-column)
+
+(use ledger/model/item-ids text->item-id text->roadmap-id
+                           text->session)
+
+(use ledger/model/items text->timestamp)
+(use ledger/model/reports ->report number->report-id report)
+(use ledger/model/sessions number->session-id)
+(use ledger/names report-kind-names)
+(use ledger/sqlite/connection database-error)
+
+(use ledger/sqlite/named-cells int-named name-named
+                               optional-text-named
+                               text-named)
+
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->derived-column ->table table)
+
+(export report-table)
+
+(type report-table
+  (fn () (table report)))
+
+(defn report-table ()
+  (->table :stored (->stored-table :name (str "reports")
+                                   :key (vec (report-key-column))
+                                   :columns (report-columns))
+           :derived (vec (->derived-column :name (str "roadmap_id")
+                                           :expression (str "(SELECT items.roadmap_id FROM items WHERE items.id = reports.item_id)"))
+                         (->derived-column :name (str "session")
+                                           :expression (str "(SELECT sessions.name FROM sessions WHERE sessions.id = reports.session_id)")))
+           :order (str "id")
+           :row->record row->report))
+
+(type row->report
+  (fn ((ref (vec (pair string cell))))
+    (result report database-error)))
+
+(defn row->report (cells)
+  (let-try (id (int-named cells "id")
+            item (text-named cells "item_id")
+            roadmap (text-named cells "roadmap_id")
+            session-id (int-named cells "session_id")
+            session (text-named cells "session")
+            kind (name-named cells "kind" report-kind-names)
+            body (text-named cells "body")
+            created-at (text-named cells "created_at")
+            read-at (optional-text-named cells "read_at"))
+    (ok (->report :id (number->report-id id)
+                  :item (text->item-id item)
+                  :roadmap-id (text->roadmap-id roadmap)
+                  :session-id (number->session-id session-id)
+                  :session (text->session session)
+                  :kind kind
+                  :body body
+                  :created-at (text->timestamp created-at)
+                  :read-at (map-some read-at text->timestamp)))))

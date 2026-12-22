@@ -1,122 +1,176 @@
-(use support/factories/sessions a-session-end)
-(use json/value copy-of field json->int json->items null?)
-(use ledger/model/findings ->finding-id)
-(use ledger/model kind status)
-(use ledger/model/sessions end-reason)
-(use ledger/model/reports report-kind)
+(use json/value json->source)
+(use ledger/core/applied-moves applied)
+(use ledger/core/decided ->edit)
+(use ledger/core/finding-folds ->finding-fold)
 (use ledger/core/move move)
+(use ledger/core/pull-request-updates changed-pull-request)
+(use ledger/core/pull-requests pr-change)
+(use ledger/core/report-filings ->report-filing)
 (use ledger/core/session-changes session-change)
-(use ledger/move-events ->applied-move)
+
+(use ledger/model ->roadmap-id ->timestamp kind session-kind
+                  status)
+
+(use ledger/model/events event-type)
+(use ledger/model/pull-requests ->head number->pr-number)
+(use ledger/model/reports report-kind)
+
+(use ledger/model/sessions ->live-session ->session-id
+                           end-reason)
+
 (use ledger/report-events item-reported report-read)
-(use ledger/names case-name)
-(use ledger/event-type-names event-type-names)
-(use support/items claimed work-item)
-(use support/payloads columns side side-int side-text)
+(use support/design-terms design-off-terms)
+(use support/factories/findings a-finding an-outcome)
+(use support/factories/pull-requests a-pull-request)
+(use support/factories/sessions a-session-end)
+(use support/items claimed id-of work-item)
+(use support/ledger session-named)
 (use support/reports read-report-on report-on)
+(use ledger/core/session-endings ->ended-review)
 
-(defn reported-payload (before after kind)
-  (let (applied (->applied-move :before before
-                                :after after
-                                :move (move/report kind)
-                                :session-change session-change/kept))
-    (copy-of (ref (:payload (item-reported (ref applied)
-                                           (ref (report-on 7 "rm-0001" kind))
-                                           (ref none)
-                                           (ref (vec))
-                                           (ref (vec))))))))
+(defn payload-source (draft)
+  (json->source (ref (:payload draft))))
 
-(defn research (status)
-  (claimed (work-item "rm-0001" kind/research status)))
+(defn plain-filing (report-kind)
+  (filing (claimed (work-item "rm-0001" kind/research status/dispatched))
+          report-kind none pr-change/unchanged))
 
-(defn finished-at ()
-  (session-change/ended (assoc (a-session-end) :reason end-reason/finished)))
+(defn build-filing (status report-kind existing change)
+  (filing (claimed (work-item "rm-0001" kind/build status))
+          report-kind existing change))
 
-(defn folded-ids (payload)
-  (collect (map (iter (unwrap (json->items (ref (unwrap (field payload
-                                                               "folded"))))))
-                (fn (id) (unwrap (json->int id))))))
+(defn filing (item report-kind existing change)
+  (->report-filing :applied (applied (ref item)
+                                     (move/report report-kind)
+                                     (ref (now)))
+                   :report (report-on 7 "rm-0001" report-kind)
+                   :update (changed-pull-request existing
+                                                 (ref item)
+                                                 change
+                                                 (ref (now))
+                                                 (ref (design-off-terms)))
+                   :folds (vec)
+                   :ended-review none))
+
+(defn new-head ()
+  (->head :sha (str "bbbb")))
+
+(defn now ()
+  (->timestamp :value (str "2026-01-02T00:00:00Z")))
+
+(defn live-review ()
+  (->live-session :id (->session-id :value 2)
+                  :session (session-named "r1")
+                  :item (id-of "rm-0001")
+                  :kind session-kind/review))
+
+(defn finding-numbered (id)
+  (let (finding (a-finding))
+    (assoc finding
+           :id (assoc (clone (:id finding)) :value id))))
+
+(defn read-draft (report-kind change)
+  (report-read (ref (claimed
+                      (work-item "rm-0001" kind/research status/reported)))
+               (ref (->edit :before (report-on 7 "rm-0001" report-kind)
+                            :after (read-report-on 7 "rm-0001" report-kind)))
+               (ref change)))
 
 (deftest a-done-report-records-every-report-column-and-the-status-move
-  (let (payload (reported-payload (research status/dispatched)
-                                  (research status/reported)
-                                  report-kind/done))
-    (assert (= (columns payload)
-               (vec (str "body")
-                    (str "created_at")
-                    (str "item_id")
-                    (str "read_at")
-                    (str "report_kind")
-                    (str "session_id")
-                    (str "status"))))
-    (for-each (vec "body" "created_at" "item_id" "read_at"
-                   "report_kind" "session_id")
-              (fn (column)
-                (assert (null? (ref (side (copy-of (ref payload))
-                                          column "old"))))))
-    (assert (null? (ref (side (copy-of (ref payload)) "read_at" "new"))))
-    (assert (= (side-text (copy-of (ref payload)) "report_kind" "new")
-               (some (str "done"))))
-    (assert (= (side-int (copy-of (ref payload)) "session_id" "new")
-               (some 1)))
-    (assert (= (side-text (copy-of (ref payload)) "status" "old")
-               (some (str "dispatched"))))
-    (assert (= (side-text (copy-of (ref payload)) "status" "new")
-               (some (str "reported"))))
-    (assert (= (json->int (ref (unwrap (field (ref payload) "report_id"))))
-               (some 7)))))
+  (assert
+    (= (payload-source (item-reported (ref (plain-filing report-kind/done))))
+       (str "{\"changes\":{\"body\":{\"new\":\"the findings\",\"old\":null},"
+            "\"created_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null},"
+            "\"item_id\":{\"new\":\"rm-0001\",\"old\":null},"
+            "\"read_at\":{\"new\":null,\"old\":null},"
+            "\"report_kind\":{\"new\":\"done\",\"old\":null},"
+            "\"session_id\":{\"new\":1,\"old\":null},"
+            "\"status\":{\"new\":\"reported\",\"old\":\"dispatched\"}},"
+            "\"folded\":[],\"report_id\":7}"))))
 
 (deftest a-question-records-the-report-without-a-status-change
-  (let (payload (reported-payload (research status/dispatched)
-                                  (research status/dispatched)
-                                  report-kind/question))
-    (assert (empty? (folded-ids (ref payload))))
-    (assert (not (contains? (columns payload) (str "status"))))
-    (assert (= (side-text payload "report_kind" "new")
-               (some (str "question"))))))
+  (assert (= (payload-source (item-reported (ref (plain-filing
+                                                   report-kind/question))))
+             (str
+               "{\"changes\":{\"body\":{\"new\":\"the findings\",\"old\":null},"
+               "\"created_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null},"
+               "\"item_id\":{\"new\":\"rm-0001\",\"old\":null},"
+               "\"read_at\":{\"new\":null,\"old\":null},"
+               "\"report_kind\":{\"new\":\"question\",\"old\":null},"
+               "\"session_id\":{\"new\":1,\"old\":null}},"
+               "\"folded\":[],\"report_id\":7}"))))
 
-(deftest the-reported-event-has-its-own-type-and-lists-what-it-folded
-  (let (applied (->applied-move :before (research status/dispatched)
-                                :after (research status/dispatched)
-                                :move (move/report report-kind/question)
-                                :session-change session-change/kept)
-        draft (item-reported (ref applied)
-                             (ref (report-on 7 "rm-0001" report-kind/question))
-                             (ref none)
-                             (ref (vec))
-                             (ref (vec (->finding-id :value 4)
-                                       (->finding-id :value 6)))))
-    (assert (= (folded-ids (ref (:payload draft)))
-               (vec 4 6)))
-    (assert (= (case-name event-type-names (:type draft))
-               "item-reported"))
-    (assert (= (:item-id draft)
-               (some (clone (:id (:after applied))))))))
+(deftest a-done-build-report-records-the-pull-request-it-opens
+  (let (opened (build-filing
+                 status/dispatched report-kind/done none
+                 (pr-change/opened (number->pr-number 12) (new-head)))
+        source (payload-source (item-reported (ref opened))))
+    (assert (contains? source
+                       "\"head_sha\":{\"new\":\"bbbb\",\"old\":null}"))
+    (assert (contains?
+              source
+              "\"opened_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null}"))
+    (assert (contains? source "\"pr_number\":{\"new\":12,\"old\":null}"))
+    (assert (contains?
+              source
+              "\"status\":{\"new\":\"in_review\",\"old\":\"dispatched\"}"))))
+
+(deftest a-fixed-report-records-the-new-head-the-ended-review-and-what-it-folded
+  (let (before (assoc (a-pull-request)
+                      :head (->head :sha (str "aaaa")))
+        pushed (assoc (build-filing status/fixing
+                                    report-kind/fixed
+                                    (some before)
+                                    (pr-change/pushed (new-head)))
+                      :folds (vec (->finding-fold :finding (finding-numbered 4)
+                                                  :outcome (an-outcome))
+                                  (->finding-fold :finding (finding-numbered 6)
+                                                  :outcome (an-outcome)))
+                      :ended-review (some (->ended-review :session (live-review)
+                                                          :end (assoc (a-session-end)
+                                                                      :reason end-reason/superseded
+                                                                      :at (now))))))
+    (assert (= (payload-source (item-reported (ref pushed)))
+               (str
+                 "{\"changes\":{\"body\":{\"new\":\"the findings\",\"old\":null},"
+                 "\"created_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null},"
+                 "\"end_reason\":{\"new\":\"superseded\",\"old\":null},"
+                 "\"ended_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null},"
+                 "\"head_sha\":{\"new\":\"bbbb\",\"old\":\"aaaa\"},"
+                 "\"item_id\":{\"new\":\"rm-0001\",\"old\":null},"
+                 "\"read_at\":{\"new\":null,\"old\":null},"
+                 "\"report_kind\":{\"new\":\"fixed\",\"old\":null},"
+                 "\"session_id\":{\"new\":1,\"old\":null},"
+                 "\"status\":{\"new\":\"in_review\",\"old\":\"fixing\"}},"
+                 "\"folded\":[4,6],\"report_id\":7}")))))
 
 (deftest reading-records-when-the-report-was-read
-  (let (draft (report-read (ref (research status/reported))
-                           (ref (read-report-on 7 "rm-0001"
-                                                report-kind/question))
-                           (ref session-change/kept))
-        payload (copy-of (ref (:payload draft))))
-    (assert (= (case-name event-type-names (:type draft)) "report-read"))
-    (assert (= (columns payload)
-               (vec (str "read_at"))))
-    (assert (null? (ref (side (copy-of (ref payload)) "read_at" "old"))))
-    (assert (= (side-text payload "read_at" "new")
-               (some (str "2026-01-03T00:00:00Z"))))))
+  (assert (= (payload-source (read-draft report-kind/question
+                                         session-change/kept))
+             (str "{\"changes\":{\"read_at\":{\"new\":\"2026-01-03T00:00:00Z\",\"old\":null}},\"report_id\":7}"))))
 
 (deftest reading-that-ends-the-session-records-the-session-columns
-  (let (draft (report-read (ref (research status/reported))
-                           (ref (read-report-on 7 "rm-0001" report-kind/done))
-                           (ref (finished-at)))
-        payload (copy-of (ref (:payload draft))))
-    (assert (= (columns payload)
-               (vec (str "end_reason")
-                    (str "ended_at")
-                    (str "read_at")
-                    (str "session"))))
-    (assert (= (side-text (copy-of (ref payload)) "session" "old")
-               (some (str "worker"))))
-    (assert (null? (ref (side (copy-of (ref payload)) "session" "new"))))
-    (assert (= (side-text payload "end_reason" "new")
-               (some (str "finished"))))))
+  (let (end (assoc (a-session-end)
+                   :reason end-reason/finished
+                   :at (now)))
+    (assert (= (payload-source (read-draft report-kind/done
+                                           (session-change/ended end)))
+               (str
+                 "{\"changes\":{\"end_reason\":{\"new\":\"finished\",\"old\":null},"
+                 "\"ended_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null},"
+                 "\"read_at\":{\"new\":\"2026-01-03T00:00:00Z\",\"old\":null},"
+                 "\"session\":{\"new\":null,\"old\":\"worker\"}},\"report_id\":7}")))))
+
+(deftest each-report-event-names-its-type-its-item-and-its-roadmap
+  (for-each (vec (pair (item-reported (ref (plain-filing report-kind/done)))
+                       event-type/item-reported)
+                 (pair (read-draft report-kind/done session-change/kept)
+                       event-type/report-read))
+            (fn (made)
+              (let (draft (ref (first made)))
+                (assert (= (:type draft) (second made)))
+                (assert (= (:item-id draft)
+                           (some (id-of "rm-0001"))))
+                (assert (= (:roadmap-id draft)
+                           (some (->roadmap-id :value (str "rm-road")))))
+                (assert (none? (:decision-id draft)))))))

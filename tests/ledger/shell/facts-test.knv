@@ -2,6 +2,15 @@
 (use ledger/core/read-set rows)
 (use ledger/operations/transaction connect)
 (use ledger/shell/facts load-facts)
+(use ledger/model/decisions decision-id-of)
+
+(use ledger/model/reports ->report-query report-kind
+                          report-reading)
+
+(use ledger/operations/decisions propose-decision)
+(use support/decisions proposal-in proposed-id)
+(use support/report-requests reported-by)
+(use support/item-moves claimed)
 (use support/item-drafts research research-in)
 
 (use support/ledger ledger-with-two-roadmaps
@@ -10,10 +19,19 @@
 (use support/items id-of)
 (use support/references roadmap-name-of)
 (use support/rulings added-ruling ruling-id-of)
+(use ledger/model ->timestamp)
+
+(defn raised-id (settings item)
+  (clone (decision-id-of (unwrap-ok (propose-decision settings
+                                                      (assoc (proposal-in
+                                                               roadmap-name)
+                                                             :item (some (clone item))))))))
 
 (defn facts-of (settings read-set)
   (unwrap-ok (load-facts (ref (unwrap-ok (connect settings)))
-                         read-set)))
+                         read-set
+                         (ref (->timestamp :value (str
+                                                    "2026-03-03T00:00:00Z"))))))
 
 (deftest an-empty-read-set-loads-nothing
   (let (settings (ledger-with-two-roadmaps "facts-none"))
@@ -75,3 +93,38 @@
                               (rows/accepted-decisions (some (roadmap-name-of
                                                                "nowhere")))))
                (no-facts)))))
+
+(deftest decisions-of-two-reads-are-loaded-side-by-side
+  (let (settings (ledger-with-two-roadmaps "facts-decisions-joined")
+        item (research (ref settings))
+        named (proposed-id (ref settings))
+        raised (raised-id (ref settings) (ref item))
+        loaded (facts-of (ref settings)
+                         (vec (rows/decision (clone named))
+                              (rows/decisions-raised-by item))))
+    (assert (= (collect (map (iter (:decisions loaded))
+                          (fn (decision)
+                            (clone (decision-id-of decision)))))
+               (vec named raised)))))
+
+(deftest reports-of-two-reads-are-loaded-side-by-side
+  (let (settings (ledger-with-two-roadmaps "facts-reports-joined")
+        reporting (claimed (ref settings)
+                           (research (ref settings)))
+        named (reported-by (ref settings)
+                           (ref reporting)
+                           report-kind/question)
+        other (claimed (ref settings)
+                       (research (ref settings)))
+        listed (reported-by (ref settings)
+                            (ref other)
+                            report-kind/question)
+        loaded (facts-of (ref settings)
+                         (vec (rows/report (clone named))
+                              (rows/reports
+                                (->report-query
+                                  :item (some other)
+                                  :reading report-reading/every-report)))))
+    (assert (= (collect (map (iter (:reports loaded))
+                          (fn (report) (clone (:id report)))))
+               (vec named listed)))))

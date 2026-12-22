@@ -1,0 +1,173 @@
+(use ledger/commands/proposals add-proposals list-proposals)
+(use ledger/core/read-tables tables-of)
+(use ledger/model ->item-id)
+(use ledger/model/decisions decision-id-of)
+
+(use ledger/model/follow-ups ->follow-up-decision
+                             ->proposal-submission
+                             proposal-link)
+
+(use ledger/operations/follow-ups new-proposal-reads
+                                  proposal-reads)
+
+(use ledger/operations/decisions propose-decision)
+(use support/decisions proposal-in)
+(use support/follow-ups draft with-draft-after)
+
+(use support/hidden-tables hide-tables-outside
+                           make-unreadable)
+
+(use support/item-drafts research)
+(use support/ledger roadmap-name)
+(use support/item-moves claimed)
+(use support/ledger scratch-ledger session-named)
+(use support/ledger-reads all-events refusal-code-of)
+
+(defn raised-decision (settings source)
+  (unwrap-ok (propose-decision settings
+                               (assoc (proposal-in roadmap-name)
+                                      :item (some (clone source))))))
+
+(defn linked-draft (id decision)
+  (assoc (draft id)
+         :linked-to (proposal-link/to-decision
+                      (->follow-up-decision
+                        :decision (clone (decision-id-of decision))
+                        :option (clone (:id (unwrap (first (:options
+                                                             decision)))))))))
+
+(defn recorded (settings source drafts)
+  (add-proposals settings
+                 (clone source)
+                 (session-named "manager")
+                 drafts))
+
+(defn listed (settings source)
+  (unwrap-ok (list-proposals settings (clone source))))
+
+(deftest proposals-read-back-in-the-order-they-were-given
+  (let (settings (scratch-ledger "proposals-order")
+        source (research (ref settings))
+        awaited (research (ref settings))
+        decision (raised-decision (ref settings) (ref source))
+        drafts (vec (assoc (draft "p2")
+                           :criteria (vec (str "b") (str "a")))
+                    (with-draft-after (ref (draft "p1"))
+                                      (ref (vec (str "p2")
+                                                (clone (:value awaited)))))
+                    (linked-draft "p0" (ref decision))))
+    (assert (= (unwrap-ok (recorded (ref settings)
+                                    (ref source)
+                                    (clone drafts)))
+               drafts))
+    (assert (= (listed (ref settings) (ref source))
+               drafts))))
+
+(deftest new-proposals-replace-the-ones-the-item-had
+  (let (settings (scratch-ledger "proposals-replaced")
+        source (research (ref settings))
+        other (research (ref settings)))
+    (unwrap-ok (recorded (ref settings)
+                         (ref other)
+                         (vec (draft "p1"))))
+    (unwrap-ok (recorded (ref settings)
+                         (ref source)
+                         (vec (draft "p1")
+                              (with-draft-after (ref (draft "p2"))
+                                                (ref (vec (str "p1")))))))
+    (unwrap-ok (recorded (ref settings)
+                         (ref source)
+                         (vec (draft "p2"))))
+    (assert (= (listed (ref settings) (ref source))
+               (vec (draft "p2"))))
+    (assert (= (listed (ref settings) (ref other))
+               (vec (draft "p1"))))))
+
+(deftest a-refused-submission-keeps-the-proposals-and-records-no-event
+  (let (settings (scratch-ledger "proposals-kept")
+        source (research (ref settings)))
+    (unwrap-ok (recorded (ref settings)
+                         (ref source)
+                         (vec (draft "p1"))))
+    (let (events (len (unwrap-ok (all-events (ref settings))))
+          refused (recorded (ref settings)
+                            (ref source)
+                            (vec (with-draft-after (ref (draft "p2"))
+                                                   (ref (vec (str
+                                                               "rm-ffff")))))))
+      (assert (= (refusal-code-of refused)
+                 (some (str "proposal-target-not-found"))))
+      (assert (= (listed (ref settings) (ref source))
+                 (vec (draft "p1"))))
+      (assert (= (len (unwrap-ok (all-events (ref settings))))
+                 events)))))
+
+(deftest a-proposal-links-only-to-a-decision-its-source-raised
+  (let (settings (scratch-ledger "proposals-links")
+        source (research (ref settings))
+        other (research (ref settings))
+        decision (raised-decision (ref settings) (ref other)))
+    (assert (= (refusal-code-of (recorded (ref settings)
+                                          (ref source)
+                                          (vec (linked-draft "p1"
+                                                             (ref decision)))))
+               (some (str "proposal-decision-not-raised"))))))
+
+(deftest an-unknown-source-is-refused
+  (let (settings (scratch-ledger "proposals-unknown")
+        unknown (->item-id :value (str "rm-ffff")))
+    (assert (= (refusal-code-of (list-proposals (ref settings) (clone unknown)))
+               (some (str "item-not-found"))))
+    (assert (= (refusal-code-of (recorded (ref settings)
+                                          (ref unknown)
+                                          (vec (draft "p1"))))
+               (some (str "item-not-found"))))))
+
+(deftest recording-proposals-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "proposals-reads-add")
+        source (claimed (ref settings)
+                        (research (ref settings)))
+        decision (raised-decision (ref settings) (ref source))
+        drafts (vec (draft "p1")
+                    (linked-draft "p2" (ref decision)))
+        submission (->proposal-submission :source (clone source)
+                                          :session (session-named "manager")
+                                          :proposals (clone drafts)))
+    (unwrap-ok (recorded (ref settings)
+                         (ref source)
+                         (vec (draft "p0"))))
+    (hide-tables-outside (ref settings)
+                         (ref (tables-of (ref (new-proposal-reads (ref submission))))))
+    (assert (ok? (recorded (ref settings) (ref source) drafts)))))
+
+(deftest listing-proposals-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "proposals-reads-list")
+        source (research (ref settings)))
+    (unwrap-ok (recorded (ref settings)
+                         (ref source)
+                         (vec (draft "p1"))))
+    (hide-tables-outside (ref settings)
+                         (ref (tables-of (ref (proposal-reads (ref source))))))
+    (assert (= (len (listed (ref settings) (ref source)))
+               1))))
+
+(deftest hiding-the-proposals-fails-a-command-that-reads-them
+  (let (settings (scratch-ledger "proposals-reads-hidden")
+        source (research (ref settings)))
+    (hide-tables-outside (ref settings)
+                         (ref (vec (str "items") (str "roadmaps"))))
+    (assert (err? (list-proposals (ref settings) (clone source))))
+    (assert (err? (recorded (ref settings)
+                            (ref source)
+                            (vec (draft "p1")))))))
+
+(deftest recording-proposals-reads-no-other-item
+  (let (settings (scratch-ledger "proposals-rows")
+        source (research (ref settings))
+        other (research (ref settings)))
+    (make-unreadable (ref settings)
+                     "items" "title"
+                     (as-str (:value other)))
+    (assert (ok? (recorded (ref settings)
+                           (ref source)
+                           (vec (draft "p1")))))))

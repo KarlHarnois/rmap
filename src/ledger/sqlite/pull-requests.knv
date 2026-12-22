@@ -2,12 +2,12 @@
   "Reads and writes the `pull_requests` table, each pull request with its reviews and review sessions.")
 
 (use collections/lists appended group-of grouped-by)
-(use ledger/sqlite/values int->sql sql-value text->sql)
-(use ledger/model design-gate item-id roadmap-id)
+(use ledger/sqlite/values int->sql text->sql)
+(use ledger/model design-gate item-id)
 
 (use ledger/model/pull-requests ->design-terms ->head
                                 ->pull-request design-terms
-                                number->pr-number
+                                number->pr-number pr-number
                                 pull-request review
                                 review-session)
 
@@ -19,65 +19,45 @@
 (use ledger/model/items text->timestamp)
 (use ledger/sqlite/reviews reviews-in)
 (use ledger/sqlite/review-sessions review-sessions-in)
-(use ledger/sqlite/design-terms all-design-terms terms-of)
+(use ledger/sqlite/design-terms design-terms-in terms-of)
 (use ledger/sqlite/item-filter item-condition item-filter)
 
-(export insert-pull-request pull-requests-in
-        roadmap-pull-requests update-pull-request-head)
+(export pull-request-beside pull-requests-in
+        update-pull-request-head)
 
 (def pull-request-columns
   "SELECT item_id, number, head_sha, opened_at FROM pull_requests")
+
+(type pull-request-beside
+  (fn ((ref connection) (ref item-id) pr-number)
+    (result (vec pull-request) database-error)))
+
+(defn pull-request-beside (connection item number)
+  (let-try (rows (query connection
+                        "SELECT p.item_id FROM pull_requests p JOIN items i ON i.roadmap_id = p.roadmap_id WHERE i.id = ?1 AND p.number = ?2"
+                        (ref (vec (text->sql (as-str (:value item)))
+                                  (int->sql (:value number)))))
+            items (rows->values (ref rows)
+                    (fn (row)
+                      (map-ok (text-cell row 0) text->item-id))))
+    (pull-requests-in connection
+                      (item-filter/named-items items))))
 
 (type pull-requests-in
   (fn ((ref connection) item-filter)
     (result (vec pull-request) database-error)))
 
 (defn pull-requests-in (connection filter)
-  (pull-requests-matching connection filter
-                          (str " WHERE " (item-condition filter "item_id"))
-                          (vec)))
-
-(type roadmap-pull-requests
-  (fn ((ref connection) (ref roadmap-id))
-    (result (vec pull-request) database-error)))
-
-(defn roadmap-pull-requests (connection roadmap)
-  (pull-requests-matching connection item-filter/every-item
-                          (str " WHERE roadmap_id = ?1")
-                          (vec (text->sql (as-str (:value roadmap))))))
-
-(type insert-pull-request
-  (fn ((ref connection) (ref pull-request))
-    (result int database-error)))
-
-(defn insert-pull-request (connection pull-request)
-  (execute connection
-           "INSERT INTO pull_requests (item_id, roadmap_id, number, head_sha, opened_at) SELECT id, roadmap_id, ?2, ?3, ?4 FROM items WHERE id = ?1"
-           (ref (vec (text->sql (as-str (:value (:item pull-request))))
-                     (int->sql (:value (:pr-number pull-request)))
-                     (text->sql (as-str (:sha (:head pull-request))))
-                     (text->sql (as-str (:value (:opened-at pull-request))))))))
-
-(defn update-pull-request-head (connection pull-request)
-  (execute connection
-           "UPDATE pull_requests SET head_sha = ?2 WHERE item_id = ?1"
-           (ref (vec (text->sql (as-str (:value (:item pull-request))))
-                     (text->sql (as-str (:sha (:head pull-request))))))))
-
-(type pull-requests-matching
-  (fn ((ref connection) item-filter string (vec sql-value))
-    (result (vec pull-request) database-error)))
-
-(defn pull-requests-matching (connection filter condition parameters)
   (let-try (rows (query connection
                         (as-str (str pull-request-columns
-                                     condition
+                                     " WHERE "
+                                     (item-condition (ref filter) "item_id")
                                      " ORDER BY number"))
-                        (ref parameters))
+                        (ref (vec)))
             pull-requests (rows->values (ref rows) row->pull-request)
-            reviews (reviews-in connection filter)
-            sessions (review-sessions-in connection filter)
-            terms (all-design-terms connection))
+            reviews (reviews-in connection (clone filter))
+            sessions (review-sessions-in connection (clone filter))
+            terms (design-terms-in connection (ref filter)))
     (let (reviews-by-item (grouped-by (ref reviews) reviewed-item)
           sessions-by-item (grouped-by (ref sessions) session-item))
       (with-design-terms (ref terms)
@@ -87,6 +67,12 @@
                                                     (ref reviews-by-item)
                                                     (ref
                                                       sessions-by-item)))))))))
+
+(defn update-pull-request-head (connection pull-request)
+  (execute connection
+           "UPDATE pull_requests SET head_sha = ?2 WHERE item_id = ?1"
+           (ref (vec (text->sql (as-str (:value (:item pull-request))))
+                     (text->sql (as-str (:sha (:head pull-request))))))))
 
 (type reviewed-item
   (fn ((ref review)) item-id))

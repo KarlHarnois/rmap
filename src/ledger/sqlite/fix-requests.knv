@@ -10,12 +10,12 @@
                                fix-request-id
                                number->fix-request-id)
 
-(use ledger/sqlite/fix-request-findings all-named-findings
-                                        findings-named-by
+(use ledger/sqlite/fix-request-findings findings-named-by
                                         insert-named-findings
-                                        named-finding)
+                                        named-finding
+                                        named-findings-in)
 
-(use ledger/sqlite/values int->sql sql-value text->sql)
+(use ledger/sqlite/values int->sql text->sql)
 
 (use ledger/sqlite/connection connection database-error
                               execute query)
@@ -26,8 +26,9 @@
 (use ledger/model/references text->command-actor)
 (use ledger/model/item-ids text->item-id text->session)
 (use ledger/model/items text->timestamp)
+(use ledger/sqlite/item-filter item-condition item-filter)
 
-(export all-fix-requests insert-fix-request
+(export all-fix-requests fix-requests-in insert-fix-request
         item-fix-requests mark-fix-request-read
         next-fix-request-id)
 
@@ -35,15 +36,15 @@
   "SELECT f.id, f.item_id, f.head_sha, f.instructions, f.requested_by, f.created_at, f.read_session_id, s.name, f.read_at FROM fix_requests f LEFT JOIN sessions s ON s.id = f.read_session_id")
 
 (defn all-fix-requests (connection)
-  (requests-where connection "" (vec)))
+  (fix-requests-in connection (ref item-filter/every-item)))
 
 (type item-fix-requests
   (fn ((ref connection) (ref item-id))
     (result (vec fix-request) database-error)))
 
 (defn item-fix-requests (connection item)
-  (requests-where connection " WHERE f.item_id = ?1"
-                  (vec (text->sql (as-str (:value item))))))
+  (fix-requests-in connection
+                   (ref (item-filter/named-items (vec (clone item))))))
 
 (defn next-fix-request-id (connection)
   (let-try (rows (query connection
@@ -77,6 +78,23 @@
               (int->sql (:value (:session-id read)))
               (text->sql (as-str (:value (:at read))))))))
 
+(type fix-requests-in
+  (fn ((ref connection) (ref item-filter))
+    (result (vec fix-request) database-error)))
+
+(defn fix-requests-in (connection filter)
+  (let-try (rows (query connection
+                        (as-str (str selected-columns
+                                     " WHERE "
+                                     (item-condition filter "f.item_id")
+                                     " ORDER BY f.id"))
+                        (ref (vec)))
+            requests (rows->values (ref rows) row->fix-request)
+            named (named-findings-in connection filter))
+    (ok (collect (map (iter requests)
+                   (fn (request)
+                     (with-findings request (ref named))))))))
+
 (type insert-request-row
   (fn ((ref connection) (ref fix-request))
     (result int database-error)))
@@ -90,23 +108,6 @@
                      (text->sql (as-str (:instructions request)))
                      (text->sql (as-str (:name (:requested-by request))))
                      (text->sql (as-str (:value (:created-at request))))))))
-
-(type requests-where
-  (fn ((ref connection)
-       (ref str)
-       (vec sql-value))
-    (result (vec fix-request) database-error)))
-
-(defn requests-where (connection condition values)
-  (let-try (rows (query connection
-                        (as-str
-                          (str selected-columns condition " ORDER BY f.id"))
-                        (ref values))
-            requests (rows->values (ref rows) row->fix-request)
-            named (all-named-findings connection))
-    (ok (collect (map (iter requests)
-                   (fn (request)
-                     (with-findings request (ref named))))))))
 
 (type with-findings
   (fn ((ref fix-request)

@@ -1,23 +1,14 @@
 (module
-  "Works out and writes what a report does to its build's pull request, and reads an item's pull request with its reviews.")
+  "Reads an item's pull request with its reviews, and writes the head a push gives it.")
 
-(use ledger/model item item-id timestamp)
-(use ledger/model/reports report-draft)
+(use ledger/model item-id)
 (use ledger/model/pull-requests pull-request)
 (use ledger/refusal refusal)
 (use ledger/pull-request-refusals pull-request-refusal)
-
-(use ledger/core/pull-requests pr-change pr-change-of
-                               pull-request-after)
-
 (use ledger/core/item-pull-requests pull-request-of)
 (use ledger/core/snapshot existing)
-(use ledger/pull-request-events pr-change-columns)
-(use ledger/sqlite/design-terms design-terms-for)
 
-(use ledger/sqlite/pull-requests insert-pull-request
-                                 pull-requests-in
-                                 roadmap-pull-requests
+(use ledger/sqlite/pull-requests pull-requests-in
                                  update-pull-request-head)
 
 (use ledger/sqlite/connection connection database-error)
@@ -25,16 +16,10 @@
 (use ledger/failure failure)
 (use ledger/sqlite/item-filter item-filter)
 (use ledger/operations/snapshot load-snapshot)
+(use ledger/core/pull-request-updates pull-request-update)
 
-(export changed-pull-request pull-request-for
-        pull-request-update pull-request-update-columns
-        show-pull-request write-pull-request-update)
-
-(defstruct pull-request-update
-  :prior (option pull-request)
-  :change pr-change
-  :updated (option pull-request)
-  :at timestamp)
+(export pull-request-for show-pull-request
+        write-pushed-head)
 
 (defn show-pull-request (settings id)
   (in-read-transaction settings
@@ -46,56 +31,13 @@
   (let-try (pull-requests (pull-requests-in connection item-filter/every-item))
     (ok (pull-request-of (ref pull-requests) id))))
 
-(type pull-request-update
-  (fn ((ref connection)
-       (ref item)
-       (ref report-draft)
-       (ref timestamp))
-    (result pull-request-update failure)))
+(type write-pushed-head
+  (fn ((ref connection) (ref pull-request-update))
+    (result int database-error)))
 
-(defn pull-request-update (connection item request now)
-  (let-try (pull-requests (roadmap-pull-requests connection
-                                                 (ref (:roadmap-id item)))
-            change (pr-change-of item request (ref pull-requests))
-            terms (design-terms-for connection (ref (:id item))))
-    (ok (changed-pull-request (pull-request-of (ref pull-requests)
-                                               (ref (:id item)))
-                              item change now
-                              (ref terms)))))
-
-(defn changed-pull-request (before item change now terms)
-  (->pull-request-update :updated (pull-request-after (ref before)
-                                                      item
-                                                      (ref change)
-                                                      now
-                                                      terms)
-                         :prior before
-                         :change change
-                         :at (clone now)))
-
-(defn write-pull-request-update (connection update)
-  (match (:change update)
-    (unchanged (ok 0))
-    ((opened _ _)
-     (write-after connection update insert-pull-request))
-    ((pushed _)
-     (write-after connection update update-pull-request-head))))
-
-(defn pull-request-update-columns (update)
-  (pr-change-columns (ref (:prior update))
-                     (ref (:change update))
-                     (ref (:at update))))
-
-(type write-after
-  (fn ((ref connection)
-       (ref pull-request-update)
-       (fn ((ref connection) (ref pull-request))
-         (result int database-error)))
-    (result int failure)))
-
-(defn write-after (connection update write)
-  (match (:updated update)
-    ((some after) (ok (try (write connection after))))
+(defn write-pushed-head (connection update)
+  (match (ref (:updated update))
+    ((some after) (update-pull-request-head connection after))
     (none (ok 0))))
 
 (type existing-pull-request

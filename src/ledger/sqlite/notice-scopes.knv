@@ -1,0 +1,89 @@
+(module
+  "Finds the items and decisions with a notice whose lines in rmap next a write to one item can change, and the items those lines are read from.")
+
+(use ledger/core/notice-lines notice-subject)
+(use ledger/model item-id)
+(use ledger/model/item-ids item-id->text text->item-id)
+
+(use ledger/sqlite/connection connection database-error
+                              query)
+
+(use ledger/sqlite/name-lists quoted-names)
+(use ledger/sqlite/rows rows->values text-cell)
+(use ledger/sqlite/values text->sql)
+(use collections/lists joined)
+
+(use ledger/model/decision-ids decision-id decision-id->text
+                               text->decision-id)
+
+(export items-behind noticed-around)
+
+(def item-and-its-epics
+  "WITH RECURSIVE above(id) AS (SELECT ?1 UNION SELECT i.parent_id FROM items i JOIN above ON i.id = above.id WHERE i.parent_id IS NOT NULL) ")
+
+(def noticed-items
+  "SELECT DISTINCT item_id FROM item_notices WHERE item_id = ?1 OR item_id IN (SELECT item_id FROM deps WHERE type = 'blocks' AND on_id IN (SELECT id FROM above)) ORDER BY item_id")
+
+(def noticed-decisions
+  "SELECT DISTINCT decision_id FROM decision_notices WHERE decision_id IN (SELECT id FROM decisions WHERE item_id = ?1) OR decision_id IN (SELECT decision_id FROM decision_blocks WHERE item_id IN (SELECT id FROM above)) ORDER BY decision_id")
+
+(type noticed-around
+  (fn ((ref connection) (ref item-id))
+    (result (vec notice-subject) database-error)))
+
+(defn noticed-around (connection item)
+  (let-try (items (ids-around connection noticed-items item)
+            decisions (ids-around connection noticed-decisions item))
+    (ok (joined (collect (map (iter items)
+                           (fn (id)
+                             (notice-subject/item (text->item-id (clone id))))))
+                (collect (map (iter decisions)
+                           (fn (id)
+                             (notice-subject/decision (text->decision-id (clone id))))))))))
+
+(type items-behind
+  (fn ((ref connection)
+       (ref (vec item-id))
+       (ref (vec decision-id)))
+    (result (vec item-id) database-error)))
+
+(defn items-behind (connection items decisions)
+  (let-try (rows (query connection
+                        (as-str (items-behind-query
+                                  (as-str (quoted-names (ref (collect (map (iter
+                                                                             items)
+                                                                           item-id->text)))))
+                                  (as-str (quoted-names (ref (collect (map (iter
+                                                                             decisions)
+                                                                           decision-id->text)))))))
+                        (ref (vec))))
+    (rows->values (ref rows)
+      (fn (row)
+        (map-ok (text-cell row 0) text->item-id)))))
+
+(type ids-around
+  (fn ((ref connection)
+       (ref str)
+       (ref item-id))
+    (result (vec string) database-error)))
+
+(defn ids-around (connection noticed item)
+  (let-try (rows (query connection
+                        (as-str (str item-and-its-epics noticed))
+                        (ref (vec (text->sql (as-str (:value item)))))))
+    (rows->values (ref rows)
+      (fn (row) (text-cell row 0)))))
+
+(defn items-behind-query (items decisions)
+  (str
+    "WITH RECURSIVE listed(id) AS (SELECT id FROM items WHERE id IN "
+    items
+    " UNION SELECT parent_id FROM items WHERE parent_id IS NOT NULL AND id IN "
+    items
+    "), waited_on(id) AS (SELECT on_id FROM deps WHERE type = 'blocks' AND item_id IN (SELECT id FROM listed)"
+    " UNION SELECT item_id FROM decision_blocks WHERE decision_id IN "
+    decisions
+    " UNION SELECT item_id FROM decisions WHERE item_id IS NOT NULL AND id IN "
+    decisions
+    " UNION SELECT i.id FROM items i JOIN waited_on ON i.parent_id = waited_on.id)"
+    " SELECT id FROM listed UNION SELECT id FROM waited_on"))

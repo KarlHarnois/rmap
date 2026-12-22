@@ -1,138 +1,89 @@
 (module
-  "Records a session's report on its item with the move it makes, folds the findings a fixed report answers, and marks a report read, each in one transaction with its event.")
+  "Declares the rows that reading, listing and showing reports read, and decides what each gives from them.")
 
-(use ledger/model/reports ->recorded-report recorded-report
-                          report report-draft report-id)
+(use collections/lists appended joined)
 
-(use ledger/core/reports ->report-stamp approved-report
-                         check-unread marked-read
-                         read-session-change stamped-report)
+(use ledger/core/decided ->decided ->edit change decided
+                         edited-record nothing-changed)
 
-(use ledger/core/snapshot existing)
-(use ledger/report-events item-reported report-read)
+(use ledger/core/facts check-known existing-item facts
+                       live-worker-id)
 
-(use ledger/operations/move-writes applied write-move
-                                   write-session-change)
+(use ledger/core/read-set home-rows item-key rows)
 
-(use ledger/operations/review-sessions review-end-for-report)
-(use ledger/operations/finding-folds fold-fixed-findings)
+(use ledger/core/reports check-unread existing-report
+                         marked-read read-session-change)
 
-(use ledger/operations/pull-requests pull-request-for
-                                     pull-request-update
-                                     pull-request-update-columns
-                                     write-pull-request-update)
+(use ledger/core/session-endings session-ended-changes)
+(use ledger/model/events event-stamp)
+(use ledger/model/reports report report-id report-query)
+(use ledger/refusal refusal)
+(use ledger/report-events report-read)
 
-(use ledger/operations/lookups existing-report)
-(use ledger/operations/managers manager-of)
-(use ledger/operations/claims claimant-id)
+(export decide-report-list decide-report-read
+        decide-shown-report read-report-reads
+        report-list-reads report-reads)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   resolved-settings
-                                   transaction)
+(type report-reads
+  (fn ((ref report-id)) (vec rows)))
 
-(use ledger/sqlite/reports insert-report mark-read
-                           next-report-id)
+(defn report-reads (id)
+  (vec (rows/report (clone id))))
 
-(use ledger/sqlite/sessions live-session-id)
-(use ledger/failure failure)
-(use ledger/core/pull-request-views pull-request-view-of)
+(type decide-shown-report
+  (fn ((ref facts) (ref report-id))
+    (result (decided report) refusal)))
 
-(export read-report record-report)
+(defn decide-shown-report (facts id)
+  (map-ok (existing-report (ref (:reports facts)) id)
+          nothing-changed))
 
-(type record-report
-  (fn ((ref resolved-settings) report-draft)
-    (result recorded-report failure)))
+(type report-list-reads
+  (fn ((ref report-query)) (vec rows)))
 
-(defn record-report (settings request)
-  (in-transaction settings
-    (fn (transaction)
-      (store-report transaction (ref request)))))
+(defn report-list-reads (query)
+  (appended (home-rows (ref (:item query)))
+            (rows/reports (clone query))))
 
-(defn read-report (settings id)
-  (in-transaction settings
-    (fn (transaction)
-      (store-read transaction (ref id)))))
+(type decide-report-list
+  (fn ((ref facts) (ref report-query))
+    (result (decided (vec report)) refusal)))
 
-(type store-report
-  (fn ((ref transaction) (ref report-draft))
-    (result recorded-report failure)))
+(defn decide-report-list (facts query)
+  (let-try (_ (check-known facts (ref (:item query))))
+    (ok (nothing-changed (clone (:reports facts))))))
 
-(defn store-report (transaction request)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              item (existing (ref snapshot)
-                             (ref (:item request)))
-              manager (manager-of (ref snapshot) (ref item))
-              move (approved-report (ref snapshot)
-                                    (ref item)
-                                    (ref (:session request))
-                                    (:kind request)
-                                    (ref (:body request)))
-              update (pull-request-update connection
-                                          (ref item)
-                                          request
-                                          (ref (now transaction)))
-              review-end (review-end-for-report connection
-                                                (ref item)
-                                                (ref update)
-                                                (now transaction))
-              session-id (claimant-id connection (ref item))
-              id (next-report-id connection))
-      (let (applied (applied (ref item) move (now transaction))
-            report (stamped-report (ref item)
-                                   (ref (:session request))
-                                   (:kind request)
-                                   (clone (:body request))
-                                   (->report-stamp :id id
-                                                   :session-id session-id
-                                                   :created-at (now
-                                                                 transaction))))
-        (let-try (_ (write-move transaction (ref applied))
-                  _ (insert-report connection (ref report))
-                  _ (write-pull-request-update connection (ref update))
-                  folded (fold-fixed-findings transaction
-                                              (ref item)
-                                              (ref (:change update))
-                                              (ref manager))
-                  pull-request (pull-request-for connection (ref (:id item)))
-                  _ (record transaction
-                            (item-reported (ref applied)
-                                           (ref report)
-                                           (ref review-end)
-                                           (ref (pull-request-update-columns (ref
-                                                                               update)))
-                                           (ref folded))))
-          (ok (->recorded-report :report report
-                                 :item (clone (:after applied))
-                                 :pull-request (map-some pull-request
-                                                 (fn (updated)
-                                                   (pull-request-view-of (ref updated)))))))))))
+(type read-report-reads
+  (fn ((ref report-id)) (vec rows)))
 
-(type store-read
-  (fn ((ref transaction) (ref report-id))
-    (result report failure)))
+(defn read-report-reads (id)
+  (vec (rows/report (clone id))
+       (rows/item (item-key/of-report (clone id)))
+       (rows/worker-session (item-key/of-report (clone id)))
+       (rows/notices-around (item-key/of-report (clone id)))))
 
-(defn store-read (transaction id)
-  (let (connection (ref (:connection transaction))
-        now (now transaction))
-    (let-try (before (existing-report connection id)
-              _ (check-unread (ref before))
-              snapshot (current-snapshot transaction)
-              item (existing (ref snapshot)
-                             (ref (:item before)))
-              live (live-session-id connection (ref (:id item))))
-      (let (report (marked-read (ref before) (ref now))
-            change (read-session-change (ref report)
-                                        (ref item)
-                                        (ref live)
-                                        (ref now)))
-        (let-try (_ (mark-read connection (ref report))
-                  _ (write-session-change connection
-                                          (ref (:id item))
-                                          (ref change))
-                  _ (record transaction
-                            (report-read (ref item)
-                                         (ref report)
-                                         (ref change))))
-          (ok report))))))
+(type decide-report-read
+  (fn ((ref facts)
+       (ref report-id)
+       (ref event-stamp))
+    (result (decided report) refusal)))
+
+(defn decide-report-read (facts id stamp)
+  (let-try (before (existing-report (ref (:reports facts)) id)
+            _ (check-unread (ref before))
+            item (existing-item facts (ref (:item before))))
+    (let (live (live-worker-id facts)
+          after (marked-read (ref before)
+                             (ref (:at stamp)))
+          ending (read-session-change (ref after)
+                                      (ref item)
+                                      (ref live)
+                                      (ref (:at stamp)))
+          edit (->edit :before before :after (clone after)))
+      (ok (->decided
+            :events (vec (report-read (ref item)
+                                      (ref edit)
+                                      (ref ending)))
+            :changes (joined (vec (change/update (edited-record/report edit)))
+                             (session-ended-changes (ref live) (ref ending)))
+            :reply after)))))

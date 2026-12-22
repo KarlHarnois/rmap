@@ -1,0 +1,51 @@
+(module
+  "Closes an item in one transaction: a research or design item from the rows of its read set, any other from the snapshot of the whole ledger.")
+
+(use ledger/core/transitions reporting-kinds)
+(use ledger/failure failure)
+(use ledger/model item item-id kind)
+
+(use ledger/operations/item-closes decide-item-close
+                                   item-close-reads)
+
+(use ledger/operations/moves close-in)
+
+(use ledger/operations/transaction begun resolved-settings
+                                   run-begun run-whole)
+
+(use ledger/shell/runs decided-reply)
+(use ledger/sqlite/connection begin connection)
+(use ledger/sqlite/item-kinds kind-of-item)
+
+(export close-item)
+
+(type close-item
+  (fn ((ref resolved-settings) item-id)
+    (result item failure)))
+
+(defn close-item (settings id)
+  (let-try (connection (begun settings begin)
+            kind (kind-of-item (ref connection) (ref id)))
+    (if (closes-from-rows? kind)
+      (close-from-rows settings connection (ref id))
+      (run-whole settings connection
+        (fn (transaction)
+          (close-in transaction (ref id)))))))
+
+(type closes-from-rows?
+  (fn ((option kind)) bool))
+
+(defn closes-from-rows? (kind)
+  (match kind
+    ((some present) (contains? (reporting-kinds) present))
+    (none true)))
+
+(type close-from-rows
+  (fn ((ref resolved-settings) connection (ref item-id))
+    (result item failure)))
+
+(defn close-from-rows (settings connection id)
+  (run-begun settings connection none
+    (fn (transaction)
+      (decided-reply transaction (item-close-reads id)
+        (fn (facts stamp) (decide-item-close facts id stamp))))))

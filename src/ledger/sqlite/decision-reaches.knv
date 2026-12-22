@@ -1,0 +1,111 @@
+(module
+  "Reads which items each decision reaches: the item that raised it and the items it blocks.")
+
+(use ledger/sqlite/values text->sql)
+
+(use ledger/model ->decision-reach decision-id
+                  decision-reach item-id)
+
+(use ledger/names decision-status-names)
+(use ledger/model/decisions decision)
+
+(use ledger/sqlite/connection connection database-error
+                              query)
+
+(use ledger/sqlite/rows named-cell optional-text-cell
+                        rows->values text-cell)
+
+(use ledger/model/decision-ids text->decision-id)
+(use ledger/model/item-ids text->item-id)
+(use collections/lists group-of grouped-by)
+
+(use ledger/sqlite/touched-rows touched-part
+                                touched-rows-of)
+
+(use ledger/sqlite/item-filter item-condition item-filter)
+
+(export reaches-in reaches-raised-by touched-reaches)
+
+(def reach-columns
+  "SELECT d.id, d.status, d.item_id FROM decisions d")
+
+(def reach-blocks
+  "SELECT b.decision_id, b.item_id FROM decision_blocks b JOIN decisions d ON d.id = b.decision_id")
+
+(def raised-reach-clause " WHERE d.item_id = ?1")
+
+(defstruct block-row
+  :decision decision-id
+  :item item-id)
+
+(type reaches-in
+  (fn ((ref connection) (ref item-filter))
+    (result (vec decision-reach) database-error)))
+
+(defn reaches-in (connection filter)
+  (reaches-of connection
+              (as-str (str " WHERE ("
+                           (item-condition filter "d.item_id")
+                           " OR d.id IN (SELECT decision_id FROM decision_blocks WHERE "
+                           (item-condition filter "item_id")
+                           "))"))
+              (vec)))
+
+(defn touched-reaches (connection)
+  (touched-rows-of connection touched-part/decision-reaches "d.id"
+    (fn (connection clause)
+      (reaches-of connection clause (vec)))))
+
+(type reaches-raised-by
+  (fn ((ref connection) (ref item-id))
+    (result (vec decision-reach) database-error)))
+
+(defn reaches-raised-by (connection item)
+  (reaches-of connection raised-reach-clause
+              (vec (text->sql (as-str (:value item))))))
+
+(defn reaches-of (connection clause params)
+  (let-try (decision-rows (query connection
+                                 (as-str
+                                   (str reach-columns clause " ORDER BY d.id"))
+                                 (ref params))
+            block-rows (query connection
+                              (as-str
+                                (str reach-blocks clause " ORDER BY b.item_id"))
+                              (ref params))
+            blocks (rows->values (ref block-rows) row->block-row))
+    (let (blocks-by-decision (grouped-by (ref blocks) blocking-decision))
+      (rows->values (ref decision-rows)
+        (fn (row)
+          (row->reach row (ref blocks-by-decision)))))))
+
+(type blocking-decision
+  (fn ((ref block-row)) decision-id))
+
+(defn blocking-decision (block)
+  (clone (:decision block)))
+
+(defn row->reach (row blocks)
+  (let-try (id (text-cell row 0)
+            status (named-cell row 1 decision-status-names)
+            raised-by (optional-text-cell row 2))
+    (let (decision (text->decision-id id))
+      (ok (->decision-reach :blocks (blocked-by blocks (ref decision))
+                            :decision decision
+                            :status status
+                            :raised-by (map-some raised-by text->item-id))))))
+
+(type blocked-by
+  (fn ((ref (hash-map decision-id (vec block-row)))
+       (ref decision-id))
+    (vec item-id)))
+
+(defn blocked-by (blocks decision)
+  (collect (map (iter (group-of blocks decision))
+             (fn (block) (clone (:item block))))))
+
+(defn row->block-row (row)
+  (let-try (decision (text-cell row 0)
+            item (text-cell row 1))
+    (ok (->block-row :decision (text->decision-id decision)
+                     :item (text->item-id item)))))

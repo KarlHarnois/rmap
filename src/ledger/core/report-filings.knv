@@ -1,0 +1,85 @@
+(module
+  "Holds everything a session's report changes: its item, the pull request it opens or pushes to, the findings it folds and the review it ends. Gives the changes to store.")
+
+(use collections/lists joined option->vec)
+
+(use ledger/core/applied-moves applied-move
+                               moved-item-change)
+
+(use ledger/core/decided ->edit change edited-record
+                         stored-record)
+
+(use ledger/core/finding-folds finding-fold)
+(use ledger/core/pull-request-columns ->placed-pull-request)
+(use ledger/core/pull-request-updates pull-request-update)
+
+(use ledger/core/session-endings ended-review
+                                 review-end-change)
+
+(use ledger/model roadmap-id)
+(use ledger/model/findings finding finding-id)
+(use ledger/model/reports report)
+
+(export ->report-filing filing-changes folded-finding
+        folded-ids report-filing)
+
+(defstruct report-filing
+  :applied applied-move
+  :report report
+  :update pull-request-update
+  :folds (vec finding-fold)
+  :ended-review (option ended-review))
+
+(type filing-changes
+  (fn ((ref report-filing)) (vec change)))
+
+(defn filing-changes (filing)
+  (-> (vec (moved-item-change (ref (:applied filing)))
+           (change/insert (stored-record/report (clone (:report filing)))))
+      (joined (option->vec (pull-request-change (ref (:roadmap-id (:after (:applied
+                                                                            filing))))
+                                                (ref (:update filing)))))
+      (joined (collect (map (iter (:folds filing)) fold-change)))
+      (joined (option->vec (map-some (clone (:ended-review filing))
+                                     review-end-change)))))
+
+(type folded-ids
+  (fn ((ref report-filing))
+    (vec finding-id)))
+
+(defn folded-ids (filing)
+  (collect (map (iter (:folds filing))
+             (fn (fold)
+               (clone (:id (:finding fold)))))))
+
+(type folded-finding
+  (fn ((ref finding-fold)) finding))
+
+(defn folded-finding (fold)
+  (assoc (clone (:finding fold))
+         :outcome (some (clone (:outcome fold)))))
+
+(type pull-request-change
+  (fn ((ref roadmap-id) (ref pull-request-update))
+    (option change)))
+
+(defn pull-request-change (roadmap-id update)
+  (let (placed (fn (pull-request)
+                 (->placed-pull-request :roadmap-id (clone roadmap-id)
+                                        :pull-request pull-request)))
+    (match (pair (clone (:prior update))
+                 (clone (:updated update)))
+      ((pair none (some opened))
+       (some (change/insert (stored-record/pull-request (placed opened)))))
+      ((pair (some before) (some after))
+       (some (change/update (edited-record/pull-request (->edit :before (placed before)
+                                                                :after (placed after))))))
+      (_ none))))
+
+(type fold-change
+  (fn ((ref finding-fold)) change))
+
+(defn fold-change (fold)
+  (change/update (edited-record/finding-outcome
+                   (->edit :before (clone (:finding fold))
+                           :after (folded-finding fold)))))

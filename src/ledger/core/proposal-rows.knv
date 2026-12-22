@@ -1,0 +1,135 @@
+(module
+  "Turns the proposals of an item into the rows the ledger stores for them, and those rows back into proposals.")
+
+(use ledger/model item-id)
+
+(use ledger/model/follow-ups ->follow-up
+                             ->follow-up-decision
+                             decision-linked-to
+                             finding-linked-to follow-up
+                             proposal-link)
+
+(use ledger/model/proposal-rows ->proposal-criterion
+                                ->proposal-dep
+                                ->proposal-row
+                                proposal-criterion
+                                proposal-dep proposal-row)
+
+(use collections/lists concatenated)
+
+(export ->proposal-rows follow-ups->rows proposal-rows
+        rows->follow-ups)
+
+(defstruct proposal-rows
+  :proposals (vec proposal-row)
+  :criteria (vec proposal-criterion)
+  :deps (vec proposal-dep))
+
+(type follow-ups->rows
+  (fn ((ref item-id) (ref (vec follow-up)))
+    proposal-rows))
+
+(defn follow-ups->rows (source follow-ups)
+  (->proposal-rows
+    :proposals (collect
+                 (map (enumerate (iter follow-ups))
+                   (fn (placed)
+                     (proposal-row-of source (second placed) (first placed)))))
+    :criteria (concatenated (ref (collect (map (iter follow-ups)
+                                            (fn (follow-up)
+                                              (criterion-rows-of source
+                                                                 follow-up))))))
+    :deps (concatenated (ref (collect (map (iter follow-ups)
+                                        (fn (follow-up)
+                                          (dep-rows-of source follow-up))))))))
+
+(type rows->follow-ups
+  (fn ((ref proposal-rows))
+    (vec follow-up)))
+
+(defn rows->follow-ups (rows)
+  (let (proposals (clone (:proposals rows)))
+    (sort-by! proposals
+      (fn (row) (:position row)))
+    (collect (map (iter proposals)
+               (fn (row) (row->follow-up row rows))))))
+
+(type proposal-row-of
+  (fn ((ref item-id) (ref follow-up) int)
+    proposal-row))
+
+(defn proposal-row-of (source follow-up position)
+  (let (decision (decision-linked-to follow-up))
+    (->proposal-row :item (clone source)
+                    :proposal (clone (:id follow-up))
+                    :position position
+                    :title (clone (:title follow-up))
+                    :kind (:kind follow-up)
+                    :priority (:priority follow-up)
+                    :description (clone (:description follow-up))
+                    :decision (map-some (clone decision)
+                                (fn (link) (clone (:decision link))))
+                    :decision-option (map-some decision
+                                       (fn (link) (clone (:option link))))
+                    :finding (finding-linked-to follow-up)
+                    :created-item (clone (:created-item follow-up)))))
+
+(type criterion-rows-of
+  (fn ((ref item-id) (ref follow-up))
+    (vec proposal-criterion)))
+
+(defn criterion-rows-of (source follow-up)
+  (collect (map (enumerate (iter (:criteria follow-up)))
+             (fn (placed)
+               (->proposal-criterion :item (clone source)
+                                     :proposal (clone (:id follow-up))
+                                     :position (first placed)
+                                     :text (clone (second placed)))))))
+
+(type dep-rows-of
+  (fn ((ref item-id) (ref follow-up))
+    (vec proposal-dep)))
+
+(defn dep-rows-of (source follow-up)
+  (collect (map (enumerate (iter (:after follow-up)))
+             (fn (placed)
+               (->proposal-dep :item (clone source)
+                               :proposal (clone (:id follow-up))
+                               :position (first placed)
+                               :on-id (clone (second placed)))))))
+
+(type row->follow-up
+  (fn ((ref proposal-row) (ref proposal-rows))
+    follow-up))
+
+(defn row->follow-up (row rows)
+  (let (id (ref (:proposal row)))
+    (->follow-up :id (clone id)
+                 :title (clone (:title row))
+                 :kind (:kind row)
+                 :priority (:priority row)
+                 :description (clone (:description row))
+                 :criteria (collect (map (filter (iter (:criteria rows))
+                                           (fn (line)
+                                             (= (ref (:proposal line)) id)))
+                                         (fn (line) (clone (:text line)))))
+                 :after (collect (map (filter (iter (:deps rows))
+                                        (fn (line)
+                                          (= (ref (:proposal line)) id)))
+                                      (fn (line) (clone (:on-id line)))))
+                 :linked-to (link-of row)
+                 :created-item (clone (:created-item row)))))
+
+(type link-of
+  (fn ((ref proposal-row)) proposal-link))
+
+(defn link-of (row)
+  (match (pair (pair (clone (:decision row))
+                     (clone (:decision-option row)))
+               (clone (:finding row)))
+    ((pair _ (some finding)) (proposal-link/to-finding finding))
+    ((pair (pair (some decision) (some option))
+           _)
+     (proposal-link/to-decision (->follow-up-decision :decision decision
+                                                      :option option)))
+    (_ proposal-link/unlinked)))

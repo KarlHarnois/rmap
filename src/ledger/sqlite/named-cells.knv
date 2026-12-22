@@ -1,16 +1,17 @@
 (module
-  "Pairs the values of a query row with their column names, and reads the text under one name.")
+  "Pairs the values of a query row with their column names, and reads the text, the number or the case of an enum under one name.")
 
 (use collections/lists appended)
-(use ledger/core/columns cell optional-text->cell)
+(use ledger/core/columns cell text->cell)
+(use ledger/names case-named)
 
 (use ledger/sqlite/connection database-error
                               database-failure)
 
-(use ledger/sqlite/rows optional-text-cell)
 (use ledger/sqlite/values sql-value)
 
-(export named-cells optional-text-named text-named)
+(export int-named name-named named-cells optional-int-named
+        optional-text-named text-named)
 
 (type named-cells
   (fn ((ref (vec string))
@@ -21,12 +22,27 @@
   (loop (index 0
          cells (vec))
     (if (< index (len names))
-      (let-try (text (optional-text-cell values index))
+      (let-try (value (ok-or (get values index)
+                             (database-failure (str "a row has no column "
+                                                    index))))
         (recur (inc index)
                (appended cells
                          (pair (clone (at names index))
-                               (optional-text->cell text)))))
+                               (sql->cell value)))))
       (ok cells))))
+
+(type name-named
+  (where ((a copy))
+    (fn ((ref (vec (pair string cell)))
+         (ref str)
+         (ref (vec (pair a (ref str)))))
+      (result a database-error))))
+
+(defn name-named (cells name names)
+  (let-try (text (text-named cells name))
+    (ok-or (case-named names (as-str text))
+           (database-failure
+             (str "column " name " holds an unknown name: " text)))))
 
 (type text-named
   (fn ((ref (vec (pair string cell)))
@@ -44,16 +60,59 @@
     (result (option string) database-error)))
 
 (defn optional-text-named (cells name)
-  (let-try (named (ok-or (find (iter cells)
-                           (fn (named)
-                             (= (as-str (first named)) name)))
-                         (database-failure (str "a row has no column " name))))
-    (ok (cell->optional-text (second named)))))
+  (map-ok (cell-named cells name) cell->optional-text))
+
+(type int-named
+  (fn ((ref (vec (pair string cell)))
+       (ref str))
+    (result int database-error)))
+
+(defn int-named (cells name)
+  (let-try (number (optional-int-named cells name))
+    (ok-or number
+           (database-failure (str "column " name " is not an integer")))))
+
+(type optional-int-named
+  (fn ((ref (vec (pair string cell)))
+       (ref str))
+    (result (option int) database-error)))
+
+(defn optional-int-named (cells name)
+  (map-ok (cell-named cells name) cell->optional-int))
+
+(type cell-named
+  (fn ((ref (vec (pair string cell)))
+       (ref str))
+    (result cell database-error)))
+
+(defn cell-named (cells name)
+  (ok-or (map-some (find (iter cells)
+                     (fn (named)
+                       (= (as-str (first named)) name)))
+                   (fn (named) (clone (second named))))
+         (database-failure (str "a row has no column " name))))
+
+(type sql->cell
+  (fn ((ref sql-value)) cell))
+
+(defn sql->cell (value)
+  (match value
+    ((sql-value/integer number) (cell/integer (deref number)))
+    ((sql-value/text content) (text->cell (as-str content)))
+    (_ cell/null)))
 
 (type cell->optional-text
-  (fn ((ref cell)) (option string)))
+  (fn (cell) (option string)))
 
 (defn cell->optional-text (value)
   (match value
-    (cell/null none)
-    ((cell/text content) (some (clone content)))))
+    ((cell/text content) (some content))
+    (_ none)))
+
+(type cell->optional-int
+  (fn (cell) (option int)))
+
+(defn cell->optional-int (value)
+  (match value
+    ((cell/integer number) (some number))
+    (_ none)))

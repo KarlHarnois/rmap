@@ -1,0 +1,100 @@
+(module
+  "Declares a stored table by its name, its key and its ordered columns, and derives from the declaration how to insert a record, update the columns a change moved and delete a record.")
+
+(use collections/lists joined)
+
+(use ledger/core/columns cell column column-cells
+                         moved-cells)
+
+(use ledger/sqlite/connection connection database-error
+                              execute)
+
+(use ledger/sqlite/statements delete-statement
+                              insert-statement
+                              update-statement)
+
+(use ledger/sqlite/values cell->sql sql-value)
+
+(export ->stored-table delete-row insert-row stored-table
+        update-row)
+
+(defstruct (stored-table record)
+  :name string
+  :key (vec (column record))
+  :columns (vec (column record)))
+
+(type insert-row
+  (where (record)
+    (fn ((ref connection)
+         (ref (stored-table record))
+         (ref record))
+      (result int database-error))))
+
+(defn insert-row (connection table record)
+  (let (cells (column-cells (ref (:columns table)) record))
+    (execute connection
+             (as-str (insert-statement (as-str (:name table))
+                                       (ref (cell-names (ref cells)))))
+             (ref (cells->sql (ref cells))))))
+
+(type update-row
+  (where (record)
+    (fn ((ref connection)
+         (ref (stored-table record))
+         (ref record)
+         (ref record))
+      (result int database-error))))
+
+(defn update-row (connection table before after)
+  (let (moved (moved-cells (ref (:columns table)) before after))
+    (if (empty? moved)
+      (ok 0)
+      (update-cells connection table before (ref moved)))))
+
+(type delete-row
+  (where (record)
+    (fn ((ref connection)
+         (ref (stored-table record))
+         (ref record))
+      (result int database-error))))
+
+(defn delete-row (connection table record)
+  (let (key (column-cells (ref (:key table)) record))
+    (execute connection
+             (as-str (delete-statement (as-str (:name table))
+                                       (ref (cell-names (ref key)))))
+             (ref (cells->sql (ref key))))))
+
+(type update-cells
+  (where (record)
+    (fn ((ref connection)
+         (ref (stored-table record))
+         (ref record)
+         (ref (vec (pair string cell))))
+      (result int database-error))))
+
+(defn update-cells (connection table record moved)
+  (let (key (column-cells (ref (:key table)) record))
+    (execute connection
+             (as-str (update-statement (as-str (:name table))
+                                       (ref (cell-names moved))
+                                       (ref (cell-names (ref key)))))
+             (ref (joined (cells->sql moved)
+                          (cells->sql (ref key)))))))
+
+(type cell-names
+  (fn ((ref (vec (pair string cell))))
+    (vec string)))
+
+(defn cell-names (cells)
+  (collect (map (iter cells)
+             (fn (named) (clone (first named))))))
+
+(type cells->sql
+  (fn ((ref (vec (pair string cell))))
+    (vec sql-value)))
+
+(defn cells->sql (cells)
+  (collect (map (iter cells)
+             (fn (named)
+               (cell->sql (ref (second named)))))))

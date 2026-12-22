@@ -1,0 +1,88 @@
+(use json/value json->source)
+(use ledger/close-events item-closed)
+(use ledger/core/applied-moves applied)
+(use ledger/core/follow-up-creation ->fresh-ids)
+(use ledger/core/item-closings ->item-closing)
+(use ledger/core/move move)
+
+(use ledger/core/planned-applications ->application-plan
+                                      planned-application)
+
+(use ledger/core/session-endings ->ended-review
+                                 superseded-at)
+
+(use ledger/model ->roadmap-id ->timestamp kind session-kind
+                  status)
+
+(use ledger/model/criteria ->criterion-id)
+(use ledger/model/events event-type)
+(use ledger/model/sessions ->live-session ->session-id)
+(use support/follow-ups draft)
+(use support/items claimed id-of work-item)
+(use support/ledger session-named)
+
+(defn application ()
+  (planned-application
+    (ref (->application-plan :source (source)
+                             :follow-ups (vec (draft "p1") (draft "p2"))
+                             :chosen (vec (draft "p2"))))
+    (ref (->fresh-ids :items (vec (id-of "rm-0002") (id-of "rm-0003"))
+                      :first-criterion (->criterion-id :value 5)))
+    (ref (now))))
+
+(defn payload-source (closing)
+  (json->source (ref (:payload (item-closed (ref closing))))))
+
+(defn closing ()
+  (->item-closing :applied (applied (ref (source))
+                                    move/close
+                                    (ref (now)))
+                  :worker (some (->session-id :value 1))
+                  :ended-review none
+                  :application none))
+
+(defn now ()
+  (->timestamp :value (str "2026-01-02T00:00:00Z")))
+
+(defn source ()
+  (claimed (work-item "rm-0001" kind/research status/reported)))
+
+(deftest a-close-records-the-status-and-the-ended-session
+  (assert (= (payload-source (closing))
+             (str
+               "{\"changes\":{\"closed_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null},"
+               "\"end_reason\":{\"new\":\"finished\",\"old\":null},"
+               "\"ended_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null},"
+               "\"session\":{\"new\":null,\"old\":\"worker\"},"
+               "\"status\":{\"new\":\"accepted\",\"old\":\"reported\"}}}"))))
+
+(deftest a-close-names-the-item-each-chosen-proposal-became
+  (assert (contains?
+            (payload-source (assoc (closing) :application (application)))
+            "\"proposals\":[{\"item\":\"rm-0002\",\"proposal\":\"p2\"}]")))
+
+(deftest a-close-that-supersedes-a-review-records-its-end
+  (let (live (->live-session :id (->session-id :value 2)
+                             :session (session-named "r1")
+                             :item (id-of "rm-0001")
+                             :kind session-kind/review)
+        unclaimed (work-item "rm-0001" kind/research status/reported)
+        reviewed (assoc (closing)
+                        :applied (applied (ref unclaimed)
+                                          move/close
+                                          (ref (now)))
+                        :ended-review (some (->ended-review :session live
+                                                            :end (superseded-at
+                                                                   (ref (now)))))))
+    (assert (contains?
+              (payload-source reviewed)
+              "\"end_reason\":{\"new\":\"superseded\",\"old\":null}"))))
+
+(deftest a-close-event-names-its-type-its-item-and-its-roadmap
+  (let (event (item-closed (ref (closing))))
+    (assert (= (:type event) event-type/item-closed))
+    (assert (= (:item-id event)
+               (some (id-of "rm-0001"))))
+    (assert (= (:roadmap-id event)
+               (some (->roadmap-id :value (str "rm-road")))))
+    (assert (none? (:decision-id event)))))

@@ -1,0 +1,85 @@
+(use ledger/core/columns column-of int->cell text->cell)
+(use ledger/sqlite/connection open query run-batch)
+
+(use ledger/sqlite/rows int-cell rows->values text-cell
+                        try-each)
+
+(use ledger/sqlite/stored-tables ->stored-table delete-row
+                                 insert-row update-row)
+
+(defstruct step
+  :plan string
+  :position int
+  :text string)
+
+(defn two-steps ()
+  (let (connection (unwrap-ok (open ":memory:")))
+    (unwrap-ok (run-batch (ref connection)
+                          "CREATE TABLE steps (plan TEXT, position INTEGER, text TEXT);"))
+    (unwrap-ok (try-each (ref (vec (step-at 1 "dig") (step-at 2 "plant")))
+                 (fn (step)
+                   (insert-row (ref connection)
+                               (ref (step-table))
+                               step))))
+    connection))
+
+(defn step-table ()
+  (->stored-table :name (str "steps")
+                  :key (vec (column-of "plan" plan-of)
+                            (column-of "position" position-of))
+                  :columns (vec (column-of "plan" plan-of)
+                                (column-of "position" position-of)
+                                (column-of "text" text-of))))
+
+(defn plan-of (step)
+  (text->cell (as-str (:plan step))))
+
+(defn position-of (step)
+  (int->cell (:position step)))
+
+(defn text-of (step)
+  (text->cell (as-str (:text step))))
+
+(defn step-at (position text)
+  (->step :plan (str "a") :position position :text (str text)))
+
+(defn stored (connection)
+  (unwrap-ok (rows->values (ref (unwrap-ok (query connection
+                                                  "SELECT position, text FROM steps ORDER BY position"
+                                                  (ref (vec)))))
+                           (fn (row)
+                             (let-try (position (int-cell row 0)
+                                       text (text-cell row 1))
+                               (ok (pair position text)))))))
+
+(deftest an-insert-stores-each-column
+  (assert (= (stored (ref (two-steps)))
+             (vec (pair 1 (str "dig"))
+                  (pair 2 (str "plant"))))))
+
+(deftest an-update-writes-only-the-row-with-the-whole-key
+  (let (connection (two-steps))
+    (unwrap-ok (update-row (ref connection)
+                           (ref (step-table))
+                           (ref (step-at 2 "plant"))
+                           (ref (step-at 2 "water"))))
+    (assert (= (stored (ref connection))
+               (vec (pair 1 (str "dig"))
+                    (pair 2 (str "water")))))))
+
+(deftest an-update-that-moves-no-column-writes-nothing
+  (let (connection (two-steps)
+        step (step-at 1 "dig"))
+    (assert (= (unwrap-ok (update-row (ref connection)
+                                      (ref (step-table))
+                                      (ref step)
+                                      (ref step)))
+               0))))
+
+(deftest a-delete-removes-only-the-row-with-the-whole-key
+  (let (connection (two-steps))
+    (unwrap-ok (delete-row (ref connection)
+                           (ref (step-table))
+                           (ref (step-at 1 "dig"))))
+    (assert (= (stored (ref connection))
+               (vec (pair 2 (str "plant")))))))

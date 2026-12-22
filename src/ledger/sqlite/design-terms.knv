@@ -1,7 +1,6 @@
 (module
   "Reads a build's design terms: whether its roadmap requires a design review and each head an accepted decision waived the design review for.")
 
-(use ledger/sqlite/values sql-value text->sql)
 (use ledger/model item-id)
 
 (use ledger/model/pull-requests ->design-terms
@@ -17,8 +16,10 @@
 (use ledger/model/decision-ids text->decision-id)
 (use ledger/model/item-ids text->item-id)
 (use collections/lists group-of grouped-by value-at)
+(use ledger/sqlite/item-filter item-condition item-filter)
 
-(export all-design-terms design-terms-for terms-of)
+(export design-terms-for design-terms-in design-waivers-of
+        terms-of)
 
 (def every-gate
   "SELECT i.id, r.design_review FROM items i JOIN roadmaps r ON r.id = i.roadmap_id")
@@ -32,32 +33,36 @@
   :item item-id
   :waiver design-waiver)
 
-(type all-design-terms
-  (fn ((ref connection))
-    (result (hash-map item-id design-terms) database-error)))
+(type design-waivers-of
+  (fn ((ref connection) (ref item-id))
+    (result (vec design-waiver) database-error)))
 
-(defn all-design-terms (connection)
-  (let-try (gates (query connection every-gate (ref (vec)))
-            waivers (query connection
-                           (as-str (str every-waiver waiver-order))
-                           (ref (vec))))
-    (terms-by-item (ref gates) (ref waivers))))
+(defn design-waivers-of (connection item)
+  (let-try (waived (item-waivers-in connection
+                                    (ref (item-filter/named-items (vec (clone item))))))
+    (ok (collect (map (iter waived)
+                   (fn (entry) (clone (:waiver entry))))))))
 
 (type design-terms-for
   (fn ((ref connection) (ref item-id))
     (result design-terms database-error)))
 
 (defn design-terms-for (connection item)
-  (let-try (gates (query connection
-                         (as-str (str every-gate " WHERE i.id = ?1"))
-                         (ref (vec (item->sql item))))
-            waivers (query connection
-                           (as-str (str every-waiver
-                                        " AND d.item_id = ?1"
-                                        waiver-order))
-                           (ref (vec (item->sql item))))
-            terms (terms-by-item (ref gates) (ref waivers)))
+  (let-try (terms (design-terms-in connection
+                                   (ref (item-filter/named-items (vec (clone item))))))
     (terms-of (ref terms) item)))
+
+(type design-terms-in
+  (fn ((ref connection) (ref item-filter))
+    (result (hash-map item-id design-terms) database-error)))
+
+(defn design-terms-in (connection filter)
+  (let-try (gates (query connection
+                         (as-str (str every-gate " WHERE "
+                                      (item-condition filter "i.id")))
+                         (ref (vec)))
+            waivers (item-waivers-in connection filter))
+    (terms-by-item (ref gates) (ref waivers))))
 
 (type terms-of
   (fn ((ref (hash-map item-id design-terms))
@@ -69,13 +74,24 @@
          (database-failure (str "no design terms for the item "
                                 (:value item)))))
 
-(defn terms-by-item (gate-rows waiver-rows)
-  (let-try (waivers (rows->values waiver-rows row->item-waiver))
-    (let (waivers-by-item (grouped-by (ref waivers) waived-item))
-      (map-ok (rows->values gate-rows
-                (fn (row)
-                  (row->item-terms row (ref waivers-by-item))))
-              into-hash-map))))
+(type item-waivers-in
+  (fn ((ref connection) (ref item-filter))
+    (result (vec item-waiver) database-error)))
+
+(defn item-waivers-in (connection filter)
+  (let-try (rows (query connection
+                        (as-str (str every-waiver " AND "
+                                     (item-condition filter "d.item_id")
+                                     waiver-order))
+                        (ref (vec))))
+    (rows->values (ref rows) row->item-waiver)))
+
+(defn terms-by-item (gate-rows waivers)
+  (let (waivers-by-item (grouped-by waivers waived-item))
+    (map-ok (rows->values gate-rows
+              (fn (row)
+                (row->item-terms row (ref waivers-by-item))))
+            into-hash-map)))
 
 (type waived-item
   (fn ((ref item-waiver)) item-id))
@@ -108,9 +124,3 @@
                        :waiver (->design-waiver :decision (text->decision-id
                                                             decision)
                                                 :head (->head :sha head))))))
-
-(type item->sql
-  (fn ((ref item-id)) sql-value))
-
-(defn item->sql (item)
-  (text->sql (as-str (:value item))))

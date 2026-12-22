@@ -1,10 +1,5 @@
 (module
-  "Names each report request the ledger runs, and calls the ledger for each one and names the reply it gives.")
-
-(use ledger/operations/report-queries list-reports
-                                      show-report)
-
-(use ledger/operations/reports read-report record-report)
+  "Names each report request the ledger runs, runs its decide function and names the reply it gives.")
 
 (use ledger/model/reports ->report-draft ->report-query
                           report-id report-kind
@@ -14,6 +9,18 @@
 (use ledger/commands/replies reply)
 (use ledger/model item-id session)
 (use ledger/model/references commit-sha)
+
+(use ledger/operations/new-reports decide-new-report
+                                   new-report-reads)
+
+(use ledger/operations/reports decide-report-list
+                               decide-report-read
+                               decide-shown-report
+                               read-report-reads
+                               report-list-reads
+                               report-reads)
+
+(use ledger/shell/runs run-read run-write)
 
 (export perform-report report-operation)
 
@@ -40,21 +47,29 @@
                               :body body
                               :pr pr
                               :head head)
-     (map-ok (record-report settings
-                            (->report-draft :item item
-                                            :session session
-                                            :kind kind
-                                            :body body
-                                            :pr pr
-                                            :head head))
-             (fn (recorded) (report-reply/recorded recorded))))
+     (let (draft (->report-draft :item item
+                                 :session session
+                                 :kind kind
+                                 :body body
+                                 :pr pr
+                                 :head head))
+       (map-ok (run-write settings (new-report-reads (ref draft))
+                 (fn (facts stamp)
+                   (decide-new-report facts (ref draft) stamp)))
+               (fn (recorded) (report-reply/recorded recorded)))))
     ((report-operation/list :item item :reading reading)
-     (map-ok (list-reports settings
-                           (->report-query :item item :reading reading))
-             (fn (reports) (report-reply/listed reports))))
+     (let (query (->report-query :item item :reading reading))
+       (map-ok (run-read settings (report-list-reads (ref query))
+                 (fn (facts _)
+                   (decide-report-list facts (ref query))))
+               (fn (reports) (report-reply/listed reports)))))
     ((report-operation/show id)
-     (map-ok (show-report settings id)
-       (fn (report) (report-reply/shown report))))
+     (map-ok (run-read settings (report-reads (ref id))
+               (fn (facts _)
+                 (decide-shown-report facts (ref id))))
+             (fn (report) (report-reply/shown report))))
     ((report-operation/read id)
-     (map-ok (read-report settings id)
-       (fn (report) (report-reply/read report))))))
+     (map-ok (run-write settings (read-report-reads (ref id))
+               (fn (facts stamp)
+                 (decide-report-read facts (ref id) stamp)))
+             (fn (report) (report-reply/read report))))))

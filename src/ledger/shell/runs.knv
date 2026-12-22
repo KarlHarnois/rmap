@@ -1,5 +1,5 @@
 (module
-  "Runs one command: loads the rows of its read set, calls its decide function, and applies the changes and records the events that function gives, in one transaction. A write here records no held start and clears no notice, so it fits only a command whose changes move no item and no decision.")
+  "Runs one command: loads the rows of its read set, calls its decide function, and applies the changes and records the events that function gives, in one transaction. It clears the notices the read set names whose line in rmap next the write changed. It records no held start, so it fits only a command that can block no started item.")
 
 (use ledger/core/decided decided)
 (use ledger/core/facts facts)
@@ -17,8 +17,10 @@
 (use ledger/shell/facts load-facts)
 (use ledger/sqlite/connection begin)
 (use ledger/sqlite/generated fresh-id)
+(use ledger/shell/noticed-lines entries-about)
+(use ledger/operations/notice-resets clear-moved-notices)
 
-(export run-insert run-read run-write)
+(export decided-reply run-insert run-read run-write)
 
 (type run-write
   (where (reply)
@@ -71,12 +73,15 @@
       (result reply failure))))
 
 (defn decided-reply (transaction read-set decide)
-  (let-try (facts (load-facts (ref (:connection transaction)) read-set)
-            outcome (decide (ref facts)
-                            (ref (:stamp transaction)))
-            _ (apply-changes (ref (:connection transaction))
-                             (ref (:changes outcome))))
-    (recorded-reply transaction outcome)))
+  (let (connection (ref (:connection transaction))
+        at (ref (:at (:stamp transaction))))
+    (let-try (facts (load-facts connection read-set at)
+              outcome (decide (ref facts)
+                              (ref (:stamp transaction)))
+              _ (apply-changes connection (ref (:changes outcome)))
+              _ (clear-moved-notices connection (ref (:noticed-lines facts))
+                  (fn (subjects) (entries-about connection subjects at))))
+      (recorded-reply transaction outcome))))
 
 (type recorded-reply
   (where (reply)
