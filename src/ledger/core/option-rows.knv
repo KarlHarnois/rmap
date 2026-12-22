@@ -1,0 +1,111 @@
+(module
+  "Turns the options of a decision into the rows the ledger stores for them, and those rows back into options.")
+
+(use collections/lists concatenated joined)
+(use ledger/model decision-id)
+
+(use ledger/model/decision-rows ->decision-option-point
+                                ->decision-option-record
+                                ->decision-option-skip
+                                decision-option-point
+                                decision-option-record
+                                decision-option-skip
+                                option-side)
+
+(use ledger/model/decisions decision-option)
+
+(export ->option-rows options->rows rows->options)
+
+(defstruct option-rows
+  :options (vec decision-option-record)
+  :points (vec decision-option-point)
+  :skips (vec decision-option-skip))
+
+(type options->rows
+  (fn ((ref decision-id)
+       (ref (vec decision-option)))
+    option-rows))
+
+(defn options->rows (decision options)
+  (->option-rows
+    :options (collect (map (iter options)
+                        (fn (option)
+                          (->decision-option-record :decision (clone decision)
+                                                    :option (clone option)))))
+    :points (concatenated (ref (collect (map (iter options)
+                                          (fn (option)
+                                            (point-rows-of decision option))))))
+    :skips (concatenated (ref (collect (map (iter options)
+                                         (fn (option)
+                                           (skip-rows-of decision option))))))))
+
+(type rows->options
+  (fn ((ref option-rows))
+    (vec decision-option)))
+
+(defn rows->options (rows)
+  (collect (map (iter (:options rows))
+             (fn (record)
+               (with-details (ref (:option record)) rows)))))
+
+(type point-rows-of
+  (fn ((ref decision-id) (ref decision-option))
+    (vec decision-option-point)))
+
+(defn point-rows-of (decision option)
+  (joined (side-rows-of decision option option-side/pro
+                        (ref (:pros option)))
+          (side-rows-of decision option option-side/con
+                        (ref (:cons option)))))
+
+(type side-rows-of
+  (fn ((ref decision-id)
+       (ref decision-option)
+       option-side
+       (ref (vec string)))
+    (vec decision-option-point)))
+
+(defn side-rows-of (decision option side texts)
+  (collect (map (enumerate (iter texts))
+             (fn (placed)
+               (->decision-option-point :decision (clone decision)
+                                        :option (:number option)
+                                        :side side
+                                        :position (first placed)
+                                        :text (clone (second placed)))))))
+
+(type skip-rows-of
+  (fn ((ref decision-id) (ref decision-option))
+    (vec decision-option-skip)))
+
+(defn skip-rows-of (decision option)
+  (collect (map (enumerate (iter (:skips option)))
+             (fn (placed)
+               (->decision-option-skip :decision (clone decision)
+                                       :option (:number option)
+                                       :position (first placed)
+                                       :proposal (clone (second placed)))))))
+
+(type with-details
+  (fn ((ref decision-option) (ref option-rows))
+    decision-option))
+
+(defn with-details (option rows)
+  (assoc (clone option)
+         :pros (texts-of rows (:number option) option-side/pro)
+         :cons (texts-of rows (:number option) option-side/con)
+         :skips (collect (map (filter (iter (:skips rows))
+                                (fn (skip)
+                                  (= (:option skip) (:number option))))
+                              (fn (skip) (clone (:proposal skip)))))))
+
+(type texts-of
+  (fn ((ref option-rows) int option-side)
+    (vec string)))
+
+(defn texts-of (rows number side)
+  (collect (map (filter (iter (:points rows))
+                  (fn (point)
+                    (and (= (:option point) number)
+                         (= (:side point) side))))
+                (fn (point) (clone (:text point))))))

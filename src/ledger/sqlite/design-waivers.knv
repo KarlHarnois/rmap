@@ -1,0 +1,77 @@
+(module
+  "Reads from the `decisions` table each head for which an accepted decision waived the design review of the item that raised it.")
+
+(use ledger/core/columns cell column column-of text->cell)
+(use ledger/model item-id)
+(use ledger/model/decision-ids text->decision-id)
+(use ledger/model/item-ids text->item-id)
+
+(use ledger/model/pull-requests ->design-waiver ->head
+                                design-waiver)
+
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/item-filter item-condition item-filter)
+(use ledger/sqlite/named-cells text-named)
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->table select-rows table)
+
+(export item-waiver item-waivers-in)
+
+(def waives-design-review
+  "item_id IS NOT NULL AND status = 'accepted' AND head_sha IS NOT NULL AND chosen_option_id IN (SELECT option_id FROM decision_options WHERE decision_id = decisions.id AND effect = 'merge-without-design-review')")
+
+(defstruct item-waiver
+  :item item-id
+  :waiver design-waiver)
+
+(type item-waivers-in
+  (fn ((ref connection) (ref item-filter))
+    (result (vec item-waiver) database-error)))
+
+(defn item-waivers-in (connection filter)
+  (select-rows connection
+               (ref (item-waiver-table))
+               (as-str (str waives-design-review " AND "
+                            (item-condition filter "item_id")))
+               (ref (vec))))
+
+(type item-waiver-table
+  (fn () (table item-waiver)))
+
+(defn item-waiver-table ()
+  (->table :stored (->stored-table :name (str "decisions")
+                                   :key (vec (column-of "id" decision-id-of))
+                                   :columns (item-waiver-columns))
+           :derived (vec)
+           :order (str "decided_at, id")
+           :row->record row->item-waiver))
+
+(type item-waiver-columns
+  (fn () (vec (column item-waiver))))
+
+(defn item-waiver-columns ()
+  (vec (column-of "id" decision-id-of)
+       (column-of "item_id" item-of)
+       (column-of "head_sha" head-of)))
+
+(defn decision-id-of (waived)
+  (text->cell (as-str (:value (:decision (:waiver waived))))))
+
+(defn item-of (waived)
+  (text->cell (as-str (:value (:item waived)))))
+
+(defn head-of (waived)
+  (text->cell (as-str (:sha (:head (:waiver waived))))))
+
+(type row->item-waiver
+  (fn ((ref (vec (pair string cell))))
+    (result item-waiver database-error)))
+
+(defn row->item-waiver (cells)
+  (let-try (item (text-named cells "item_id")
+            decision (text-named cells "id")
+            head (text-named cells "head_sha"))
+    (ok (->item-waiver :item (text->item-id item)
+                       :waiver (->design-waiver :decision (text->decision-id
+                                                            decision)
+                                                :head (->head :sha head))))))

@@ -1,0 +1,108 @@
+(module
+  "Describes an accepted decision as an event to record, with the decision it superseded, the blocks it took over and what the effect of its chosen option did.")
+
+(use collections/lists joined option->vec)
+(use json/value array copy-of json object text->json)
+(use ledger/changes change-entry updated)
+(use ledger/core/decision-acceptances decision-acceptance)
+(use ledger/core/item-closings item-closing)
+(use ledger/decision-events decision-accepted)
+
+(use ledger/event-declaration ->event-additions
+                              change-event-with)
+
+(use ledger/json-values ids->json)
+(use ledger/model decision-status)
+
+(use ledger/model/decisions decision decision-id-of
+                            decision-status-of
+                            option-effect)
+
+(use ledger/model/events event-draft)
+(use ledger/move-events item-moved-with-context)
+
+(use ledger/names case-name decision-status-names
+                  option-effect-names)
+
+(export acceptance-recorded)
+
+(type acceptance-recorded
+  (fn ((ref decision-acceptance)) event-draft))
+
+(defn acceptance-recorded (acceptance)
+  (change-event-with (ref (decision-accepted))
+                     (ref (:before acceptance))
+                     (ref (:after acceptance))
+                     (->event-additions
+                       :changes (vec)
+                       :context (joined (supersession-context acceptance)
+                                        (effect-context acceptance)))))
+
+(type supersession-context
+  (fn ((ref decision-acceptance))
+    (vec (pair string json))))
+
+(defn supersession-context (acceptance)
+  (match (:superseded acceptance)
+    ((some target)
+     (vec (blocks-entry (ref (:before acceptance))
+                        (ref (:after acceptance)))
+          (pair (str "superseded") (superseded-json target))))
+    (none (vec))))
+
+(defn blocks-entry (before after)
+  (change-entry (ref (updated "blocks"
+                              (ids->json (ref (:blocks (:reach before))))
+                              (ids->json (ref (:blocks (:reach after))))))))
+
+(type superseded-json
+  (fn ((ref decision)) json))
+
+(defn superseded-json (target)
+  (object (vec (pair (str "decision")
+                     (text->json (as-str (:value (decision-id-of target)))))
+               (pair (str "changes")
+                     (object (vec (change-entry (ref (updated "status"
+                                                              (status->json (decision-status-of
+                                                                              target))
+                                                              (status->json decision-status/superseded)))))))
+               (change-entry (ref (updated "blocks"
+                                           (ids->json (ref (:blocks (:reach
+                                                                      target))))
+                                           (array (vec))))))))
+
+(defn status->json (status)
+  (text->json (case-name decision-status-names status)))
+
+(type effect-context
+  (fn ((ref decision-acceptance))
+    (vec (pair string json))))
+
+(defn effect-context (acceptance)
+  (option->vec (map-some (clone (:effect acceptance))
+                 (fn (effect)
+                   (pair (str "applied_effect")
+                         (effect->json effect (ref (:dropped acceptance))))))))
+
+(type effect->json
+  (fn (option-effect (ref (option item-closing)))
+    json))
+
+(defn effect->json (effect dropped)
+  (object (joined (vec (pair (str "effect")
+                             (text->json (case-name option-effect-names
+                                                    effect))))
+                  (option->vec (map-some (clone dropped)
+                                 (fn (closing)
+                                   (pair (str "item")
+                                         (dropped->json (ref closing)))))))))
+
+(type dropped->json
+  (fn ((ref item-closing)) json))
+
+(defn dropped->json (closing)
+  (let (review-end (map-some (clone (:ended-review closing))
+                     (fn (ended) (clone (:end ended)))))
+    (copy-of (ref (:payload (item-moved-with-context (ref (:applied closing))
+                                                     (ref review-end)
+                                                     (ref (vec))))))))

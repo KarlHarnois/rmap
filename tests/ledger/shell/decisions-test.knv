@@ -1,0 +1,292 @@
+(use ledger/core/decision-moves ->acceptance)
+(use ledger/core/decisions ->decision-revision)
+(use ledger/core/option-choices option-choice)
+(use ledger/core/read-tables tables-of)
+(use ledger/model kind status)
+(use ledger/model/decision-rows ->decision-block)
+
+(use ledger/model/decisions decision-id-of option-draft
+                            option-effect proposal)
+
+(use ledger/model/field-changes field-change)
+(use ledger/operations/decision-acceptances acceptance-reads)
+
+(use ledger/operations/decision-blocks block-reads
+                                       unblock-reads)
+
+(use ledger/core/read-set decision-reads)
+(use ledger/operations/decision-moves rejection-reads)
+(use ledger/operations/decision-notices decision-notice-reads)
+(use ledger/operations/decision-queries show-decision)
+(use ledger/operations/decision-revisions revision-reads)
+(use ledger/operations/decisions new-decision-reads)
+(use ledger/operations/transaction connect)
+
+(use ledger/shell/decisions accept-decision
+                            add-decision-block ask-decision
+                            deprecate-decision
+                            notify-decision
+                            notify-decision-kind
+                            propose-decision read-decision
+                            reject-decision
+                            remove-decision-block
+                            revise-decision)
+
+(use ledger/operations/deps add-dep)
+(use ledger/operations/item-notices notify-item)
+(use ledger/sqlite/item-notices all-item-notices)
+(use ledger/sqlite/held-starts all-held-starts)
+
+(use support/decisions blocking-id proposal-in proposed-id
+                       rejected-blocking-id sample-proposal)
+
+(use support/hidden-tables hide-tables-outside
+                           make-unreadable)
+
+(use support/item-drafts added-id kind-item-draft research)
+(use support/item-moves claimed)
+
+(use support/ledger roadmap-name scratch-ledger
+                    session-named)
+
+(use support/notice-kinds notice-kind-named)
+
+(defn raised-and-blocking (item)
+  (assoc (proposal-in roadmap-name)
+         :item (some (clone item))
+         :blocks (vec (clone item))))
+
+(defn accepted-id (settings)
+  (let (id (proposed-id settings))
+    (unwrap-ok (accept-decision settings (clone id) (sample-acceptance)))
+    id))
+
+(defn accept-drop (settings raiser)
+  (let (draft (assoc (proposal-in roadmap-name)
+                     :item (some raiser)
+                     :proposal (dropping (sample-proposal)))
+        made (unwrap-ok (propose-decision settings draft)))
+    (unwrap-ok (accept-decision settings
+                                (clone (decision-id-of (ref made)))
+                                (sample-acceptance)))
+    (do)))
+
+(type dropping (fn (proposal) proposal))
+
+(defn dropping (proposal)
+  (let (options (clone (:options proposal))
+        dropped (with-drop (clone (unwrap (first options)))))
+    (assoc proposal
+           :options (vec dropped
+                         (clone (unwrap (last options)))))))
+
+(type with-drop (fn (option-draft) option-draft))
+
+(defn with-drop (option)
+  (assoc option :effect (some option-effect/drop)))
+
+(defn item-notices (settings)
+  (unwrap-ok (all-item-notices (ref (unwrap-ok (connect settings))))))
+
+(defn sample-acceptance ()
+  (->acceptance :option (option-choice/by-number 1)
+                :justification (str "Simple.")
+                :consequences (str "One store.")))
+
+(defn hide-others (settings read-set)
+  (hide-tables-outside settings (ref (tables-of read-set))))
+
+(defn held-items (settings)
+  (collect (map (iter (unwrap-ok (all-held-starts (ref (unwrap-ok (connect settings))))))
+                (fn (held)
+                  (pair (clone (:item held))
+                        (:status held))))))
+
+(deftest proposing-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "decision-rows-propose"))
+        draft (assoc (raised-and-blocking (research settings))
+                     :supersedes (some (accepted-id settings))))
+    (hide-others settings
+                 (ref (new-decision-reads (ref draft))))
+    (assert (ok? (propose-decision settings draft)))))
+
+(deftest revising-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "decision-rows-revise"))
+        target (accepted-id settings)
+        revision (->decision-revision :id (blocking-id settings
+                                                       (research settings))
+                                      :proposal (sample-proposal)
+                                      :supersedes (field-change/set-to target)))
+    (hide-others settings
+                 (ref (revision-reads (ref revision))))
+    (assert (ok? (revise-decision settings revision)))))
+
+(deftest asking-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "decision-rows-ask"))
+        id (blocking-id settings (research settings)))
+    (hide-others settings
+                 (ref (decision-reads (ref id))))
+    (assert (ok? (ask-decision settings id)))))
+
+(deftest accepting-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "decision-rows-accept"))
+        item (research settings)
+        made (unwrap-ok (propose-decision settings
+                                          (assoc (raised-and-blocking (ref
+                                                                        item))
+                                                 :supersedes (some (accepted-id settings)))))
+        id (clone (decision-id-of (ref made))))
+    (hide-others settings
+                 (ref (acceptance-reads (ref id))))
+    (assert (ok? (accept-decision settings id (sample-acceptance))))))
+
+(deftest rejecting-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "decision-rows-reject"))
+        id (blocking-id settings (research settings)))
+    (hide-others settings
+                 (ref (rejection-reads (ref id))))
+    (assert (ok? (reject-decision settings id (str "Not now."))))))
+
+(deftest deprecating-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "decision-rows-deprecate"))
+        id (accepted-id settings))
+    (hide-others settings
+                 (ref (decision-reads (ref id))))
+    (assert (ok? (deprecate-decision settings id (str "Replaced."))))))
+
+(deftest blocking-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "decision-rows-block"))
+        item (research settings)
+        id (proposed-id settings)
+        block (->decision-block :decision (clone id) :item (clone item)))
+    (hide-others settings
+                 (ref (block-reads (ref block))))
+    (assert (ok? (add-decision-block settings id item)))))
+
+(deftest unblocking-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "decision-rows-unblock"))
+        item (research settings)
+        id (blocking-id settings (clone item))
+        block (->decision-block :decision (clone id) :item (clone item)))
+    (hide-others settings
+                 (ref (unblock-reads (ref block))))
+    (assert (ok? (remove-decision-block settings id item)))))
+
+(deftest a-delivery-notice-and-a-read-use-only-the-tables-of-their-read-set
+  (let (settings (ref (scratch-ledger "decision-rows-delivery"))
+        id (accepted-id settings))
+    (hide-others settings
+                 (ref (decision-reads (ref id))))
+    (assert (ok? (notify-decision settings
+                                  (clone id)
+                                  (session-named "manager"))))
+    (assert (ok? (read-decision settings id (session-named "manager"))))))
+
+(deftest a-replan-notice-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "decision-rows-notice"))
+        id (rejected-blocking-id settings (research settings)))
+    (hide-others settings
+                 (ref (decision-notice-reads (ref id))))
+    (assert (ok? (notify-decision-kind settings id
+                                       (session-named "manager")
+                                       (notice-kind-named "replan"))))))
+
+(deftest a-command-on-one-decision-reads-no-other-decision-or-item
+  (let (settings (ref (scratch-ledger "decision-rows-one"))
+        item (research settings)
+        other-item (research settings)
+        other (blocking-id settings (clone other-item)))
+    (make-unreadable settings "decisions" "title"
+                     (as-str (:value other)))
+    (make-unreadable settings "items" "title"
+                     (as-str (:value other-item)))
+    (let (made (unwrap-ok (propose-decision settings
+                                            (raised-and-blocking (ref item))))
+          id (decision-id-of (ref made)))
+      (assert (ok? (remove-decision-block settings (clone id) (clone item))))
+      (assert (ok? (add-decision-block settings (clone id) (clone item))))
+      (assert (ok? (revise-decision settings
+                                    (->decision-revision
+                                      :id (clone id)
+                                      :proposal (sample-proposal)
+                                      :supersedes field-change/keep))))
+      (assert (ok? (ask-decision settings (clone id))))
+      (assert (ok? (notify-decision-kind settings
+                                         (clone id)
+                                         (session-named "manager")
+                                         (notice-kind-named "ask"))))
+      (assert (ok? (accept-decision settings (clone id) (sample-acceptance))))
+      (assert (ok? (notify-decision settings
+                                    (clone id)
+                                    (session-named "manager"))))
+      (assert (ok? (read-decision settings
+                                  (clone id)
+                                  (session-named "manager"))))
+      (assert (ok?
+                (deprecate-decision settings (clone id) (str "Replaced.")))))))
+
+(deftest rejecting-a-decision-reads-no-other-decision-or-item
+  (let (settings (ref (scratch-ledger "decision-rows-reject-one"))
+        item (research settings)
+        other-item (research settings)
+        other (blocking-id settings (clone other-item))
+        id (blocking-id settings item))
+    (make-unreadable settings "decisions" "title"
+                     (as-str (:value other)))
+    (make-unreadable settings "items" "title"
+                     (as-str (:value other-item)))
+    (assert (ok? (reject-decision settings id (str "Not now."))))))
+
+(deftest a-decision-that-blocks-an-epic-records-each-started-child-it-holds
+  (let (settings (ref (scratch-ledger "decision-held-epic"))
+        epic (added-id settings (kind-item-draft kind/epic))
+        child (added-id settings
+                        (assoc (kind-item-draft kind/research)
+                               :parent (some (clone epic))))
+        _ (added-id settings
+                    (assoc (kind-item-draft kind/research)
+                           :parent (some (clone epic)))))
+    (claimed settings (clone child))
+    (let (id (blocking-id settings (clone epic)))
+      (assert (= (held-items settings)
+                 (vec (pair (clone child) status/dispatched))))
+      (unwrap-ok (remove-decision-block settings (clone id) (clone epic)))
+      (unwrap-ok (add-decision-block settings (clone id) (clone epic)))
+      (assert (= (held-items settings)
+                 (vec (pair (clone child) status/dispatched)
+                      (pair (clone child) status/dispatched)))))))
+
+(deftest a-block-on-an-item-held-already-records-no-new-start
+  (let (settings (ref (scratch-ledger "decision-held-already"))
+        item (claimed settings (research settings)))
+    (blocking-id settings (clone item))
+    (blocking-id settings (clone item))
+    (assert (= (len (held-items settings)) 1))))
+
+(deftest rejecting-a-decision-about-no-item-clears-the-notices-about-it
+  (let (settings (ref (scratch-ledger "decision-notices-no-item"))
+        id (proposed-id settings))
+    (unwrap-ok (notify-decision-kind settings
+                                     (clone id)
+                                     (session-named "manager")
+                                     (notice-kind-named "ask")))
+    (let (rejected (unwrap-ok
+                     (reject-decision settings (clone id) (str "Not now."))))
+      (assert (= (len (:notices rejected)) 1)))
+    (assert (empty? (:notices (unwrap-ok (show-decision settings id)))))))
+
+(deftest dropping-an-item-clears-the-notices-in-an-epic-that-comes-after-it
+  (let (settings (ref (scratch-ledger "decision-drop-epic"))
+        raiser (research settings)
+        epic (added-id settings (kind-item-draft kind/epic))
+        child (added-id settings
+                        (assoc (kind-item-draft kind/research)
+                               :parent (some (clone epic)))))
+    (claimed settings (clone child))
+    (unwrap-ok (add-dep settings epic (clone raiser)))
+    (unwrap-ok (notify-item settings child
+                            (session-named "manager")
+                            (notice-kind-named "stall")))
+    (assert (= (len (item-notices settings)) 1))
+    (accept-drop settings raiser)
+    (assert (empty? (item-notices settings)))))

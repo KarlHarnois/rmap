@@ -3,9 +3,8 @@
 
 (use ledger/model item-id)
 
-(use ledger/model/pull-requests ->design-terms
-                                ->design-waiver ->head
-                                design-terms design-waiver)
+(use ledger/model/pull-requests ->design-terms design-terms
+                                design-waiver)
 
 (use ledger/names design-gate-names)
 
@@ -13,9 +12,12 @@
                               database-failure query)
 
 (use ledger/sqlite/rows named-cell rows->values text-cell)
-(use ledger/model/decision-ids text->decision-id)
 (use ledger/model/item-ids text->item-id)
 (use collections/lists group-of grouped-by value-at)
+
+(use ledger/sqlite/design-waivers item-waiver
+                                  item-waivers-in)
+
 (use ledger/sqlite/item-filter item-condition item-filter)
 
 (export design-terms-for design-terms-in design-waivers-of
@@ -23,15 +25,6 @@
 
 (def every-gate
   "SELECT i.id, r.design_review FROM items i JOIN roadmaps r ON r.id = i.roadmap_id")
-
-(def every-waiver
-  "SELECT d.item_id, d.id, d.head_sha FROM decisions d JOIN decision_options o ON o.decision_id = d.id AND o.option_id = d.chosen_option_id WHERE d.item_id IS NOT NULL AND d.status = 'accepted' AND o.effect = 'merge-without-design-review' AND d.head_sha IS NOT NULL")
-
-(def waiver-order " ORDER BY d.decided_at, d.id")
-
-(defstruct item-waiver
-  :item item-id
-  :waiver design-waiver)
 
 (type design-waivers-of
   (fn ((ref connection) (ref item-id))
@@ -74,18 +67,6 @@
          (database-failure (str "no design terms for the item "
                                 (:value item)))))
 
-(type item-waivers-in
-  (fn ((ref connection) (ref item-filter))
-    (result (vec item-waiver) database-error)))
-
-(defn item-waivers-in (connection filter)
-  (let-try (rows (query connection
-                        (as-str (str every-waiver " AND "
-                                     (item-condition filter "d.item_id")
-                                     waiver-order))
-                        (ref (vec))))
-    (rows->values (ref rows) row->item-waiver)))
-
 (defn terms-by-item (gate-rows waivers)
   (let (waivers-by-item (grouped-by waivers waived-item))
     (map-ok (rows->values gate-rows
@@ -115,12 +96,3 @@
 (defn waivers-of (waivers item)
   (collect (map (iter (group-of waivers item))
              (fn (waived) (clone (:waiver waived))))))
-
-(defn row->item-waiver (row)
-  (let-try (item (text-cell row 0)
-            decision (text-cell row 1)
-            head (text-cell row 2))
-    (ok (->item-waiver :item (text->item-id item)
-                       :waiver (->design-waiver :decision (text->decision-id
-                                                            decision)
-                                                :head (->head :sha head))))))

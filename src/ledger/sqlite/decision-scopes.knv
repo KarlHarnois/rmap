@@ -1,0 +1,70 @@
+(module
+  "Finds the decisions a decision command can change, the ones it names and the ones they supersede, and the items it reaches: the ones it names, the raiser and the blocked items of each such decision, and the children of all those.")
+
+(use ledger/core/decision-surroundings decision-scope)
+(use ledger/model item-id)
+
+(use ledger/model/decision-ids decision-id decision-id->text
+                               text->decision-id)
+
+(use ledger/model/item-ids item-id->text text->item-id)
+
+(use ledger/sqlite/connection connection database-error
+                              query)
+
+(use ledger/sqlite/name-lists quoted-names)
+(use ledger/sqlite/rows rows->values text-cell)
+
+(export items-reached linked-decisions)
+
+(def reached-items
+  ", seeds(id) AS (SELECT id FROM named UNION SELECT item_id FROM decisions WHERE item_id IS NOT NULL AND id IN (SELECT id FROM linked) UNION SELECT item_id FROM decision_blocks WHERE decision_id IN (SELECT id FROM linked)) SELECT id FROM seeds UNION SELECT items.id FROM items JOIN seeds ON items.parent_id = seeds.id")
+
+(type linked-decisions
+  (fn ((ref connection) (ref decision-scope))
+    (result (vec decision-id) database-error)))
+
+(defn linked-decisions (connection scope)
+  (map-ok (ids-in connection scope
+                  " SELECT id FROM linked ORDER BY id")
+          (fn (ids)
+            (collect (map (iter ids)
+                       (fn (id) (text->decision-id (clone id))))))))
+
+(type items-reached
+  (fn ((ref connection) (ref decision-scope))
+    (result (vec item-id) database-error)))
+
+(defn items-reached (connection scope)
+  (map-ok (ids-in connection scope reached-items)
+    (fn (ids)
+      (collect (map (iter ids)
+                 (fn (id) (text->item-id (clone id))))))))
+
+(type ids-in
+  (fn ((ref connection)
+       (ref decision-scope)
+       (ref str))
+    (result (vec string) database-error)))
+
+(defn ids-in (connection scope selection)
+  (let-try (rows (query connection
+                        (as-str (str (scope-tables scope) selection))
+                        (ref (vec))))
+    (rows->values (ref rows)
+      (fn (row) (text-cell row 0)))))
+
+(type scope-tables
+  (fn ((ref decision-scope)) string))
+
+(defn scope-tables (scope)
+  (let (decisions (quoted-names (ref (collect (map (iter (:decisions scope))
+                                                   decision-id->text)))))
+    (str "WITH linked(id) AS (SELECT id FROM decisions WHERE id IN "
+         decisions
+         " UNION SELECT supersedes_id FROM decisions WHERE supersedes_id IS NOT NULL AND id IN "
+         decisions
+         "), named(id) AS (SELECT id FROM items WHERE id IN "
+         (quoted-names (ref (collect (map (iter (:items scope))
+                                          item-id->text))))
+         ")")))

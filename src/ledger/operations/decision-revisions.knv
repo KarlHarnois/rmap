@@ -1,81 +1,88 @@
 (module
-  "Revises a proposed decision in one transaction with its event.")
+  "Declares the rows that revising a decision reads, and decides from them whether it may be revised and what the revision changes.")
 
-(use ledger/model/decisions decision)
-(use ledger/core/option-effects check-unfrozen-options)
-(use ledger/core/option-ids with-recommended-number)
+(use collections/lists joined option->vec)
+(use ledger/core/decided ->decided decided)
 
-(use ledger/operations/decision-options check-options
-                                        fresh-option-ids
-                                        raiser-of)
+(use ledger/core/decision-changes decision-edited
+                                  options-replaced)
 
 (use ledger/core/decisions check-revisable decision-revision
                            revised-decision)
 
+(use ledger/core/facts existing-decision facts)
+
+(use ledger/core/option-effects check-options
+                                check-unfrozen-options)
+
+(use ledger/core/option-id-needs option-id-need-of)
+(use ledger/core/option-ids with-recommended-number)
 (use ledger/core/proposals check-proposal)
-(use ledger/sqlite/decisions update-decision)
-
-(use ledger/operations/transaction in-transaction record
-                                   transaction)
-
-(use ledger/operations/lookups existing-decision)
-(use ledger/operations/decisions check-supersedes)
+(use ledger/core/read-set decision-reads item-key rows)
+(use ledger/core/supersede-targets supersede-target)
 (use ledger/decision-events decision-revised)
-(use ledger/failure failure)
+(use ledger/model decision-id)
+(use ledger/model/decisions decision)
 (use ledger/model/field-changes field-change)
+(use ledger/refusal refusal)
 
-(export revise-decision)
+(export decide-revision revision-reads)
 
-(defn revise-decision (settings revision)
-  (in-transaction settings
-    (fn (transaction)
-      (store-revision transaction (ref revision)))))
+(type revision-reads
+  (fn ((ref decision-revision))
+    (vec rows)))
 
-(type store-revision
-  (fn ((ref transaction) (ref decision-revision))
-    (result decision failure)))
+(defn revision-reads (revision)
+  (let (id (ref (:id revision))
+        options (ref (:options (:proposal revision))))
+    (-> (decision-reads id)
+        (joined (vec (rows/item (item-key/raising (clone id)))
+                     (rows/fresh-option-ids
+                       (option-id-need-of options (some (clone id))))))
+        (joined (option->vec (map-some (new-target (ref (:supersedes revision)))
+                               (fn (id) (rows/decision id))))))))
 
-(defn store-revision (transaction revision)
+(type decide-revision
+  (fn ((ref facts) decision-revision)
+    (result (decided decision) refusal)))
+
+(defn decide-revision (facts revision)
   (let-try (proposal (with-recommended-number (clone (:proposal revision))))
-    (store-resolved transaction
-                    (ref (assoc (clone revision) :proposal proposal)))))
+    (decide-numbered facts
+                     (ref (assoc revision :proposal proposal)))))
 
-(type store-resolved
-  (fn ((ref transaction) (ref decision-revision))
-    (result decision failure)))
+(type decide-numbered
+  (fn ((ref facts) (ref decision-revision))
+    (result (decided decision) refusal)))
 
-(defn store-resolved (transaction revision)
-  (let (connection (ref (:connection transaction)))
-    (let-try (before (existing-decision connection (ref (:id revision)))
+(defn decide-numbered (facts revision)
+  (let (proposal (ref (:proposal revision)))
+    (let-try (before (existing-decision facts (ref (:id revision)))
               _ (check-revisable (ref before))
-              _ (check-retarget connection
-                                (ref (:roadmap-id before))
-                                (ref (:supersedes revision)))
-              _ (check-proposal (ref (:proposal revision)))
-              _ (check-unfrozen-options (ref before)
-                                        (ref (:proposal revision)))
-              raiser (raiser-of transaction
-                                (ref (:raised-by (:reach before))))
-              _ (check-options (ref (:proposal revision))
-                               (ref (assoc raiser
-                                           :head (clone (:head before)))))
-              fresh (fresh-option-ids connection
-                                      (ref (:proposal revision))
-                                      (option-ids-of (ref before))))
-      (let (after (revised-decision (ref before) revision (ref fresh)))
-        (let-try (_ (update-decision connection (ref after))
-                  _ (record transaction
-                            (decision-revised (ref before) (ref after))))
-          (ok after))))))
+              _ (supersede-target facts
+                                  (ref (new-target (ref (:supersedes
+                                                          revision))))
+                                  (ref (:roadmap-id before)))
+              _ (check-proposal proposal)
+              _ (check-unfrozen-options (ref before) proposal)
+              _ (check-options proposal
+                               (ref (map-some (first (:items facts)) clone))
+                               (ref (:head before))))
+      (ok (revised before revision (ref (:fresh-option-ids facts)))))))
 
-(defn check-retarget (connection roadmap-id change)
+(defn revised (before revision fresh-option-ids)
+  (let (after (revised-decision (ref before) revision fresh-option-ids))
+    (->decided :changes (joined (vec (decision-edited (ref before) (ref after)))
+                                (options-replaced (ref before) (ref after)))
+               :events (vec (decision-revised (ref before) (ref after)))
+               :reply after)))
+
+(type new-target
+  (fn ((ref (field-change decision-id)))
+    (option decision-id)))
+
+(defn new-target (change)
   (match change
-    (field-change/keep (ok (do)))
-    (field-change/clear (ok (do)))
-    ((field-change/set-to id)
-     (check-supersedes connection roadmap-id
-                       (ref (some (clone id)))))))
-
-(defn option-ids-of (decision)
-  (collect (map (iter (:options decision))
-             (fn (option) (clone (:id option))))))
+    (field-change/keep none)
+    (field-change/clear none)
+    ((field-change/set-to id) (some (clone id)))))

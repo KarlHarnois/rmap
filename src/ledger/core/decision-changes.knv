@@ -1,0 +1,94 @@
+(module
+  "Gives the changes that store a new decision, one that replaces another in place, and the items a decision blocks.")
+
+(use collections/lists joined)
+
+(use ledger/core/decided ->edit change edited-record
+                         stored-record)
+
+(use ledger/core/option-rows options->rows)
+(use ledger/model decision-id item-id)
+(use ledger/model/decision-rows ->decision-block)
+(use ledger/model/decisions decision decision-id-of)
+
+(export block-deletes block-inserts decision-edited
+        decision-inserts options-replaced)
+
+(type decision-inserts
+  (fn ((ref decision)) (vec change)))
+
+(defn decision-inserts (decision)
+  (-> (vec (change/insert (stored-record/decision (clone decision))))
+      (joined (inserts (ref (option-records decision))))
+      (joined (block-inserts (decision-id-of decision)
+                             (ref (:blocks (:reach decision)))))))
+
+(type decision-edited
+  (fn ((ref decision) (ref decision))
+    change))
+
+(defn decision-edited (before after)
+  (change/update (edited-record/decision (->edit :before (clone before)
+                                                 :after (clone after)))))
+
+(type options-replaced
+  (fn ((ref decision) (ref decision))
+    (vec change)))
+
+(defn options-replaced (before after)
+  (joined (collect (map (reverse (option-records before))
+                     (fn (record)
+                       (change/delete (clone record)))))
+          (inserts (ref (option-records after)))))
+
+(type block-inserts
+  (fn ((ref decision-id) (ref (vec item-id)))
+    (vec change)))
+
+(defn block-inserts (decision items)
+  (inserts (ref (block-records decision items))))
+
+(type block-deletes
+  (fn ((ref decision-id) (ref (vec item-id)))
+    (vec change)))
+
+(defn block-deletes (decision items)
+  (collect (map (iter (block-records decision items))
+             (fn (record)
+               (change/delete (clone record))))))
+
+(type inserts
+  (fn ((ref (vec stored-record)))
+    (vec change)))
+
+(defn inserts (records)
+  (collect (map (iter records)
+             (fn (record)
+               (change/insert (clone record))))))
+
+(type block-records
+  (fn ((ref decision-id) (ref (vec item-id)))
+    (vec stored-record)))
+
+(defn block-records (decision items)
+  (collect (map (iter items)
+             (fn (item)
+               (stored-record/decision-block (->decision-block :decision (clone decision)
+                                                               :item (clone item)))))))
+
+(type option-records
+  (fn ((ref decision))
+    (vec stored-record)))
+
+(defn option-records (decision)
+  (let (rows (options->rows (decision-id-of decision)
+                            (ref (:options decision))))
+    (-> (collect (map (iter (:options rows))
+                   (fn (record)
+                     (stored-record/decision-option (clone record)))))
+        (joined (collect (map (iter (:points rows))
+                           (fn (point)
+                             (stored-record/option-point (clone point))))))
+        (joined (collect (map (iter (:skips rows))
+                           (fn (skip)
+                             (stored-record/option-skip (clone skip)))))))))

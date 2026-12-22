@@ -1,18 +1,26 @@
 (module
   "Reads from the `decisions` table each decision an item raised that was asked of the owner.")
 
-(use ledger/model/raised-asks ->raised-ask raised-ask)
-(use ledger/names decision-status-names)
+(use ledger/core/columns cell column column-of
+                         optional-text->cell text->cell)
 
-(use ledger/sqlite/connection connection database-error
-                              query)
-
-(use ledger/sqlite/rows named-cell optional-text-cell
-                        rows->values text-cell)
-
-(use ledger/model/items text->item-id text->timestamp)
 (use ledger/model/decision-ids text->decision-id)
+(use ledger/model/item-ids text->item-id)
+
+(use ledger/model/items optional-timestamp-text
+                        text->timestamp)
+
+(use ledger/model/raised-asks ->raised-ask raised-ask)
+(use ledger/names case-name decision-status-names)
+(use ledger/sqlite/connection connection database-error)
 (use ledger/sqlite/item-filter item-condition item-filter)
+
+(use ledger/sqlite/named-cells name-named
+                               optional-text-named
+                               text-named)
+
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->table select-rows table)
 
 (export all-raised-asks raised-asks-in)
 
@@ -24,19 +32,58 @@
     (result (vec raised-ask) database-error)))
 
 (defn raised-asks-in (connection filter)
-  (let-try (rows (query connection
-                        (as-str (str "SELECT id, item_id, status, asked_at, decided_at FROM decisions WHERE item_id IS NOT NULL AND asked_at IS NOT NULL AND "
-                                     (item-condition filter "item_id")
-                                     " ORDER BY item_id, id"))
-                        (ref (vec))))
-    (rows->values (ref rows) row->raised-ask)))
+  (select-rows connection
+               (ref (raised-ask-table))
+               (as-str (str "item_id IS NOT NULL AND asked_at IS NOT NULL AND "
+                            (item-condition filter "item_id")))
+               (ref (vec))))
 
-(defn row->raised-ask (row)
-  (let-try (decision (text-cell row 0)
-            item (text-cell row 1)
-            status (named-cell row 2 decision-status-names)
-            asked-at (text-cell row 3)
-            decided-at (optional-text-cell row 4))
+(type raised-ask-table
+  (fn () (table raised-ask)))
+
+(defn raised-ask-table ()
+  (->table :stored (->stored-table :name (str "decisions")
+                                   :key (vec (column-of "id" id-of))
+                                   :columns (raised-ask-columns))
+           :derived (vec)
+           :order (str "item_id, id")
+           :row->record row->raised-ask))
+
+(type raised-ask-columns
+  (fn () (vec (column raised-ask))))
+
+(defn raised-ask-columns ()
+  (vec (column-of "id" id-of)
+       (column-of "item_id" item-of)
+       (column-of "status" status-of)
+       (column-of "asked_at" asked-at-of)
+       (column-of "decided_at" decided-at-of)))
+
+(defn id-of (ask)
+  (text->cell (as-str (:value (:decision ask)))))
+
+(defn item-of (ask)
+  (text->cell (as-str (:value (:item ask)))))
+
+(defn status-of (ask)
+  (text->cell (case-name decision-status-names (:status ask))))
+
+(defn asked-at-of (ask)
+  (text->cell (as-str (:value (:asked-at ask)))))
+
+(defn decided-at-of (ask)
+  (optional-text->cell (optional-timestamp-text (ref (:decided-at ask)))))
+
+(type row->raised-ask
+  (fn ((ref (vec (pair string cell))))
+    (result raised-ask database-error)))
+
+(defn row->raised-ask (cells)
+  (let-try (decision (text-named cells "id")
+            item (text-named cells "item_id")
+            status (name-named cells "status" decision-status-names)
+            asked-at (text-named cells "asked_at")
+            decided-at (optional-text-named cells "decided_at"))
     (ok (->raised-ask :decision (text->decision-id decision)
                       :item (text->item-id item)
                       :status status

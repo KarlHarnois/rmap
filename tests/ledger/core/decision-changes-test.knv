@@ -1,0 +1,69 @@
+(use ledger/core/decided change stored-record)
+
+(use ledger/core/decision-changes block-deletes
+                                  block-inserts
+                                  decision-inserts
+                                  options-replaced)
+
+(use ledger/model decision-status)
+(use ledger/model/decision-rows ->decision-block)
+(use ledger/model/decisions with-blocks)
+(use support/decisions decision-id-named sample-decision)
+(use support/items id-of)
+
+(defn blocking ()
+  (with-blocks (sample-decision decision-status/proposed)
+               (vec (id-of "rm-0002"))))
+
+(defn change-names (changes)
+  (collect (map (iter changes)
+             (fn (change)
+               (match change
+                 ((insert record) (str "insert " (record-name record)))
+                 ((delete record) (str "delete " (record-name record)))
+                 ((update _) (str "update")))))))
+
+(defn record-name (record)
+  (match record
+    ((decision _) "decision")
+    ((decision-option _) "option")
+    ((option-point _) "point")
+    ((option-skip _) "skip")
+    ((decision-block _) "block")
+    (_ "other")))
+
+(defn block-record ()
+  (stored-record/decision-block (->decision-block :decision (decision-id-named
+                                                              "rm-d001")
+                                                  :item (id-of "rm-0002"))))
+
+(deftest a-new-decision-is-stored-before-what-refers-to-it
+  (assert (= (change-names (ref (decision-inserts (ref (blocking)))))
+             (vec (str "insert decision")
+                  (str "insert option")
+                  (str "insert option")
+                  (str "insert point")
+                  (str "insert point")
+                  (str "insert block")))))
+
+(deftest replaced-options-are-deleted-after-their-points
+  (let (before (blocking)
+        after (assoc (clone before) :options (vec)))
+    (assert (= (change-names (ref (options-replaced (ref before) (ref after))))
+               (vec (str "delete point")
+                    (str "delete point")
+                    (str "delete option")
+                    (str "delete option"))))
+    (assert (= (change-names (ref (options-replaced (ref after) (ref before))))
+               (vec (str "insert option")
+                    (str "insert option")
+                    (str "insert point")
+                    (str "insert point"))))))
+
+(deftest a-block-is-inserted-and-deleted-as-one-record
+  (let (decision (decision-id-named "rm-d001")
+        items (vec (id-of "rm-0002")))
+    (assert (= (block-inserts (ref decision) (ref items))
+               (vec (change/insert (block-record)))))
+    (assert (= (block-deletes (ref decision) (ref items))
+               (vec (change/delete (block-record)))))))

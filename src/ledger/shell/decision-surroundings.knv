@@ -1,0 +1,65 @@
+(module
+  "Loads the rows around some decisions and items that a decision command reads.")
+
+(use collections/lists option->vec)
+(use ledger/core/decision-surroundings decision-surroundings)
+(use ledger/core/facts facts)
+
+(use ledger/core/gathered-facts with-decisions
+                                with-roadmaps)
+
+(use ledger/failure failure)
+(use ledger/model timestamp)
+(use ledger/operations/snapshot snapshot-within)
+(use ledger/shell/noticed-lines noticed-lines-around)
+(use ledger/sqlite/connection connection)
+
+(use ledger/sqlite/decision-scopes items-reached
+                                   linked-decisions)
+
+(use ledger/sqlite/roadmaps roadmaps-of-decisions)
+(use ledger/sqlite/decisions decision-superseded-by)
+(use ledger/sqlite/item-filter item-filter)
+(use ledger/sqlite/live-sessions live-worker-sessions-in)
+(use ledger/sqlite/notice-scopes items-behind)
+
+(export with-surroundings)
+
+(type with-surroundings
+  (fn ((ref connection)
+       facts
+       (ref decision-surroundings)
+       (ref timestamp))
+    (result facts failure)))
+
+(defn with-surroundings (connection loaded surroundings at)
+  (match surroundings
+    ((superseded-by id)
+     (let-try (found (decision-superseded-by connection id))
+       (ok (with-decisions loaded (option->vec found)))))
+    ((roadmap-of id)
+     (let-try (found (roadmaps-of-decisions connection
+                                            (ref (vec (clone id)))))
+       (ok (with-roadmaps loaded found))))
+    ((items scope)
+     (let-try (reached (items-reached connection scope)
+               behind (items-behind connection
+                                    (ref reached)
+                                    (ref (vec)))
+               found (snapshot-within connection
+                                      (ref (item-filter/named-items behind))))
+       (ok (assoc loaded :surroundings found))))
+    ((workers scope)
+     (let-try (reached (items-reached connection scope)
+               found (live-worker-sessions-in connection
+                                              (ref (item-filter/named-items
+                                                     reached))))
+       (ok (assoc loaded :worker-sessions found))))
+    ((notices scope)
+     (let-try (reached (items-reached connection scope)
+               linked (linked-decisions connection scope)
+               found (noticed-lines-around connection
+                                           (ref reached)
+                                           (ref linked)
+                                           at))
+       (ok (assoc loaded :noticed-lines found))))))

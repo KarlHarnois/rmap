@@ -1,0 +1,129 @@
+(module
+  "Declares the `decisions` table and turns each of its rows, with its roadmap's name and its successor, into a decision with no options, no blocked items and no notices.")
+
+(use ledger/core/columns cell)
+
+(use ledger/core/decision-columns decision-columns
+                                  decision-key-column)
+
+(use ledger/model ->decision-reach)
+(use ledger/model/decision-ids text->decision-id)
+
+(use ledger/model/decisions ->decision ->outcome
+                            ->recommendation decision
+                            outcome text->option-id)
+
+(use ledger/model/item-ids text->item-id text->roadmap-id)
+(use ledger/model/items text->timestamp)
+(use ledger/model/pull-requests ->head)
+
+(use ledger/model/references text->command-actor
+                             text->roadmap-name)
+
+(use ledger/names decision-status-names)
+(use ledger/sqlite/connection database-error)
+(use ledger/sqlite/deliveries cells->delivery)
+
+(use ledger/sqlite/named-cells int-named name-named
+                               optional-int-named
+                               optional-text-named
+                               text-named)
+
+(use ledger/sqlite/stored-tables ->stored-table)
+
+(use ledger/sqlite/tables ->derived-column ->table
+                          derived-column table)
+
+(export decision-table)
+
+(type decision-table
+  (fn () (table decision)))
+
+(defn decision-table ()
+  (->table :stored (->stored-table :name (str "decisions")
+                                   :key (vec (decision-key-column))
+                                   :columns (decision-columns))
+           :derived (vec (roadmap-name-column) (successor-column))
+           :order (str "created_at, rowid")
+           :row->record row->decision))
+
+(type roadmap-name-column (fn () derived-column))
+
+(defn roadmap-name-column ()
+  (->derived-column :name (str "roadmap_name")
+                    :expression (str "(SELECT roadmaps.name FROM roadmaps WHERE roadmaps.id = decisions.roadmap_id)")))
+
+(type successor-column (fn () derived-column))
+
+(defn successor-column ()
+  (->derived-column :name (str "superseded_by")
+                    :expression (str "(SELECT successors.id FROM (SELECT id, supersedes_id, ROW_NUMBER() OVER (PARTITION BY supersedes_id ORDER BY decided_at, id) AS place FROM decisions WHERE supersedes_id IS NOT NULL AND status IN ('accepted', 'deprecated', 'superseded')) successors WHERE successors.supersedes_id = decisions.id AND successors.place = 1)")))
+
+(type row->decision
+  (fn ((ref (vec (pair string cell))))
+    (result decision database-error)))
+
+(defn row->decision (cells)
+  (let-try (id (text-named cells "id")
+            roadmap-id (text-named cells "roadmap_id")
+            roadmap-name (text-named cells "roadmap_name")
+            item (optional-text-named cells "item_id")
+            title (text-named cells "title")
+            context (text-named cells "context")
+            status (name-named cells "status" decision-status-names)
+            recommended (int-named cells "recommended_option")
+            reason (text-named cells "recommendation_reason")
+            outcome (cells->outcome cells)
+            deprecation-reason (optional-text-named cells "deprecation_reason")
+            supersedes (optional-text-named cells "supersedes_id")
+            superseded-by (optional-text-named cells "superseded_by")
+            head (optional-text-named cells "head_sha")
+            asked-at (optional-text-named cells "asked_at")
+            first-asked-at (optional-text-named cells "first_asked_at")
+            deliver-to (optional-text-named cells "deliver_to")
+            read-at (optional-text-named cells "read_at")
+            notified-at (optional-text-named cells "notified_at")
+            created-at (text-named cells "created_at"))
+    (ok (->decision
+          :reach (->decision-reach :decision (text->decision-id id)
+                                   :status status
+                                   :raised-by (map-some item text->item-id)
+                                   :blocks (vec))
+          :roadmap-id (text->roadmap-id roadmap-id)
+          :roadmap-name (text->roadmap-name roadmap-name)
+          :title title
+          :context context
+          :options (vec)
+          :recommendation (->recommendation :option recommended :reason reason)
+          :outcome outcome
+          :deprecation-reason deprecation-reason
+          :supersedes (map-some supersedes text->decision-id)
+          :superseded-by (map-some superseded-by text->decision-id)
+          :head (map-some head
+                  (fn (sha) (->head :sha sha)))
+          :asked-at (map-some asked-at text->timestamp)
+          :first-asked-at (map-some first-asked-at text->timestamp)
+          :delivery (cells->delivery deliver-to read-at notified-at)
+          :notices (vec)
+          :created-at (text->timestamp created-at)))))
+
+(type cells->outcome
+  (fn ((ref (vec (pair string cell))))
+    (result (option outcome) database-error)))
+
+(defn cells->outcome (cells)
+  (let-try (chosen (optional-int-named cells "chosen_option")
+            chosen-id (optional-text-named cells "chosen_option_id")
+            justification (optional-text-named cells "justification")
+            consequences (optional-text-named cells "consequences")
+            decided-by (optional-text-named cells "decided_by")
+            decided-at (optional-text-named cells "decided_at"))
+    (ok (map-some decided-at
+          (fn (at)
+            (->outcome :option chosen
+                       :option-id (map-some (clone chosen-id) text->option-id)
+                       :justification (unwrap-or (clone justification) (str ""))
+                       :consequences (clone consequences)
+                       :decided-by (text->command-actor
+                                     (unwrap-or (clone decided-by) (str "")))
+                       :decided-at (text->timestamp at)))))))

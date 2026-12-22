@@ -1,0 +1,89 @@
+(use json/value json->source)
+(use ledger/core/applied-moves applied)
+(use ledger/core/decision-acceptances ->decision-acceptance)
+(use ledger/core/item-closings ->item-closing)
+(use ledger/core/move move)
+(use ledger/decision-acceptance-events acceptance-recorded)
+(use ledger/model ->timestamp decision-status kind status)
+
+(use ledger/model/decisions ->option-id ->outcome
+                            option-effect with-blocks
+                            with-status)
+
+(use ledger/model/events event-type)
+(use support/decisions decision-id-named sample-decision)
+(use support/items id-of work-item)
+(use support/references actor-of)
+
+(def accepted-changes
+  "\"changes\":{\"chosen_option\":{\"new\":2,\"old\":null},\"chosen_option_id\":{\"new\":\"o2\",\"old\":null},\"consequences\":{\"new\":\"Run Redis.\",\"old\":null},\"decided_at\":{\"new\":\"2026-02-01T00:00:00Z\",\"old\":null},\"decided_by\":{\"new\":\"owner\",\"old\":null},\"justification\":{\"new\":\"Fast.\",\"old\":null},\"status\":{\"new\":\"accepted\",\"old\":\"proposed\"}}")
+
+(defn plain-acceptance ()
+  (->decision-acceptance :before (before)
+                         :after (after)
+                         :superseded none
+                         :effect none
+                         :dropped none))
+
+(defn after ()
+  (-> (before)
+      (with-status decision-status/accepted)
+      (assoc :outcome (some (->outcome :option (some 2)
+                                       :option-id (some (->option-id :value (str
+                                                                              "o2")))
+                                       :justification (str "Fast.")
+                                       :consequences (some (str "Run Redis."))
+                                       :decided-by (actor-of "owner")
+                                       :decided-at (accepted-at))))))
+
+(defn before ()
+  (with-blocks (sample-decision decision-status/proposed)
+               (vec (id-of "rm-0002"))))
+
+(defn accepted-at ()
+  (->timestamp :value (str "2026-02-01T00:00:00Z")))
+
+(defn recorded (acceptance)
+  (json->source (ref (:payload (acceptance-recorded (ref acceptance))))))
+
+(deftest an-acceptance-records-the-outcome
+  (assert (= (:type (acceptance-recorded (ref (plain-acceptance))))
+             event-type/decision-accepted))
+  (assert (= (recorded (plain-acceptance))
+             (str "{" accepted-changes "}"))))
+
+(deftest an-acceptance-records-the-superseded-decision-and-the-blocks-taken-over
+  (let (target (assoc (sample-decision decision-status/rejected)
+                      :reach (assoc (clone (:reach (before)))
+                                    :decision (decision-id-named "rm-d000")
+                                    :status decision-status/rejected
+                                    :blocks (vec (id-of "rm-0003")))))
+    (assert (= (recorded (assoc (plain-acceptance)
+                                :after (with-blocks (after)
+                                                    (vec (id-of "rm-0002")
+                                                         (id-of "rm-0003")))
+                                :superseded (some target)))
+               (str "{\"blocks\":{\"new\":[\"rm-0002\",\"rm-0003\"],\"old\":[\"rm-0002\"]},"
+                    accepted-changes
+                    ",\"superseded\":{\"blocks\":{\"new\":[],\"old\":[\"rm-0003\"]},\"changes\":{\"status\":{\"new\":\"superseded\",\"old\":\"rejected\"}},\"decision\":\"rm-d000\"}}")))))
+
+(deftest an-acceptance-names-a-design-effect-alone
+  (assert (= (recorded (assoc (plain-acceptance)
+                              :effect (some
+                                        option-effect/another-design-round)))
+             (str "{\"applied_effect\":{\"effect\":\"another-design-round\"},"
+                  accepted-changes "}"))))
+
+(deftest an-acceptance-records-the-item-its-drop-effect-dropped
+  (let (item (work-item "rm-0001" kind/build status/open)
+        closing (->item-closing :applied (applied (ref item)
+                                                  (move/drop (str "Fast."))
+                                                  (ref (accepted-at)))
+                                :worker none
+                                :ended-review none
+                                :application none))
+    (assert (= (recorded (assoc (plain-acceptance)
+                                :effect (some option-effect/drop)
+                                :dropped (some closing)))
+               (str "{\"applied_effect\":{\"effect\":\"drop\",\"item\":{\"changes\":{\"closed_at\":{\"new\":\"2026-02-01T00:00:00Z\",\"old\":null},\"status\":{\"new\":\"dropped\",\"old\":\"open\"}},\"reason\":\"Fast.\"}},"
+                    accepted-changes "}")))))

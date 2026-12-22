@@ -1,129 +1,107 @@
 (module
-  "Describes each change to a decision as an event to record.")
+  "Declares the events that record a change to a decision and gives the columns of a decision as JSON values. The event of a new or a revised decision adds the options and the blocks the change sets.")
 
-(use collections/lists joined)
-(use json/value array json object text->json)
+(use json/value array json)
+(use ledger/changes change-entry updated)
+(use ledger/core/columns column-cells)
+(use ledger/core/decision-columns recorded-decision-columns)
 
-(use ledger/model/decisions decision decision-id-of
-                            decision-status-of)
+(use ledger/event-declaration ->event-additions
+                              ->event-declaration
+                              ->event-subject
+                              change-event-with
+                              event-declaration
+                              event-subject
+                              insert-event-with)
 
-(use ledger/model/events ->event-draft event-draft
-                         event-type)
-
-(use ledger/names case-name decision-status-names)
-(use ledger/json-values ids->json)
-(use ledger/decision-columns decision->columns)
+(use ledger/json-values cells->json ids->json)
+(use ledger/model/decisions decision decision-id-of)
+(use ledger/model/events event-draft event-type)
 (use ledger/option-columns options->json)
 
-(use ledger/changes inserted-columns only-changed
-                    payload-with-changes updated-columns)
+(export decision->columns decision-accepted decision-asked
+        decision-deprecated decision-notified
+        decision-proposed decision-read decision-rejected
+        decision-revised)
 
-(export decision-accepted decision-asked decision-deprecated
-        decision-notified decision-proposed decision-read
-        decision-rejected decision-revised)
+(type decision-proposed
+  (fn ((ref decision)) event-draft))
 
 (defn decision-proposed (decision)
-  (decision-event decision event-type/decision-proposed
-                  (payload-with-changes
-                    (ref (inserted-columns (ref (decision->columns decision))))
-                    (vec (old-and-new "options"
-                                      (array (vec))
-                                      (options->json (ref (:options decision))))
-                         (old-and-new "blocks"
-                                      (array (vec))
-                                      (ids->json (ref (:blocks (:reach decision)))))))))
+  (insert-event-with
+    (ref (decision-change event-type/decision-proposed))
+    decision
+    (->event-additions
+      :changes (vec)
+      :context (vec (change-entry (ref (updated "options"
+                                                (array (vec))
+                                                (options->json (ref (:options decision))))))
+                    (change-entry (ref (updated "blocks"
+                                                (array (vec))
+                                                (ids->json (ref (:blocks (:reach
+                                                                           decision)))))))))))
+
+(type decision-revised
+  (fn ((ref decision) (ref decision))
+    event-draft))
 
 (defn decision-revised (before after)
-  (decision-event after event-type/decision-revised
-                  (payload-with-changes (ref (changed-columns before after))
-                                        (option-changes before after))))
+  (change-event-with (ref (decision-change event-type/decision-revised))
+                     before after
+                     (->event-additions :changes (vec)
+                                        :context (option-changes before
+                                                                 after))))
 
-(defn decision-asked (before after)
-  (decision-event after event-type/decision-asked
-                  (payload-with-changes (ref (changed-columns before after))
-                                        (vec))))
+(defn decision-asked ()
+  (decision-change event-type/decision-asked))
 
-(defn decision-accepted (before after superseded effect)
-  (decision-event after event-type/decision-accepted
-                  (payload-with-changes
-                    (ref (changed-columns before after))
-                    (joined (accepted-context before after superseded)
-                            effect))))
+(defn decision-accepted ()
+  (decision-change event-type/decision-accepted))
 
-(defn decision-rejected (before after)
-  (decision-event after event-type/decision-rejected
-                  (payload-with-changes (ref (changed-columns before after))
-                                        (vec))))
+(defn decision-rejected ()
+  (decision-change event-type/decision-rejected))
 
-(defn decision-deprecated (before after)
-  (decision-event after event-type/decision-deprecated
-                  (payload-with-changes (ref (changed-columns before after))
-                                        (vec))))
+(defn decision-deprecated ()
+  (decision-change event-type/decision-deprecated))
 
-(defn decision-read (before after)
-  (decision-event after event-type/decision-read
-                  (payload-with-changes (ref (changed-columns before after))
-                                        (vec))))
+(defn decision-read ()
+  (decision-change event-type/decision-read))
 
-(defn decision-notified (before after)
-  (decision-event after event-type/decision-notified
-                  (payload-with-changes (ref (changed-columns before after))
-                                        (vec))))
+(defn decision-notified ()
+  (decision-change event-type/decision-notified))
 
-(defn changed-columns (before after)
-  (only-changed (updated-columns (ref (decision->columns before))
-                                 (ref (decision->columns after)))))
+(type decision->columns
+  (fn ((ref decision))
+    (vec (pair string json))))
+
+(defn decision->columns (decision)
+  (cells->json (ref (column-cells (ref (recorded-decision-columns)) decision))))
+
+(type decision-change
+  (fn (event-type) (event-declaration decision)))
+
+(defn decision-change (type)
+  (->event-declaration :type type
+                       :subject decision-subject
+                       :columns (recorded-decision-columns)
+                       :context (vec)))
+
+(type decision-subject
+  (fn ((ref decision)) event-subject))
+
+(defn decision-subject (decision)
+  (->event-subject :roadmap-id (some (clone (:roadmap-id decision)))
+                   :item-id (clone (:raised-by (:reach decision)))
+                   :decision-id (some (clone (decision-id-of decision)))))
+
+(type option-changes
+  (fn ((ref decision) (ref decision))
+    (vec (pair string json))))
 
 (defn option-changes (before after)
   (if (= (:options before) (:options after))
     (vec)
-    (vec (old-and-new "options"
-                      (options->json (ref (:options before)))
-                      (options->json (ref (:options after)))))))
-
-(defn accepted-context (before after superseded)
-  (match superseded
-    ((some target)
-     (vec (blocks-change before after)
-          (pair (str "superseded") (superseded-json target))))
-    (none (vec))))
-
-(defn blocks-change (before after)
-  (old-and-new "blocks"
-               (ids->json (ref (:blocks (:reach before))))
-               (ids->json (ref (:blocks (:reach after))))))
-
-(type decision-event
-  (fn ((ref decision) event-type json) event-draft))
-
-(defn decision-event (decision type payload)
-  (->event-draft :roadmap-id (some (clone (:roadmap-id decision)))
-                 :item-id (clone (:raised-by (:reach decision)))
-                 :decision-id (some (clone (decision-id-of decision)))
-                 :type type
-                 :payload payload))
-
-(type superseded-json
-  (fn ((ref decision)) json))
-
-(defn superseded-json (before)
-  (object
-    (vec (pair (str "decision")
-               (text->json (as-str (:value (decision-id-of before)))))
-         (pair (str "changes")
-               (object (vec (old-and-new "status"
-                                         (status-json before)
-                                         (text->json (str "superseded"))))))
-         (pair (str "blocks")
-               (object (vec (pair (str "old")
-                                  (ids->json (ref (:blocks (:reach before)))))
-                            (pair (str "new") (array (vec)))))))))
-
-(defn status-json (decision)
-  (text->json (case-name decision-status-names
-                         (decision-status-of decision))))
-
-(defn old-and-new (key old new)
-  (pair (str key)
-        (object (vec (pair (str "old") old)
-                     (pair (str "new") new)))))
+    (vec (change-entry (ref (updated "options"
+                                     (options->json (ref (:options before)))
+                                     (options->json (ref (:options
+                                                           after)))))))))

@@ -3,17 +3,25 @@
 
 (use ledger/model ->timestamp decision-status)
 
-(use ledger/model/decisions ->option-id ->outcome
+(use ledger/model/decisions ->outcome decision-id-of
                             with-blocks with-status)
 
 (use ledger/model/events event-type)
+(use ledger/event-declaration change-event)
 
-(use ledger/decision-events decision-accepted decision-asked
+(use ledger/decision-events decision-asked
                             decision-deprecated
-                            decision-proposed
+                            decision-notified
+                            decision-proposed decision-read
                             decision-rejected
                             decision-revised)
 
+(use ledger/core/decision-moves awaiting-manager)
+
+(use ledger/core/manager-reads first-read noticed
+                               unlisted-delivery)
+
+(use support/ledger session-named)
 (use support/decision-reaches with-raiser)
 (use support/decisions decision-id-named sample-decision)
 (use support/items id-of)
@@ -132,8 +140,9 @@
   (let (before (proposed)
         after (assoc (clone before)
                      :asked-at (some (settled-at)))
-        payload (copy-of (ref (:payload (decision-asked (ref before)
-                                                        (ref after))))))
+        payload (copy-of (ref (:payload (change-event (ref (decision-asked))
+                                                      (ref before)
+                                                      (ref after))))))
     (assert (= (columns payload)
                (vec (str "asked_at"))))
     (assert (null? (ref (side payload "asked_at" "old"))))
@@ -151,8 +160,9 @@
                                           :consequences none
                                           :decided-by (actor-of "owner")
                                           :decided-at (settled-at)))))
-        payload (copy-of (ref (:payload (decision-rejected (ref before)
-                                                           (ref after))))))
+        payload (copy-of (ref (:payload (change-event (ref (decision-rejected))
+                                                      (ref before)
+                                                      (ref after))))))
     (assert (= (columns payload)
                (vec (str "decided_at")
                     (str "decided_by")
@@ -169,78 +179,51 @@
                   (with-status decision-status/deprecated)
                   (assoc :deprecation-reason (some (str
                                                      "Replaced by ADR 12."))))
-        payload (copy-of (ref (:payload (decision-deprecated (ref before)
-                                                             (ref after))))))
+        payload (copy-of (ref (:payload (change-event (ref (decision-deprecated))
+                                                      (ref before)
+                                                      (ref after))))))
     (assert (= (columns payload)
                (vec (str "deprecation_reason") (str "status"))))
     (assert (= (json->text (ref (side payload "deprecation_reason" "new")))
                (some (str "Replaced by ADR 12."))))))
 
-(deftest accepting-records-its-outcome-and-the-superseded-decision
-  (let (before (proposed)
-        after (-> (clone before)
-                  (with-status decision-status/accepted)
-                  (assoc :outcome (some
-                                    (->outcome :option (some 2)
-                                               :option-id (some (->option-id
-                                                                  :value (str "o2")))
-                                               :justification (str "Fast.")
-                                               :consequences (some (str "Run Redis."))
-                                               :decided-by (actor-of "owner")
-                                               :decided-at (settled-at)))))
-        target (sample-decision decision-status/rejected)
-        payload (copy-of (ref (:payload (decision-accepted (ref before)
-                                                           (ref after)
-                                                           (some target)
-                                                           (vec)))))
-        superseded (unwrap (field (ref payload) "superseded"))
-        status (-> (ref superseded)
-                   (field "changes")
-                   unwrap
-                   (field "status")
-                   unwrap))
-    (assert (= (json->text (unwrap (field (ref superseded) "decision")))
-               (some (str "rm-d001"))))
-    (assert (= (json->text (unwrap (field (ref status) "old")))
-               (some (str "rejected"))))
-    (assert (= (json->text (unwrap (field (ref status) "new")))
-               (some (str "superseded"))))))
+(deftest the-managers-read-records-when-it-read-the-decision
+  (let (before (awaiting-manager (sample-decision decision-status/accepted)
+                                 (ref (session-named "manager")))
+        after (assoc (clone before)
+                     :delivery (unwrap (first-read (ref (:delivery before))
+                                                   (ref (session-named
+                                                          "manager"))
+                                                   (ref (settled-at)))))
+        draft (change-event (ref (decision-read))
+                            (ref before)
+                            (ref after))
+        payload (copy-of (ref (:payload draft))))
+    (assert (= (:type draft) event-type/decision-read))
+    (assert (= (columns payload)
+               (vec (str "read_at"))))
+    (assert (= (json->text (ref (side payload "read_at" "new")))
+               (some (str "2026-02-01T00:00:00Z"))))))
 
-(deftest accepting-records-the-block-takeover
-  (let (before (-> (proposed)
-                   (with-blocks (vec (id-of "rm-0002"))))
-        after (-> (clone before)
-                  (with-status decision-status/accepted)
-                  (with-blocks (vec (id-of "rm-0002") (id-of "rm-0003"))))
-        target (-> (sample-decision decision-status/accepted)
-                   (with-blocks (vec (id-of "rm-0003"))))
-        payload (copy-of (ref (:payload (decision-accepted (ref before)
-                                                           (ref after)
-                                                           (some target)
-                                                           (vec)))))
-        blocks (unwrap (field (ref payload) "blocks"))
-        old-blocks (unwrap (field (ref blocks) "old"))
-        new-blocks (unwrap (field (ref blocks) "new"))
-        superseded (unwrap (field (ref payload) "superseded"))
-        target-blocks (unwrap (field (ref superseded) "blocks"))
-        target-old (unwrap (field (ref target-blocks) "old"))
-        target-new (unwrap (field (ref target-blocks) "new")))
-    (assert (= (len (unwrap (json->items (ref old-blocks))))
-               1))
-    (assert (= (len (unwrap (json->items (ref new-blocks))))
-               2))
-    (assert (= (len (unwrap (json->items (ref target-old))))
-               1))
-    (assert (empty? (unwrap (json->items (ref target-new)))))))
-
-(deftest accepting-without-a-superseded-decision-leaves-the-key-out
-  (let (before (proposed)
-        after (with-status (clone before) decision-status/accepted)
-        payload (copy-of (ref (:payload (decision-accepted (ref before)
-                                                           (ref after)
-                                                           none
-                                                           (vec))))))
-    (assert (none? (field (ref payload) "superseded")))))
+(deftest a-notice-of-an-unread-decision-records-when-it-was-sent
+  (let (before (awaiting-manager (sample-decision decision-status/accepted)
+                                 (ref (session-named "manager")))
+        after (assoc (clone before)
+                     :delivery (unwrap-ok (noticed (ref (:delivery before))
+                                                   (unlisted-delivery (decision-id-of
+                                                                        (ref before)))
+                                                   (ref (session-named
+                                                          "manager"))
+                                                   (ref (settled-at)))))
+        draft (change-event (ref (decision-notified))
+                            (ref before)
+                            (ref after))
+        payload (copy-of (ref (:payload draft))))
+    (assert (= (:type draft) event-type/decision-notified))
+    (assert (= (columns payload)
+               (vec (str "notified_at"))))
+    (assert (= (json->text (ref (side payload "notified_at" "new")))
+               (some (str "2026-02-01T00:00:00Z"))))))
 
 (deftest a-revision-can-clear-what-it-supersedes
   (let (before (assoc (proposed)

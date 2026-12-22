@@ -1,5 +1,5 @@
 (module
-  "Finds the items and decisions with a notice whose lines in rmap next a write to one item can change, and the items those lines are read from.")
+  "Finds the items and decisions with a notice whose lines in rmap next a write to some items and decisions can change, and the items those lines are read from.")
 
 (use ledger/core/notice-lines notice-subject)
 (use ledger/model item-id)
@@ -10,7 +10,6 @@
 
 (use ledger/sqlite/name-lists quoted-names)
 (use ledger/sqlite/rows rows->values text-cell)
-(use ledger/sqlite/values text->sql)
 (use collections/lists joined)
 
 (use ledger/model/decision-ids decision-id decision-id->text
@@ -18,28 +17,31 @@
 
 (export items-behind noticed-around)
 
-(def item-and-its-epics
-  "WITH RECURSIVE above(id) AS (SELECT ?1 UNION SELECT i.parent_id FROM items i JOIN above ON i.id = above.id WHERE i.parent_id IS NOT NULL) ")
-
-(def noticed-items
-  "SELECT DISTINCT item_id FROM item_notices WHERE item_id = ?1 OR item_id IN (SELECT item_id FROM deps WHERE type = 'blocks' AND on_id IN (SELECT id FROM above)) ORDER BY item_id")
-
-(def noticed-decisions
-  "SELECT DISTINCT decision_id FROM decision_notices WHERE decision_id IN (SELECT id FROM decisions WHERE item_id = ?1) OR decision_id IN (SELECT decision_id FROM decision_blocks WHERE item_id IN (SELECT id FROM above)) ORDER BY decision_id")
-
 (type noticed-around
-  (fn ((ref connection) (ref item-id))
+  (fn ((ref connection)
+       (ref (vec item-id))
+       (ref (vec decision-id)))
     (result (vec notice-subject) database-error)))
 
-(defn noticed-around (connection item)
-  (let-try (items (ids-around connection noticed-items item)
-            decisions (ids-around connection noticed-decisions item))
-    (ok (joined (collect (map (iter items)
-                           (fn (id)
-                             (notice-subject/item (text->item-id (clone id))))))
-                (collect (map (iter decisions)
-                           (fn (id)
-                             (notice-subject/decision (text->decision-id (clone id))))))))))
+(defn noticed-around (connection items decisions)
+  (let (around (items-and-their-epics items)
+        named (quoted-names (ref (collect (map (iter decisions)
+                                               decision-id->text)))))
+    (let-try (noticed-items (ids-of connection
+                                    (as-str (str around
+                                                 ", dependent(id) AS (SELECT item_id FROM deps WHERE type = 'blocks' AND on_id IN (SELECT id FROM above)) SELECT DISTINCT item_id FROM item_notices WHERE item_id IN (SELECT id FROM written UNION SELECT id FROM dependent UNION SELECT id FROM items WHERE parent_id IN (SELECT id FROM dependent)) ORDER BY item_id")))
+              noticed-decisions (ids-of connection
+                                        (as-str (str around
+                                                     " SELECT DISTINCT decision_id FROM decision_notices WHERE decision_id IN "
+                                                     named
+                                                     " OR decision_id IN (SELECT id FROM decisions WHERE item_id IN (SELECT id FROM written)) OR decision_id IN (SELECT decision_id FROM decision_blocks WHERE item_id IN (SELECT id FROM above)) ORDER BY decision_id"))))
+      (ok (joined
+            (collect (map (iter noticed-items)
+                       (fn (id)
+                         (notice-subject/item (text->item-id (clone id))))))
+            (collect (map (iter noticed-decisions)
+                       (fn (id)
+                         (notice-subject/decision (text->decision-id (clone id)))))))))))
 
 (type items-behind
   (fn ((ref connection)
@@ -61,16 +63,20 @@
       (fn (row)
         (map-ok (text-cell row 0) text->item-id)))))
 
-(type ids-around
-  (fn ((ref connection)
-       (ref str)
-       (ref item-id))
+(type items-and-their-epics
+  (fn ((ref (vec item-id))) string))
+
+(defn items-and-their-epics (items)
+  (str "WITH RECURSIVE written(id) AS (SELECT id FROM items WHERE id IN "
+       (quoted-names (ref (collect (map (iter items) item-id->text))))
+       "), above(id) AS (SELECT id FROM written UNION SELECT i.parent_id FROM items i JOIN above ON i.id = above.id WHERE i.parent_id IS NOT NULL)"))
+
+(type ids-of
+  (fn ((ref connection) (ref str))
     (result (vec string) database-error)))
 
-(defn ids-around (connection noticed item)
-  (let-try (rows (query connection
-                        (as-str (str item-and-its-epics noticed))
-                        (ref (vec (text->sql (as-str (:value item)))))))
+(defn ids-of (connection selection)
+  (let-try (rows (query connection selection (ref (vec))))
     (rows->values (ref rows)
       (fn (row) (text-cell row 0)))))
 
