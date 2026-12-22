@@ -1,0 +1,71 @@
+(module
+  "Loads the rows about one item that a read set names, by the item's own id or by a report on it.")
+
+(use collections/lists option->vec)
+(use ledger/core/facts ->item-home item-home)
+(use ledger/core/notice-lines notice-line)
+(use ledger/core/read-set item-key)
+(use ledger/failure failure)
+(use ledger/model item item-id timestamp)
+(use ledger/model/sessions live-session)
+(use ledger/operations/snapshot items-within)
+(use ledger/shell/noticed-lines noticed-lines-around)
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/item-filter item-filter)
+(use ledger/sqlite/live-sessions live-worker-sessions-in)
+(use ledger/sqlite/roadmaps roadmap-of-item)
+(use ledger/sqlite/report-queries report-with-id)
+
+(export home-of keyed-item keyed-lines keyed-worker)
+
+(type keyed-item
+  (fn ((ref connection) (ref item-key))
+    (result (vec item) database-error)))
+
+(defn keyed-item (connection key)
+  (let-try (ids (keyed-ids connection key))
+    (items-within connection
+                  (ref (item-filter/named-items ids)))))
+
+(type keyed-worker
+  (fn ((ref connection) (ref item-key))
+    (result (vec live-session) database-error)))
+
+(defn keyed-worker (connection key)
+  (let-try (ids (keyed-ids connection key))
+    (live-worker-sessions-in connection
+                             (ref (item-filter/named-items ids)))))
+
+(type keyed-lines
+  (fn ((ref connection)
+       (ref item-key)
+       (ref timestamp))
+    (result (vec notice-line) failure)))
+
+(defn keyed-lines (connection key at)
+  (let-try (ids (keyed-ids connection key))
+    (match (first ids)
+      ((some id) (noticed-lines-around connection id at))
+      (none (ok (vec))))))
+
+(type home-of
+  (fn ((ref connection) (ref item-id))
+    (result (vec item-home) database-error)))
+
+(defn home-of (connection id)
+  (let-try (roadmap (roadmap-of-item connection id))
+    (ok (option->vec (map-some roadmap
+                       (fn (found)
+                         (->item-home :item (clone id) :roadmap found)))))))
+
+(type keyed-ids
+  (fn ((ref connection) (ref item-key))
+    (result (vec item-id) database-error)))
+
+(defn keyed-ids (connection key)
+  (match key
+    ((item-key/named id) (ok (vec (clone id))))
+    ((item-key/of-report id)
+     (let-try (report (report-with-id connection id))
+       (ok (option->vec (map-some report
+                          (fn (found) (clone (:item found))))))))))

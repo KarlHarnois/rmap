@@ -1,7 +1,8 @@
-(use ledger/model/reports ->report-id report-kind)
+(use ledger/model/reports ->report-id ->report-query
+                          report-kind report-reading)
+
 (use json/value copy-of field json->int)
 (use ledger/model ->item-id kind status)
-(use ledger/operations/reports read-report record-report)
 (use ledger/operations/moves close-item)
 (use ledger/sqlite/connection open query)
 (use ledger/sqlite/rows optional-text-cell rows->values)
@@ -18,14 +19,33 @@
 (use support/item-moves advanced claimed)
 
 (use support/ledger ledger-with-two-roadmaps
-                    other-roadmap-name scratch-ledger)
+                    other-roadmap-name scratch-ledger
+                    session-named)
 
 (use support/ledger-reads all-events refusal-code-of)
 
-(use support/report-requests report-as reported-by
+(use support/report-requests list-reports read-report
+                             record-report report-as
+                             reported-by show-report
                              worker-of)
 
 (use support/references commit-sha-of)
+(use collections/lists joined)
+(use ledger/core/read-tables tables-of)
+(use ledger/operations/new-reports new-report-reads)
+
+(use ledger/operations/reports read-report-reads
+                               report-list-reads
+                               report-reads)
+
+(use support/hidden-tables hide-tables-outside
+                           make-unreadable)
+
+(use ledger/operations/item-notices notify-item)
+(use support/notice-kinds notice-kind-named)
+(use ledger/operations/items show-item)
+(use support/build-moves fixing-build)
+(use ledger/operations/pull-requests show-pull-request)
 
 (defn claimed-research (settings)
   (claimed settings (research settings)))
@@ -318,3 +338,196 @@
                                             (some (commit-sha-of second-sha)))))
     (assert (= (review-end-reasons (ref settings))
                (vec (some (str "superseded")))))))
+
+(defn listed-ids (settings query)
+  (collect (map (iter (unwrap-ok (list-reports settings query)))
+             (fn (report) (:value (:id report))))))
+
+(defn every-report ()
+  (->report-query :item none
+                  :reading report-reading/every-report))
+
+(deftest the-list-holds-every-report-oldest-first
+  (let (settings (scratch-ledger "report-list-all")
+        first-item (claimed (ref settings)
+                            (research (ref settings)))
+        second-item (claimed (ref settings)
+                             (research (ref settings)))
+        first (reported-by (ref settings)
+                           (ref first-item)
+                           report-kind/question)
+        second (reported-by (ref settings)
+                            (ref second-item)
+                            report-kind/done))
+    (assert (= (listed-ids (ref settings) (every-report))
+               (vec (:value first) (:value second))))))
+
+(deftest the-list-narrows-to-an-item
+  (let (settings (scratch-ledger "report-list-item")
+        first-item (claimed (ref settings)
+                            (research (ref settings)))
+        second-item (claimed (ref settings)
+                             (research (ref settings))))
+    (reported-by (ref settings)
+                 (ref first-item)
+                 report-kind/question)
+    (let (second (reported-by (ref settings)
+                              (ref second-item)
+                              report-kind/question))
+      (assert (= (listed-ids (ref settings)
+                             (assoc (every-report)
+                                    :item (some (clone second-item))))
+                 (vec (:value second)))))))
+
+(deftest the-list-narrows-to-unread-reports
+  (let (settings (scratch-ledger "report-list-unread")
+        item (claimed (ref settings)
+                      (research (ref settings)))
+        first (reported-by (ref settings) (ref item) report-kind/question)
+        second (reported-by (ref settings) (ref item) report-kind/question))
+    (unwrap-ok (read-report (ref settings) first))
+    (assert (= (listed-ids (ref settings)
+                           (assoc (every-report)
+                                  :reading report-reading/unread-only))
+               (vec (:value second))))))
+
+(deftest listing-a-missing-item-is-refused
+  (let (settings (scratch-ledger "report-list-missing-item"))
+    (assert (= (refusal-code-of (list-reports (ref settings)
+                                              (assoc (every-report)
+                                                     :item (some (->item-id
+                                                                   :value (str "rm-ffff"))))))
+               (some (str "item-not-found"))))))
+
+(deftest showing-a-report-gives-its-body
+  (let (settings (scratch-ledger "report-show")
+        item (claimed (ref settings)
+                      (research (ref settings)))
+        id (reported-by (ref settings) (ref item) report-kind/question))
+    (assert (= (:body (unwrap-ok (show-report (ref settings) id)))
+               (str "the findings")))))
+
+(deftest showing-a-missing-report-is-refused
+  (let (settings (scratch-ledger "report-show-missing"))
+    (assert (= (refusal-code-of (show-report (ref settings)
+                                             (->report-id :value 4)))
+               (some (str "report-not-found"))))))
+
+(defn hide-outside (settings read-set)
+  (hide-tables-outside settings
+                       (ref (tables-of (ref read-set)))))
+
+(defn fixed-draft (id)
+  (pr-report-as id report-kind/fixed none
+                (some (commit-sha-of second-sha))))
+
+(defn noticed-stall (settings id)
+  (unwrap-ok (notify-item settings
+                          (clone id)
+                          (session-named "manager")
+                          (notice-kind-named "stall"))))
+
+(defn notice-count (settings id)
+  (len (:notices (unwrap-ok (show-item settings (clone id))))))
+
+(deftest hiding-a-table-fails-a-report-command-that-reads-it
+  (let (settings (scratch-ledger "report-reads-hidden")
+        id (claimed-research (ref settings))
+        report (reported-by (ref settings) (ref id) report-kind/question))
+    (hide-tables-outside (ref settings)
+                         (ref (vec (str "items") (str "roadmaps"))))
+    (assert (err? (show-report (ref settings) (clone report))))
+    (assert (err? (list-reports (ref settings) (every-report))))
+    (assert (err? (read-report (ref settings) report)))
+    (assert (err? (record-report (ref settings)
+                                 (report-as (ref id)
+                                            (as-str (worker-of (ref id)))
+                                            report-kind/done
+                                            "found it"))))))
+
+(deftest recording-a-fixed-report-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "report-reads-add")
+        id (fixing-build (ref settings))
+        draft (fixed-draft (ref id)))
+    (hide-outside (ref settings)
+                  (new-report-reads (ref draft)))
+    (assert (ok? (record-report (ref settings) draft)))))
+
+(deftest a-noticed-item-is-reported-on-within-the-read-set
+  (let (settings (scratch-ledger "report-reads-noticed")
+        id (claimed-research (ref settings))
+        draft (report-as (ref id)
+                         (as-str (worker-of (ref id)))
+                         report-kind/done "found it"))
+    (noticed-stall (ref settings) (ref id))
+    (hide-outside (ref settings)
+                  (new-report-reads (ref draft)))
+    (assert (ok? (record-report (ref settings) draft)))))
+
+(deftest reading-a-report-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "report-reads-read")
+        id (claimed-research (ref settings))
+        report (reported-by (ref settings) (ref id) report-kind/done))
+    (noticed-stall (ref settings) (ref id))
+    (hide-outside (ref settings)
+                  (read-report-reads (ref report)))
+    (assert (ok? (read-report (ref settings) report)))))
+
+(deftest listing-and-showing-reports-read-no-table-outside-their-read-sets
+  (let (settings (scratch-ledger "report-reads-list")
+        id (claimed-research (ref settings))
+        report (reported-by (ref settings) (ref id) report-kind/question)
+        query (assoc (every-report) :item (some id)))
+    (hide-outside (ref settings)
+                  (joined (report-list-reads (ref query))
+                          (report-reads (ref report))))
+    (assert (= (listed-ids (ref settings) query)
+               (vec (:value report))))
+    (assert (ok? (show-report (ref settings) report)))))
+
+(deftest a-report-reads-no-other-item
+  (let (settings (scratch-ledger "report-rows")
+        other (claimed-research (ref settings))
+        id (claimed-research (ref settings)))
+    (noticed-stall (ref settings) (ref id))
+    (make-unreadable (ref settings)
+                     "items" "title"
+                     (as-str (:value other)))
+    (let (report (reported-by (ref settings) (ref id) report-kind/done))
+      (assert (ok? (read-report (ref settings) report))))
+    (assert (err? (show-item (ref settings) other)))))
+
+(deftest a-report-that-changes-its-items-line-clears-its-notices
+  (let (settings (scratch-ledger "report-notice-cleared")
+        id (claimed-research (ref settings)))
+    (noticed-stall (ref settings) (ref id))
+    (reported-by (ref settings) (ref id) report-kind/done)
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))
+
+(deftest reading-a-question-clears-the-notices-of-its-item
+  (let (settings (scratch-ledger "report-notice-answered")
+        id (claimed-research (ref settings))
+        report (reported-by (ref settings) (ref id) report-kind/question))
+    (noticed-stall (ref settings) (ref id))
+    (unwrap-ok (read-report (ref settings) report))
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))
+
+(deftest reading-a-done-report-keeps-the-notices-of-its-item
+  (let (settings (scratch-ledger "report-notice-kept")
+        id (claimed-research (ref settings))
+        report (reported-by (ref settings) (ref id) report-kind/blocked))
+    (noticed-stall (ref settings) (ref id))
+    (unwrap-ok (read-report (ref settings) report))
+    (assert (= (notice-count (ref settings) (ref id))
+               1))))
+
+(deftest a-fixed-report-replies-with-the-pull-request-as-stored
+  (let (settings (scratch-ledger "report-reply-stored")
+        id (fixing-build (ref settings))
+        recorded (unwrap-ok (record-report (ref settings)
+                                           (fixed-draft (ref id)))))
+    (assert (= (map-some (clone (:pull-request recorded))
+                 (fn (view) (clone (:pull-request view))))
+               (some (unwrap-ok (show-pull-request (ref settings) id)))))))

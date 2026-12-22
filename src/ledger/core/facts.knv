@@ -1,16 +1,33 @@
 (module
-  "Holds the rows a command's read set names, for its decide function to answer from, and finds an item's home among them.")
+  "Holds the rows a command's read set names, for its decide function to answer from, and finds an item or its home among them.")
 
-(use ledger/model item-id roadmap)
+(use ledger/core/notice-lines notice-line)
+(use ledger/model item item-id roadmap)
 (use ledger/model/decisions decision)
+(use ledger/model/fix-requests fix-request)
+(use ledger/model/pull-requests design-waiver pull-request)
+
+(use ledger/model/reports number->report-id report
+                          report-id)
+
 (use ledger/model/rulings ruling)
+(use ledger/model/sessions live-session)
 (use ledger/refusal item-refusal refusal)
 
-(export ->facts ->item-home existing-home facts item-home
-        no-facts)
+(export ->facts ->item-home check-known existing-home
+        existing-item facts item-home no-facts)
 
 (defstruct facts
+  :items (vec item)
   :item-homes (vec item-home)
+  :worker-sessions (vec live-session)
+  :review-sessions (vec live-session)
+  :pull-requests (vec pull-request)
+  :design-waivers (vec design-waiver)
+  :fix-requests (vec fix-request)
+  :noticed-lines (vec notice-line)
+  :reports (vec report)
+  :next-report report-id
   :roadmaps (vec roadmap)
   :rulings (vec ruling)
   :decisions (vec decision))
@@ -20,10 +37,29 @@
   :roadmap roadmap)
 
 (defn no-facts ()
-  (->facts :item-homes (vec)
+  (->facts :items (vec)
+           :item-homes (vec)
+           :worker-sessions (vec)
+           :review-sessions (vec)
+           :pull-requests (vec)
+           :design-waivers (vec)
+           :fix-requests (vec)
+           :noticed-lines (vec)
+           :reports (vec)
+           :next-report (number->report-id 1)
            :roadmaps (vec)
            :rulings (vec)
            :decisions (vec)))
+
+(type existing-item
+  (fn ((ref facts) (ref item-id))
+    (result item refusal)))
+
+(defn existing-item (facts id)
+  (ok-or (map-some (find (iter (:items facts))
+                     (fn (item) (= (ref (:id item)) id)))
+                   clone)
+         (item-missing id)))
 
 (type existing-home
   (fn ((ref facts) (ref item-id))
@@ -33,4 +69,19 @@
   (ok-or (map-some (find (iter (:item-homes facts))
                      (fn (home) (= (ref (:item home)) id)))
                    clone)
-         (refusal/item (item-refusal/item-not-found (clone id)))))
+         (item-missing id)))
+
+(type check-known
+  (fn ((ref facts) (ref (option item-id)))
+    (result unit refusal)))
+
+(defn check-known (facts item)
+  (match item
+    ((some id) (map-ok (existing-home facts id) (fn (_) (do))))
+    (none (ok (do)))))
+
+(type item-missing
+  (fn ((ref item-id)) refusal))
+
+(defn item-missing (id)
+  (refusal/item (item-refusal/item-not-found (clone id))))

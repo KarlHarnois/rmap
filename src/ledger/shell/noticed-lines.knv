@@ -1,0 +1,103 @@
+(module
+  "Gives the lines of rmap next about the noticed items and decisions that a write to one item can change, from the rows behind those lines alone, and clears the notices whose line the write changed.")
+
+(use ledger/core/next next-of)
+
+(use ledger/core/notice-lines lines-of moved-subjects
+                              notice-line notice-subject
+                              subjects-of)
+
+(use ledger/failure failure)
+(use ledger/model item-id timestamp)
+(use ledger/model/decision-ids decision-id)
+(use ledger/operations/next-deliveries deliveries-in)
+(use ledger/operations/notice-resets clear-subjects)
+(use ledger/operations/snapshot snapshot-within)
+(use ledger/sqlite/connection connection)
+(use ledger/sqlite/item-filter item-filter)
+(use ledger/sqlite/listable-decisions listable-decisions-named)
+
+(use ledger/sqlite/notice-scopes items-behind
+                                 noticed-around)
+
+(use collections/lists appended)
+
+(export clear-moved-lines noticed-lines-around)
+
+(type noticed-lines-around
+  (fn ((ref connection)
+       (ref item-id)
+       (ref timestamp))
+    (result (vec notice-line) failure)))
+
+(defn noticed-lines-around (connection item now)
+  (let-try (subjects (noticed-around connection item))
+    (current-lines connection (ref subjects) now)))
+
+(type clear-moved-lines
+  (fn ((ref connection)
+       (ref (vec notice-line))
+       (ref timestamp))
+    (result unit failure)))
+
+(defn clear-moved-lines (connection before now)
+  (let-try (after (current-lines connection (ref (subjects-of before)) now))
+    (clear-subjects connection
+                    (moved-subjects before (ref after)))))
+
+(type current-lines
+  (fn ((ref connection)
+       (ref (vec notice-subject))
+       (ref timestamp))
+    (result (vec notice-line) failure)))
+
+(defn current-lines (connection subjects now)
+  (if (empty? subjects)
+    (ok (vec))
+    (lines-about connection subjects now)))
+
+(type lines-about
+  (fn ((ref connection)
+       (ref (vec notice-subject))
+       (ref timestamp))
+    (result (vec notice-line) failure)))
+
+(defn lines-about (connection subjects now)
+  (let (items (items-among subjects)
+        decisions (decisions-among subjects))
+    (let-try (behind (items-behind connection (ref items) (ref decisions))
+              snapshot (snapshot-within connection
+                                        (ref (item-filter/named-items behind)))
+              deliveries (deliveries-in connection
+                                        (ref (item-filter/named-items items))
+                                        (vec)
+                                        now)
+              listable (listable-decisions-named connection (ref decisions)))
+      (ok (lines-of (ref (next-of (ref snapshot)
+                                  (ref (:roadmaps snapshot))
+                                  (ref deliveries)
+                                  (ref listable)))
+                    subjects)))))
+
+(type items-among
+  (fn ((ref (vec notice-subject)))
+    (vec item-id)))
+
+(defn items-among (subjects)
+  (reduce (iter subjects) (vec)
+    (fn (items subject)
+      (match subject
+        ((notice-subject/item id) (appended items (clone id)))
+        ((notice-subject/decision _) items)))))
+
+(type decisions-among
+  (fn ((ref (vec notice-subject)))
+    (vec decision-id)))
+
+(defn decisions-among (subjects)
+  (reduce (iter subjects) (vec)
+    (fn (decisions subject)
+      (match subject
+        ((notice-subject/decision id)
+         (appended decisions (clone id)))
+        ((notice-subject/item _) decisions)))))

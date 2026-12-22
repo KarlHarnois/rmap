@@ -1,0 +1,78 @@
+(module
+  "Gives the pull request a filed report leaves, with the findings it folded and the review it ended.")
+
+(use ledger/core/decided ->edit)
+(use ledger/core/finding-folds finding-fold)
+(use ledger/core/pull-request-columns ->placed-pull-request)
+(use ledger/model/findings finding)
+
+(use ledger/model/pull-requests pull-request review
+                                review-session)
+
+(use ledger/core/report-filings ended-review folded-finding
+                                report-filing)
+
+(export pull-request-left)
+
+(type pull-request-left
+  (fn ((ref report-filing))
+    (option pull-request)))
+
+(defn pull-request-left (filing)
+  (map-some (clone (:updated (:update filing)))
+    (fn (updated)
+      (assoc updated
+             :reviews (with-folds (ref (:reviews updated))
+                                  (ref (:folds filing)))
+             :review-sessions (with-ended-review
+                                (ref (:review-sessions updated))
+                                (ref (:ended-review filing)))))))
+
+(type with-folds
+  (fn ((ref (vec review))
+       (ref (vec finding-fold)))
+    (vec review)))
+
+(defn with-folds (reviews folds)
+  (collect (map (iter reviews)
+             (fn (review)
+               (assoc (clone review)
+                      :findings (collect (map (iter (:findings review))
+                                           (fn (finding)
+                                             (as-folded finding folds)))))))))
+
+(type as-folded
+  (fn ((ref finding) (ref (vec finding-fold)))
+    finding))
+
+(defn as-folded (finding folds)
+  (match (find (iter folds)
+           (fn (fold)
+             (= (ref (:id (:finding fold)))
+                (ref (:id finding)))))
+    ((some fold) (folded-finding fold))
+    (none (clone finding))))
+
+(type with-ended-review
+  (fn ((ref (vec review-session))
+       (ref (option ended-review)))
+    (vec review-session)))
+
+(defn with-ended-review (sessions ended)
+  (match ended
+    ((some present)
+     (collect (map (iter sessions)
+                (fn (session) (as-ended session present)))))
+    (none (clone sessions))))
+
+(type as-ended
+  (fn ((ref review-session) (ref ended-review))
+    review-session))
+
+(defn as-ended (session ended)
+  (if (and (none? (:end session))
+           (= (ref (:reviewer session))
+              (ref (:session (:session ended)))))
+    (assoc (clone session)
+           :end (some (clone (:end ended))))
+    (clone session)))

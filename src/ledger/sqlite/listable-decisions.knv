@@ -1,10 +1,10 @@
 (module
-  "Reads the decisions rmap next can list: each pending decision and each one its manager has not read.")
+  "Reads the decisions rmap next can list, or those named among them: each pending decision and each one its manager has not read.")
 
 (use ledger/model/decisions decision)
 (use ledger/names decision-status-names)
 (use ledger/core/decision-statuses pending?)
-(use ledger/sqlite/name-lists matching-names)
+(use ledger/sqlite/name-lists matching-names quoted-names)
 
 (use ledger/sqlite/connection connection database-error
                               query)
@@ -14,19 +14,41 @@
 (use ledger/sqlite/decision-rows row->decision
                                  selected-columns)
 
-(export listable-decisions)
+(use ledger/model/decision-ids decision-id
+                               decision-id->text)
+
+(export listable-decisions listable-decisions-named)
 
 (type listable-decisions
   (fn ((ref connection))
     (result (vec decision) database-error)))
 
 (defn listable-decisions (connection)
+  (listable-where connection "1 = 1"))
+
+(type listable-decisions-named
+  (fn ((ref connection)
+       (ref (vec decision-id)))
+    (result (vec decision) database-error)))
+
+(defn listable-decisions-named (connection ids)
+  (listable-where connection
+                  (as-str (str "d.id IN "
+                               (quoted-names (ref (collect (map (iter ids)
+                                                                decision-id->text))))))))
+
+(type listable-where
+  (fn ((ref connection) (ref str))
+    (result (vec decision) database-error)))
+
+(defn listable-where (connection condition)
   (let-try (rows (query connection
                         (as-str (str selected-columns
-                                     " WHERE d.status IN "
+                                     " WHERE (d.status IN "
                                      (matching-names decision-status-names
                                                      pending?)
-                                     " OR (d.deliver_to IS NOT NULL AND d.read_at IS NULL)"
+                                     " OR (d.deliver_to IS NOT NULL AND d.read_at IS NULL)) AND "
+                                     condition
                                      " ORDER BY d.created_at, d.rowid"))
                         (ref (vec))))
     (rows->values (ref rows)

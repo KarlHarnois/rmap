@@ -1,11 +1,21 @@
 (module
   "Writes each change a decide function made to the table that stores its record.")
 
-(use ledger/core/decided change stored-record)
+(use ledger/core/decided change edit edited-record
+                         stored-record)
+
 (use ledger/sqlite/connection connection database-error)
-(use ledger/sqlite/ruling-table ruling-table)
+
+(use ledger/sqlite/item-tables finding-outcome-table
+                               item-table pull-request-table
+                               session-end-table)
+
+(use ledger/sqlite/report-table report-table)
 (use ledger/sqlite/rows try-each)
-(use ledger/sqlite/stored-tables insert-row update-row)
+(use ledger/sqlite/ruling-table ruling-table)
+
+(use ledger/sqlite/stored-tables insert-row stored-table
+                                 update-row)
 
 (export apply-changes)
 
@@ -23,12 +33,59 @@
 
 (defn apply-change (connection change)
   (match change
-    ((insert (stored-record/ruling ruling))
+    ((change/insert record) (insert-record connection record))
+    ((change/update edited) (update-record connection edited))))
+
+(type insert-record
+  (fn ((ref connection) (ref stored-record))
+    (result int database-error)))
+
+(defn insert-record (connection record)
+  (match record
+    ((stored-record/ruling ruling)
      (insert-row connection
                  (ref (:stored (ruling-table)))
                  ruling))
-    ((update :before (stored-record/ruling before)
-             :after (stored-record/ruling after))
-     (update-row connection
-                 (ref (:stored (ruling-table)))
-                 before after))))
+    ((stored-record/report report)
+     (insert-row connection
+                 (ref (:stored (report-table)))
+                 report))
+    ((stored-record/pull-request placed)
+     (insert-row connection (ref (pull-request-table)) placed))))
+
+(type update-record
+  (fn ((ref connection) (ref edited-record))
+    (result int database-error)))
+
+(defn update-record (connection edited)
+  (match edited
+    ((edited-record/ruling edit)
+     (update-edited connection
+                    (ref (:stored (ruling-table)))
+                    edit))
+    ((edited-record/report edit)
+     (update-edited connection
+                    (ref (:stored (report-table)))
+                    edit))
+    ((edited-record/item edit)
+     (update-edited connection (ref (item-table)) edit))
+    ((edited-record/session-end edit)
+     (update-edited connection (ref (session-end-table)) edit))
+    ((edited-record/pull-request edit)
+     (update-edited connection (ref (pull-request-table)) edit))
+    ((edited-record/finding-outcome edit)
+     (update-edited connection
+                    (ref (finding-outcome-table))
+                    edit))))
+
+(type update-edited
+  (where (record)
+    (fn ((ref connection)
+         (ref (stored-table record))
+         (ref (edit record)))
+      (result int database-error))))
+
+(defn update-edited (connection table edit)
+  (update-row connection table
+              (ref (:before edit))
+              (ref (:after edit))))
