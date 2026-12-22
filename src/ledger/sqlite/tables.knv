@@ -1,30 +1,23 @@
 (module
-  "Declares a table by its name, its key and its ordered columns, and derives from the declaration how to select its rows as records, insert a record and update the columns a change moved.")
+  "Declares how the rows of a stored table read back as records, with the columns SQL derives for them and their order, and selects them.")
 
-(use collections/lists appended joined)
-
-(use ledger/core/columns cell column column-cells
-                         column-names moved-cells)
+(use collections/lists joined)
+(use ledger/core/columns cell column-names)
 
 (use ledger/sqlite/connection connection database-error
-                              execute query)
+                              query)
 
 (use ledger/sqlite/named-cells named-cells)
 (use ledger/sqlite/rows rows->values)
+(use ledger/sqlite/statements select-statement)
+(use ledger/sqlite/stored-tables stored-table)
+(use ledger/sqlite/values sql-value)
 
-(use ledger/sqlite/statements insert-statement
-                              select-statement
-                              update-statement)
-
-(use ledger/sqlite/values cell->sql sql-value)
-
-(export ->derived-column ->table derived-column insert-row
-        select-rows table update-row)
+(export ->derived-column ->table derived-column select-rows
+        table)
 
 (defstruct (table record)
-  :name string
-  :key (column record)
-  :columns (vec (column record))
+  :stored (stored-table record)
   :derived (vec derived-column)
   :order string
   :row->record (fn ((ref (vec (pair string cell))))
@@ -45,67 +38,22 @@
 (defn select-rows (connection table condition parameters)
   (let (names (row-names table))
     (let-try (rows (query connection
-                          (as-str (select-statement (as-str (:name table))
-                                                    (ref (selected-expressions
-                                                           table))
-                                                    condition
-                                                    (as-str (:order table))))
+                          (as-str (select-statement
+                                    (as-str (:name (:stored table)))
+                                    (ref (selected-expressions table))
+                                    condition
+                                    (as-str (:order table))))
                           parameters))
       (rows->values (ref rows)
         (fn (values)
           (row->record table (ref names) values))))))
-
-(type insert-row
-  (where (record)
-    (fn ((ref connection)
-         (ref (table record))
-         (ref record))
-      (result int database-error))))
-
-(defn insert-row (connection table record)
-  (let (cells (column-cells (ref (:columns table)) record))
-    (execute connection
-             (as-str (insert-statement (as-str (:name table))
-                                       (ref (cell-names (ref cells)))))
-             (ref (cells->sql (ref cells))))))
-
-(type update-row
-  (where (record)
-    (fn ((ref connection)
-         (ref (table record))
-         (ref record)
-         (ref record))
-      (result int database-error))))
-
-(defn update-row (connection table before after)
-  (let (moved (moved-cells (ref (:columns table)) before after))
-    (if (empty? moved)
-      (ok 0)
-      (update-cells connection table before (ref moved)))))
-
-(type update-cells
-  (where (record)
-    (fn ((ref connection)
-         (ref (table record))
-         (ref record)
-         (ref (vec (pair string cell))))
-      (result int database-error))))
-
-(defn update-cells (connection table record moved)
-  (let (key (ref (:key table)))
-    (execute connection
-             (as-str (update-statement (as-str (:name table))
-                                       (ref (cell-names moved))
-                                       (as-str (:name key))))
-             (ref (appended (cells->sql moved)
-                            (cell->sql (ref ((:value key) record))))))))
 
 (type row-names
   (where (record)
     (fn ((ref (table record))) (vec string))))
 
 (defn row-names (table)
-  (joined (column-names (ref (:columns table)))
+  (joined (column-names (ref (:columns (:stored table))))
           (collect (map (iter (:derived table))
                      (fn (column) (clone (:name column)))))))
 
@@ -114,7 +62,7 @@
     (fn ((ref (table record))) (vec string))))
 
 (defn selected-expressions (table)
-  (joined (column-names (ref (:columns table)))
+  (joined (column-names (ref (:columns (:stored table))))
           (collect (map (iter (:derived table))
                      (fn (column)
                        (clone (:expression column)))))))
@@ -129,20 +77,3 @@
 (defn row->record (table names values)
   (let-try (cells (named-cells names values))
     ((:row->record table) (ref cells))))
-
-(type cell-names
-  (fn ((ref (vec (pair string cell))))
-    (vec string)))
-
-(defn cell-names (cells)
-  (collect (map (iter cells)
-             (fn (named) (clone (first named))))))
-
-(type cells->sql
-  (fn ((ref (vec (pair string cell))))
-    (vec sql-value)))
-
-(defn cells->sql (cells)
-  (collect (map (iter cells)
-             (fn (named)
-               (cell->sql (ref (second named)))))))

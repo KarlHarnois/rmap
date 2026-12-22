@@ -1,22 +1,32 @@
 (module
-  "Declares an event type by the ids it is about and the columns its payload records, and builds the event of a new or a changed record from that declaration.")
+  "Declares an event type by the ids it is about, the columns whose change its payload records and the fields it records beside them, and builds the event of a new or a changed record from that declaration.")
 
-(use json/value json text->json)
-(use ledger/changes payload-with-changes row-changes)
+(use collections/lists joined)
+(use json/value int->json json text->json)
+
+(use ledger/changes column-change payload-with-changes
+                    row-changes)
+
 (use ledger/core/columns cell column column-cells)
 (use ledger/model decision-id item-id roadmap-id)
 
 (use ledger/model/events ->event-draft event-draft
                          event-type)
 
-(export ->event-declaration ->event-subject cells->json
-        change-event event-declaration event-subject
-        insert-event)
+(export ->event-additions ->event-declaration
+        ->event-subject cells->json change-event
+        change-event-with event-additions event-declaration
+        event-subject insert-event insert-event-with)
 
 (defstruct (event-declaration record)
   :type event-type
   :subject (fn ((ref record)) event-subject)
-  :columns (vec (column record)))
+  :columns (vec (column record))
+  :context (vec (column record)))
+
+(defstruct event-additions
+  :changes (vec column-change)
+  :context (vec (pair string json)))
 
 (defstruct event-subject
   :roadmap-id (option roadmap-id)
@@ -30,7 +40,17 @@
       event-draft)))
 
 (defn insert-event (declaration record)
-  (declared-event declaration none record))
+  (insert-event-with declaration record (no-additions)))
+
+(type insert-event-with
+  (where (record)
+    (fn ((ref (event-declaration record))
+         (ref record)
+         event-additions)
+      event-draft)))
+
+(defn insert-event-with (declaration record additions)
+  (declared-event declaration none record additions))
 
 (type change-event
   (where (record)
@@ -40,9 +60,23 @@
       event-draft)))
 
 (defn change-event (declaration before after)
+  (change-event-with declaration before after (no-additions)))
+
+(type change-event-with
+  (where (record)
+    (fn ((ref (event-declaration record))
+         (ref record)
+         (ref record)
+         event-additions)
+      event-draft)))
+
+(defn change-event-with (declaration before after additions)
   (declared-event declaration
-                  (some (payload-columns declaration before))
-                  after))
+                  (some (payload-columns (ref (:columns declaration)) before))
+                  after additions))
+
+(defn no-additions ()
+  (->event-additions :changes (vec) :context (vec)))
 
 (type cells->json
   (fn ((ref (vec (pair string cell))))
@@ -58,31 +92,39 @@
   (where (record)
     (fn ((ref (event-declaration record))
          (option (vec (pair string json)))
-         (ref record))
+         (ref record)
+         event-additions)
       event-draft)))
 
-(defn declared-event (declaration before after)
-  (let (subject ((:subject declaration) after)
-        changes (row-changes (ref before)
-                             (ref (payload-columns declaration after))))
-    (->event-draft :roadmap-id (clone (:roadmap-id subject))
-                   :item-id (clone (:item-id subject))
-                   :decision-id (clone (:decision-id subject))
-                   :type (:type declaration)
-                   :payload (payload-with-changes (ref changes) (vec)))))
+(defn declared-event (declaration before after additions)
+  (let-match ((event-additions :changes more-changes
+                               :context more-context) additions)
+    (let (subject ((:subject declaration) after)
+          changes (row-changes
+                    (ref before)
+                    (ref (payload-columns (ref (:columns declaration)) after)))
+          context (payload-columns (ref (:context declaration)) after))
+      (->event-draft :roadmap-id (clone (:roadmap-id subject))
+                     :item-id (clone (:item-id subject))
+                     :decision-id (clone (:decision-id subject))
+                     :type (:type declaration)
+                     :payload (payload-with-changes
+                                (ref (joined changes more-changes))
+                                (joined context more-context))))))
 
 (type payload-columns
   (where (record)
-    (fn ((ref (event-declaration record))
+    (fn ((ref (vec (column record)))
          (ref record))
       (vec (pair string json)))))
 
-(defn payload-columns (declaration record)
-  (cells->json (ref (column-cells (ref (:columns declaration)) record))))
+(defn payload-columns (columns record)
+  (cells->json (ref (column-cells columns record))))
 
 (type cell->json (fn ((ref cell)) json))
 
 (defn cell->json (value)
   (match value
     (null json/null)
+    ((integer number) (int->json (deref number)))
     ((text content) (text->json (as-str content)))))
