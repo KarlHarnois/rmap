@@ -1,0 +1,61 @@
+(use ledger/model ->item-id)
+(use cli/documents document-source)
+(use cli/pending-bodies ->pending-body body-owner)
+(use cli/pending-items ->item-text-sources ->item-texts)
+(use cli/text-files read-body read-item-texts)
+(use cli/unreadable-texts unreadable-text)
+(use support/references commit-sha-of)
+
+(def missing-file-cause
+  "No such file or directory (os error 2)")
+
+(defn fixture (name)
+  (some (document-source/file (str "tests/fixtures/" name))))
+
+(defn missing-file ()
+  (document-source/file (str "/nonexistent/text.txt")))
+
+(defn fix-request-from (source)
+  (->pending-body :owner (body-owner/fix-request :item (->item-id :value (str "rm-0001"))
+                                                 :head (commit-sha-of "abc")
+                                                 :requested-by none)
+                  :source source))
+
+(deftest an-item-without-files-reads-no-text
+  (assert (= (read-item-texts (ref (->item-text-sources :description none
+                                                        :criteria none)))
+             (ok (->item-texts :description none :criteria none)))))
+
+(deftest a-criteria-file-gives-one-criterion-per-non-blank-line
+  (assert (= (read-item-texts (ref (->item-text-sources :description none
+                                                        :criteria (fixture "criteria-lines.txt"))))
+             (ok (->item-texts :description none
+                               :criteria (some (vec (str "WHEN I add an item, rmap SHALL keep its criteria.")
+                                                    (str "WHEN I show it, rmap SHALL print them."))))))))
+
+(deftest a-description-file-is-read-whole
+  (assert (= (read-item-texts (ref (->item-text-sources :description (fixture "report-body.md")
+                                                        :criteria none)))
+             (ok (->item-texts :description (some (str "The study found two options.\n"))
+                               :criteria none)))))
+
+(deftest an-unreadable-description-is-named-before-unreadable-criteria
+  (assert (= (read-item-texts (ref (->item-text-sources :description (some (missing-file))
+                                                        :criteria (some (missing-file)))))
+             (err (unreadable-text/description (str "could not read the description file /nonexistent/text.txt: "
+                                                    missing-file-cause))))))
+
+(deftest an-unreadable-criteria-file-fails
+  (assert (= (read-item-texts (ref (->item-text-sources :description none
+                                                        :criteria (some (missing-file)))))
+             (err (unreadable-text/criteria (str "could not read the criteria file /nonexistent/text.txt: "
+                                                 missing-file-cause))))))
+
+(deftest a-body-is-read-from-its-file
+  (assert (= (read-body (ref (fix-request-from (document-source/file (str "tests/fixtures/report-body.md")))))
+             (ok (str "The study found two options.\n")))))
+
+(deftest an-unreadable-body-names-the-record-it-belongs-to
+  (assert (= (read-body (ref (fix-request-from (missing-file))))
+             (err (unreadable-text/report (str "could not read the fix request file /nonexistent/text.txt: "
+                                               missing-file-cause))))))
