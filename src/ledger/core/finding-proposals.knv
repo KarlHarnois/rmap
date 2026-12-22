@@ -1,0 +1,128 @@
+(module
+  "Works out the proposals a build holds once one of its findings is decided: a follow-up adds or replaces the finding's proposal, and any other outcome removes it.")
+
+(use collections/lists appended)
+(use ledger/model/findings finding-id)
+
+(use ledger/model/decided-findings finding-decision
+                                   requested-outcome)
+
+(use ledger/model/follow-ups finding-linked-to follow-up
+                             proposal-link)
+
+(use ledger/model/references proposal-key proposal-key->text
+                             targets-key?
+                             text->follow-up-target)
+
+(export proposal-key-of proposals-after)
+
+(type proposals-after
+  (fn ((ref (vec follow-up))
+       (ref finding-decision))
+    (vec follow-up)))
+
+(defn proposals-after (proposals request)
+  (match (:outcome request)
+    ((requested-outcome/follow-up draft)
+     (with-proposal proposals
+                    (ref (:finding request))
+                    (linked-to draft (ref (:finding request)))))
+    (_ (without-proposal proposals (ref (:finding request))))))
+
+(type proposal-key-of
+  (fn ((ref (vec follow-up)) (ref finding-id))
+    (option proposal-key)))
+
+(defn proposal-key-of (proposals finding)
+  (map-some (find (iter proposals)
+              (fn (proposal) (of-finding? proposal finding)))
+            (fn (proposal) (clone (:id proposal)))))
+
+(type linked-to
+  (fn ((ref follow-up) (ref finding-id))
+    follow-up))
+
+(defn linked-to (draft finding)
+  (assoc (clone draft)
+         :linked-to (proposal-link/to-finding (clone finding))))
+
+(type with-proposal
+  (fn ((ref (vec follow-up))
+       (ref finding-id)
+       follow-up)
+    (vec follow-up)))
+
+(defn with-proposal (proposals finding proposal)
+  (match (proposal-key-of proposals finding)
+    ((some replaced)
+     (replacing proposals finding (ref replaced) (ref proposal)))
+    (none (appended (clone proposals) proposal))))
+
+(type replacing
+  (fn ((ref (vec follow-up))
+       (ref finding-id)
+       (ref proposal-key)
+       (ref follow-up))
+    (vec follow-up)))
+
+(defn replacing (proposals finding replaced proposal)
+  (collect (map (iter proposals)
+             (fn (other)
+               (if (of-finding? other finding)
+                 (clone proposal)
+                 (retargeted other replaced (ref (:id proposal))))))))
+
+(type retargeted
+  (fn ((ref follow-up)
+       (ref proposal-key)
+       (ref proposal-key))
+    follow-up))
+
+(defn retargeted (proposal replaced replacement)
+  (assoc (clone proposal)
+         :after (collect (map (iter (:after proposal))
+                           (fn (target)
+                             (if (targets-key? target replaced)
+                               (text->follow-up-target (proposal-key->text
+                                                         replacement))
+                               (clone target)))))))
+
+(type without-proposal
+  (fn ((ref (vec follow-up)) (ref finding-id))
+    (vec follow-up)))
+
+(defn without-proposal (proposals finding)
+  (match (proposal-key-of proposals finding)
+    ((some removed) (removing proposals finding (ref removed)))
+    (none (clone proposals))))
+
+(type removing
+  (fn ((ref (vec follow-up))
+       (ref finding-id)
+       (ref proposal-key))
+    (vec follow-up)))
+
+(defn removing (proposals finding removed)
+  (collect (map (filter (iter proposals)
+                  (fn (proposal)
+                    (not (of-finding? proposal finding))))
+                (fn (proposal) (untargeted proposal removed)))))
+
+(type untargeted
+  (fn ((ref follow-up) (ref proposal-key))
+    follow-up))
+
+(defn untargeted (proposal removed)
+  (assoc (clone proposal)
+         :after (collect (map (filter (iter (:after proposal))
+                                (fn (target)
+                                  (not (targets-key? target removed))))
+                              clone))))
+
+(type of-finding?
+  (fn ((ref follow-up) (ref finding-id))
+    bool))
+
+(defn of-finding? (proposal finding)
+  (= (finding-linked-to proposal)
+     (some (clone finding))))

@@ -17,6 +17,15 @@
 (use support/scratch scratch-database)
 (use files/directory file-names-ending-with)
 
+(def finding-proposal-rows
+  "INSERT INTO roadmaps (id, name, manager_session, created_at) VALUES ('rm-0001', 'road', 'm1', 't');
+INSERT INTO items (id, roadmap_id, title, kind, status, created_at) VALUES ('rm-0002', 'rm-0001', 'old', 'build', 'in_review', 't');
+INSERT INTO sessions (id, name, item_id, kind, started_at) VALUES (1, 'r1', 'rm-0002', 'review', 't');
+INSERT INTO pull_requests (item_id, roadmap_id, number, head_sha, opened_at) VALUES ('rm-0002', 'rm-0001', 12, 'abc', 't');
+INSERT INTO reviews (id, item_id, session_id, kind, head_sha, verdict, created_at) VALUES (1, 'rm-0002', 1, 'behavior', 'abc', 'changes', 't');
+INSERT INTO review_findings (id, review_id, kind, text) VALUES (1, 1, 'non-blocking', 'x');
+INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, priority, description) VALUES ('rm-0002', 'p1', 0, 'title', 'build', 2, 'desc');")
+
 (def fixture-migration
   "tests/fixtures/0002-add-item-notes.sql")
 
@@ -1146,3 +1155,29 @@ INSERT INTO external_blockers (id, item_id, text, created_at, created_by, cleare
                      "fix-request-findings-links"))
     (assert (err? (run-batch (ref connection)
                              "INSERT INTO fix_request_findings (fix_request_id, finding_id) VALUES (4, 9);")))))
+
+(deftest the-finding-proposals-migration-keeps-each-proposal-without-a-finding
+  (let (connection (opened "finding-proposals-kept"))
+    (unwrap-ok (migrate (ref connection)
+                        (migrations-through 35)
+                        no-repository))
+    (unwrap-ok (run-batch (ref connection) finding-proposal-rows))
+    (unwrap-ok (migrate (ref connection) (migration-sources) no-repository))
+    (assert (= (row-count (ref connection)
+                          "item_proposals WHERE proposal_id = 'p1' AND finding_id IS NULL")
+               1))))
+
+(deftest a-proposal-links-one-existing-finding-and-no-decision
+  (let (connection (opened "finding-proposals-links"))
+    (unwrap-ok (migrate (ref connection) (migration-sources) no-repository))
+    (unwrap-ok (run-batch (ref connection) finding-proposal-rows))
+    (assert (err? (run-batch (ref connection)
+                             "UPDATE item_proposals SET finding_id = 9;")))
+    (assert (err? (run-batch (ref connection)
+                             "PRAGMA foreign_keys = OFF;
+UPDATE item_proposals SET finding_id = 1, decision_id = 'rm-0003', decision_option_id = 'o1';")))
+    (assert (ok? (run-batch (ref connection)
+                            "PRAGMA foreign_keys = ON;
+UPDATE item_proposals SET finding_id = 1;")))
+    (assert (err? (run-batch (ref connection)
+                             "INSERT INTO item_proposals (source_item_id, proposal_id, position, title, kind, priority, description, finding_id) VALUES ('rm-0002', 'p2', 1, 'title', 'build', 2, 'desc', 1);")))))

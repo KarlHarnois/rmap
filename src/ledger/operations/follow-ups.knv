@@ -1,23 +1,19 @@
 (module
-  "Records the proposals a research or design item's report makes, and lists them.")
+  "Records the proposals a research or design item's report makes, and lists the proposals of any item.")
 
-(use ledger/model/follow-ups ->proposal-submission follow-up
+(use ledger/model/follow-ups ->proposal-submission
+                             decision-linked-to follow-up
                              proposal-submission)
 
 (use ledger/core/follow-up-checks check-decision-raised-by
                                   check-source check-writer)
 
-(use ledger/core/follow-up-draft-checks check-drafts)
-
-(use ledger/core/follow-up-resolution check-cycles
-                                      resolve-drafts)
-
+(use ledger/core/accepted-proposals accepted-proposals)
 (use ledger/core/option-choices chosen-option option-choice)
 (use ledger/core/snapshot existing)
 
-(use ledger/sqlite/follow-ups delete-follow-ups
-                              follow-ups-of
-                              insert-follow-ups)
+(use ledger/sqlite/follow-ups follow-ups-of
+                              replace-follow-ups)
 
 (use ledger/operations/snapshot load-snapshot)
 (use ledger/operations/lookups existing-decision)
@@ -63,24 +59,18 @@
               _ (check-writer (ref source)
                               (ref manager)
                               (ref (:session submission)))
-              _ (check-drafts (ref (:proposals submission))
-                              (clone (:parent source)))
+              accepted (accepted-proposals (ref (:proposals submission))
+                                           (ref (:items snapshot))
+                                           (ref (:parent source)))
               _ (check-links connection
                              (ref source)
                              (ref (:proposals submission)))
-              resolved (resolve-drafts (ref (:proposals submission))
-                                       (ref (:items snapshot)))
-              _ (check-cycles (ref resolved))
-              _ (replace-proposals connection
-                                   (ref (:source submission))
-                                   (ref resolved))
+              _ (replace-follow-ups connection
+                                    (ref (:source submission))
+                                    (ref accepted))
               _ (record transaction
-                        (proposals-recorded (ref source) (ref resolved))))
-      (ok resolved))))
-
-(defn replace-proposals (connection source follow-ups)
-  (let-try (_ (delete-follow-ups connection source))
-    (insert-follow-ups connection source follow-ups)))
+                        (proposals-recorded (ref source) (ref accepted))))
+      (ok accepted))))
 
 (defn check-links (connection source drafts)
   (loop (index 0)
@@ -90,8 +80,9 @@
       (ok (do)))))
 
 (defn check-link (connection source draft)
-  (match (:decision draft)
-    ((some link) (check-existing-link connection source link))
+  (match (decision-linked-to draft)
+    ((some link)
+     (check-existing-link connection source (ref link)))
     (none (ok (do)))))
 
 (defn check-existing-link (connection source link)

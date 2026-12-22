@@ -3,10 +3,11 @@
 (use support/factories/pull-requests a-review)
 (use ledger/model ->session ->timestamp)
 (use ledger/model/findings ->finding-id finding-kind)
-(use ledger/model/finding-outcomes outcome-kind)
+(use support/follow-ups draft)
 
 (use ledger/model/decided-findings ->finding-decision
-                                   finding-decision)
+                                   finding-decision
+                                   requested-outcome)
 
 (use ledger/model/pull-requests ->head ->review-id verdict)
 (use ledger/refusal finding-refusal refusal)
@@ -39,8 +40,8 @@
          :findings findings))
 
 (type decision
-  (fn (outcome-kind (ref str)
-                    (option (ref str)))
+  (fn (requested-outcome (ref str)
+                         (option (ref str)))
     finding-decision))
 
 (defn decision (outcome reason by)
@@ -62,13 +63,13 @@
 
 (deftest the-manager-decides-a-non-blocking-finding
   (assert (= (decider-for
-               (decision outcome-kind/waived "style only" (some "m1"))
+               (decision requested-outcome/waived "style only" (some "m1"))
                (located finding-kind/non-blocking)
                finding-authority/manager first-sha)
              (ok (clone manager-decider)))))
 
 (deftest a-blank-reason-is-refused
-  (assert (= (decider-for (decision outcome-kind/waived "  " (some "m1"))
+  (assert (= (decider-for (decision requested-outcome/waived "  " (some "m1"))
                           (located finding-kind/non-blocking)
                           finding-authority/manager
                           first-sha)
@@ -76,7 +77,7 @@
 
 (deftest a-session-other-than-the-manager-is-refused
   (assert (= (decider-for
-               (decision outcome-kind/waived "style only" (some "s1"))
+               (decision requested-outcome/waived "style only" (some "s1"))
                (located finding-kind/non-blocking)
                finding-authority/manager first-sha)
              (refused (finding-refusal/decider-not-manager
@@ -84,44 +85,71 @@
                         (->session :name (str "m1")))))))
 
 (deftest no-decider-is-refused-unless-the-user-runs-it
-  (assert (= (decider-for (decision outcome-kind/waived "style only" none)
+  (assert (= (decider-for (decision requested-outcome/waived "style only" none)
                           (located finding-kind/non-blocking)
                           finding-authority/manager
                           first-sha)
              (refused finding-refusal/decider-not-named))))
 
 (deftest the-user-decides-with-no-session
-  (assert (= (decider-for (decision outcome-kind/waived "risk taken" none)
+  (assert (= (decider-for (decision requested-outcome/waived "risk taken" none)
                           (located finding-kind/blocking)
                           finding-authority/user first-sha)
              (ok (user-decider)))))
 
 (deftest the-manager-may-not-waive-a-blocking-finding
   (assert (= (decider-for
-               (decision outcome-kind/waived "risk taken" (some "m1"))
+               (decision requested-outcome/waived "risk taken" (some "m1"))
                (located finding-kind/blocking)
                finding-authority/user first-sha)
              (refused (finding-refusal/blocking-waived-by-manager
                         (->finding-id :value 7))))))
 
+(deftest the-manager-may-not-turn-a-blocking-finding-into-a-follow-up
+  (assert (= (decider-for (decision (requested-outcome/follow-up (draft "p1"))
+                                    "own change"
+                                    (some "m1"))
+                          (located finding-kind/blocking)
+                          finding-authority/manager
+                          first-sha)
+             (refused (finding-refusal/blocking-follow-up-by-manager
+                        (->finding-id :value 7))))))
+
+(deftest the-user-turns-a-blocking-finding-into-a-follow-up
+  (assert (= (decider-for (decision (requested-outcome/follow-up (draft "p1"))
+                                    "own change" none)
+                          (located finding-kind/blocking)
+                          finding-authority/user first-sha)
+             (ok (user-decider)))))
+
+(deftest the-manager-turns-a-non-blocking-finding-into-a-follow-up-on-the-review-head
+  (assert (= (decider-for (decision (requested-outcome/follow-up (draft "p1"))
+                                    "own change"
+                                    (some "m1"))
+                          (located finding-kind/non-blocking)
+                          finding-authority/manager
+                          first-sha)
+             (ok (clone manager-decider)))))
+
 (deftest a-fold-on-the-head-of-the-review-is-refused
   (assert
-    (= (decider-for (decision outcome-kind/folded "fixed" (some "m1"))
+    (= (decider-for (decision requested-outcome/folded "fixed" (some "m1"))
                     (located finding-kind/blocking)
                     finding-authority/manager first-sha)
        (refused (finding-refusal/folded-on-review-head (->finding-id :value 7)
                                                        (->head :sha (str first-sha)))))))
 
 (deftest a-fold-on-a-newer-head-is-allowed
-  (assert (= (decider-for (decision outcome-kind/folded "fixed" (some "m1"))
-                          (located finding-kind/blocking)
-                          finding-authority/manager
-                          second-sha)
+  (assert (= (decider-for
+               (decision requested-outcome/folded "fixed" (some "m1"))
+               (located finding-kind/blocking)
+               finding-authority/manager second-sha)
              (ok (clone manager-decider)))))
 
 (deftest an-outcome-records-its-kind-reason-decider-and-time
-  (assert (= (outcome-of
-               (ref (decision outcome-kind/waived "no fix needed" (some "m1")))
-               (clone manager-decider)
-               (->timestamp :value (str "2026-01-05T00:00:00Z")))
+  (assert (= (outcome-of (ref (decision requested-outcome/waived
+                                        "no fix needed"
+                                        (some "m1")))
+                         (clone manager-decider)
+                         (->timestamp :value (str "2026-01-05T00:00:00Z")))
              (an-outcome))))

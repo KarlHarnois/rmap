@@ -1,4 +1,5 @@
 (use json/value copy-of field json->items json->text null?)
+(use support/pr-commands approved-on-first-head)
 
 (use support/rmap database-with-roadmap error-code
                   research-id run-rmap run-rmap-text
@@ -179,6 +180,16 @@
           (recur (inc index) (inc found))
           (recur (inc index) found)))
       found)))
+
+(type run-each
+  (fn ((ref string) (vec (vec (ref str))))
+    unit))
+
+(defn run-each (database commands)
+  (for-each commands
+    (fn (command)
+      (assert (= (:exit-code (run-rmap (clone database) command))
+                 0)))))
 
 (deftest a-closed-research-item-creates-the-proposals-its-choices-select
   (let (database (database-with-roadmap "proposals-flow")
@@ -385,3 +396,22 @@
                                (str "{\"proposals\": [{\"id\": \"p1\", \"title\": \"A\", \"kind\": \"build\", \"priority\": 2, \"description\": \"d\", \"criteria\": [\"c\"], \"after\": [\"p2\", \"p2\"]}, {\"id\": \"p2\", \"title\": \"B\", \"kind\": \"build\", \"priority\": 2, \"description\": \"d\", \"criteria\": [\"c\"]}]}")))
     (assert (= (error-code refused) "proposal-incomplete"))
     (assert (empty? (proposals-of database research)))))
+
+(deftest a-build-that-was-research-creates-none-of-its-old-proposals
+  (let (database (database-with-roadmap "proposals-turned-build")
+        id (reported-research database))
+    (assert (= (:exit-code (add-proposals database id
+                                          "worker"
+                                          (str "{\"proposals\": [{\"id\": \"p1\", \"title\": \"Old\", \"kind\": \"build\", \"priority\": 2, \"description\": \"d\", \"criteria\": [\"c\"]}]}")))
+               0))
+    (run-each database
+              (vec (vec "session" "end" "worker" "--reason" "replaced")
+                   (vec "item" "advance"
+                        (as-str id)
+                        "dispatched" "--kind" "build")
+                   (vec "item" "claim" (as-str id) "--session" "s1")))
+    (approved-on-first-head (clone database) (clone id))
+    (run-each database
+              (vec (vec "item" "advance" (as-str id) "merging")
+                   (vec "item" "close" (as-str id))))
+    (assert (none? (item-titled database (str "Old"))))))
