@@ -1,101 +1,98 @@
 (module
-  "Reads the newest fix request for the build's live work or fix session, with the findings it names and the criteria that failed on its head, recording the session's first read in one transaction with its event.")
+  "Declares the rows that reading a build's newest fix request reads, and decides from them whether the session may read it, what the read shows and whether it is the session's first, which the ledger records.")
 
+(use ledger/core/claims claiming-session-id)
+
+(use ledger/core/decided ->decided ->edit change decided
+                         edited-record nothing-changed)
+
+(use ledger/core/facts facts)
+
+(use ledger/core/fix-requests fix-reading-of read-by?
+                              readable-request)
+
+(use ledger/core/found-facts existing-item)
+(use ledger/core/item-pull-requests pull-request-of)
+
+(use ledger/core/read-set item-key review-rows rows
+                          session-rows)
+
+(use ledger/fix-request-events fix-request-read)
 (use ledger/model item)
+(use ledger/model/events event-stamp)
 
 (use ledger/model/fix-requests ->fix-read fix-read
                                fix-read-request fix-reading
                                fix-request)
 
-(use ledger/core/snapshot existing)
+(use ledger/model/pull-requests review)
+(use ledger/refusal refusal)
 
-(use ledger/core/fix-requests fix-reading-of read-by?
-                              readable-request)
+(export decide-fix-read fix-read-reads)
 
-(use ledger/fix-request-events fix-request-read-event)
-(use ledger/sqlite/connection connection database-failure)
-(use ledger/sqlite/live-sessions live-session-id)
-(use ledger/model/sessions session-id)
+(type fix-read-reads
+  (fn ((ref fix-read-request)) (vec rows)))
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
+(defn fix-read-reads (request)
+  (let (id (ref (:item request))
+        key (item-key/named (clone id)))
+    (vec (rows/item (clone key))
+         (rows/about-sessions (session-rows/live-worker (clone key)))
+         (rows/fix-requests-of (clone id))
+         (rows/pull-request-of (clone id))
+         (rows/about-reviews (review-rows/verdicts-on (clone id)))
+         (rows/notices-around key))))
 
-(use ledger/operations/resolved-settings resolved-settings)
+(type decide-fix-read
+  (fn ((ref facts)
+       (ref fix-read-request)
+       (ref event-stamp))
+    (result (decided fix-reading) refusal)))
 
-(use ledger/sqlite/fix-requests item-fix-requests
-                                mark-fix-request-read)
-
-(use ledger/sqlite/criterion-verdict-table criterion-verdicts-for)
-(use ledger/sqlite/item-filter item-filter)
-(use ledger/sqlite/reviews reviews-in)
-(use ledger/failure failure)
-
-(export read-fix-request)
-
-(type read-fix-request
-  (fn ((ref resolved-settings) fix-read-request)
-    (result fix-reading failure)))
-
-(defn read-fix-request (settings request)
-  (in-transaction settings
-    (fn (transaction)
-      (store-read transaction (ref request)))))
-
-(type store-read
-  (fn ((ref transaction) (ref fix-read-request))
-    (result fix-reading failure)))
-
-(defn store-read (transaction request)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              item (existing (ref snapshot)
-                             (ref (:item request)))
-              requests (item-fix-requests connection (ref (:id item)))
-              newest (readable-request (ref item)
-                                       (ref (:session request))
-                                       (ref requests))
-              reader (claimant-id connection (ref item))
-              shown (first-read transaction
-                                (ref item)
-                                newest
-                                (->fix-read :session-id reader
-                                            :session (clone (:session request))
-                                            :at (now transaction)))
-              reviews (reviews-in connection item-filter/every-item)
-              verdicts (criterion-verdicts-for connection (ref (:id item))))
-      (ok (fix-reading-of (ref item)
-                          (ref shown)
-                          (ref reviews)
-                          (ref verdicts))))))
-
-(type claimant-id
-  (fn ((ref connection) (ref item))
-    (result session-id failure)))
-
-(defn claimant-id (connection item)
-  (let-try (live (live-session-id connection (ref (:id item))))
-    (ok-or live
-           (failure/database (database-failure (str "the item has no live session"))))))
+(defn decide-fix-read (facts request stamp)
+  (let-try (item (existing-item facts (ref (:item request)))
+            reader (claiming-session-id (ref item)
+                                        (ref (:session request))
+                                        (ref (:worker-sessions facts)))
+            newest (readable-request (ref item)
+                                     (ref (:fix-requests facts))))
+    (ok (if (read-by? (ref newest) (ref reader))
+          (nothing-changed (reading-shown facts (ref item) (ref newest)))
+          (first-read facts
+                      (ref item)
+                      newest
+                      (->fix-read :session-id reader
+                                  :session (clone (:session request))
+                                  :at (clone (:at stamp))))))))
 
 (type first-read
-  (fn ((ref transaction) (ref item) fix-request fix-read)
-    (result fix-request failure)))
+  (fn ((ref facts) (ref item) fix-request fix-read)
+    (decided fix-reading)))
 
-(defn first-read (transaction item request read)
-  (if (read-by? (ref request)
-                (ref (:session-id read)))
-    (ok request)
-    (store-first-read transaction item request read)))
+(defn first-read (facts item unread read)
+  (let (after (assoc (clone unread) :read (some read))
+        edit (->edit :before unread :after (clone after)))
+    (->decided :events (vec (fix-request-read item (ref edit)))
+               :changes (vec (change/update (edited-record/fix-request edit)))
+               :reply (reading-shown facts item (ref after)))))
 
-(type store-first-read
-  (fn ((ref transaction) (ref item) fix-request fix-read)
-    (result fix-request failure)))
+(type reading-shown
+  (fn ((ref facts)
+       (ref item)
+       (ref fix-request))
+    fix-reading))
 
-(defn store-first-read (transaction item before read)
-  (let-try (_ (mark-fix-request-read (ref (:connection transaction))
-                                     (ref (:id before))
-                                     (ref read))
-            _ (record transaction
-                      (fix-request-read-event item (ref before) (ref read))))
-    (ok (assoc before :read (some read)))))
+(defn reading-shown (facts item shown)
+  (fix-reading-of item shown
+                  (ref (reviews-of facts item))
+                  (ref (:criterion-verdicts facts))))
+
+(type reviews-of
+  (fn ((ref facts) (ref item))
+    (vec review)))
+
+(defn reviews-of (facts item)
+  (match (pull-request-of (ref (:pull-requests facts))
+                          (ref (:id item)))
+    ((some pull-request) (clone (:reviews pull-request)))
+    (none (vec))))

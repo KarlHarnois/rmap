@@ -1,100 +1,88 @@
 (module
-  "Describes the events of a fix request: the request a build's move to fixing records, and each session that reads it first.")
-
-(use json/value int->json json text->json)
-(use ledger/model item)
-(use ledger/model/fix-requests fix-read fix-request)
-
-(use ledger/model/events ->event-draft event-draft
-                         event-type)
-
-(use ledger/move-events move-column-changes)
-(use ledger/json-values finding-ids->json id->json)
-
-(use ledger/changes column-change copy-change inserted
-                    payload-with-changes updated)
+  "Declares the events of a fix request: the request a build's move to fixing records, and each session that reads it first.")
 
 (use ledger/core/applied-moves applied-move)
+(use ledger/core/columns cell column column-of int->cell)
+(use ledger/core/decided edit)
 
-(export fix-request-read-event fix-requested)
+(use ledger/core/fix-request-columns fix-request-read-columns
+                                     recorded-fix-request-columns)
+
+(use ledger/changes column-change)
+
+(use ledger/event-declaration ->event-additions
+                              ->event-declaration
+                              ->event-subject
+                              change-event-with
+                              event-additions
+                              event-declaration
+                              event-subject
+                              insert-event-with)
+
+(use ledger/item-events in-roadmap-of)
+(use ledger/json-values finding-ids->json)
+(use ledger/model item)
+(use ledger/model/events event-draft event-type)
+(use ledger/model/fix-requests fix-request)
+(use ledger/move-events move-column-changes)
+
+(export fix-request-read fix-requested)
 
 (type fix-requested
   (fn ((ref applied-move) (ref fix-request))
     event-draft))
 
 (defn fix-requested (applied request)
-  (let (changes (request-insert-changes request))
-    (for-each (move-column-changes applied)
-      (fn (change)
-        (push! changes (copy-change change))))
-    (fix-request-event (ref (:after applied))
-                       request event-type/fix-requested
-                       (ref changes))))
+  (in-roadmap-of (ref (:after applied))
+                 (insert-event-with
+                   (ref (declared event-type/fix-requested
+                                  (recorded-fix-request-columns)))
+                   request
+                   (naming-findings request (move-column-changes applied)))))
 
-(type fix-request-read-event
-  (fn ((ref item)
-       (ref fix-request)
-       (ref fix-read))
+(type fix-request-read
+  (fn ((ref item) (ref (edit fix-request)))
     event-draft))
 
-(defn fix-request-read-event (item before read)
-  (let (earlier (clone (:read before)))
-    (fix-request-event item before
-                       event-type/fix-request-read
-                       (ref (vec (updated "read_session_id"
-                                          (reader-id->json (ref earlier))
-                                          (reader-id->json (ref (some (clone read)))))
-                                 (updated "read_at"
-                                          (read-at->json (ref earlier))
-                                          (read-at->json (ref (some (clone read))))))))))
+(defn fix-request-read (item edit)
+  (in-roadmap-of item
+                 (change-event-with (ref (declared event-type/fix-request-read
+                                                   (fix-request-read-columns)))
+                                    (ref (:before edit))
+                                    (ref (:after edit))
+                                    (naming-findings (ref (:after edit))
+                                                     (vec)))))
 
-(type reader-id->json
-  (fn ((ref (option fix-read))) json))
+(type declared
+  (fn (event-type (vec (column fix-request)))
+    (event-declaration fix-request)))
 
-(defn reader-id->json (read)
-  (match read
-    ((some present) (int->json (:value (:session-id present))))
-    (none json/null)))
+(defn declared (type columns)
+  (->event-declaration :type type
+                       :subject request-subject
+                       :columns columns
+                       :context (vec (column-of "fix_request_id"
+                                                request-id-cell))))
 
-(type read-at->json
-  (fn ((ref (option fix-read))) json))
+(type request-subject
+  (fn ((ref fix-request)) event-subject))
 
-(defn read-at->json (read)
-  (match read
-    ((some present)
-     (text->json (as-str (:value (:at present)))))
-    (none json/null)))
+(defn request-subject (request)
+  (->event-subject :roadmap-id none
+                   :item-id (some (clone (:item request)))
+                   :decision-id none))
 
-(type request-insert-changes
-  (fn ((ref fix-request))
-    (vec column-change)))
+(type request-id-cell
+  (fn ((ref fix-request)) cell))
 
-(defn request-insert-changes (request)
-  (vec (inserted "item_id"
-                 (id->json (ref (:item request))))
-       (inserted "head_sha"
-                 (text->json (as-str (:sha (:head request)))))
-       (inserted "instructions"
-                 (text->json (as-str (:instructions request))))
-       (inserted "requested_by"
-                 (text->json (as-str (:name (:requested-by request)))))
-       (inserted "created_at"
-                 (text->json (as-str (:value (:created-at request)))))))
+(defn request-id-cell (request)
+  (int->cell (:value (:id request))))
 
-(defn fix-request-event (item request type changes)
-  (->event-draft :roadmap-id (some (clone (:roadmap-id item)))
-                 :item-id (some (clone (:id item)))
-                 :decision-id none
-                 :type type
-                 :payload (payload-with-changes changes
-                                                (fix-request-context request))))
+(type naming-findings
+  (fn ((ref fix-request) (vec column-change))
+    event-additions))
 
-(type fix-request-context
-  (fn ((ref fix-request))
-    (vec (pair string json))))
-
-(defn fix-request-context (request)
-  (vec (pair (str "fix_request_id")
-             (int->json (:value (:id request))))
-       (pair (str "findings")
-             (finding-ids->json (ref (:findings request))))))
+(defn naming-findings (request changes)
+  (->event-additions :changes changes
+                     :context (vec (pair (str "findings")
+                                         (finding-ids->json (ref (:findings request)))))))

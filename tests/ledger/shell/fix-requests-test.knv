@@ -1,0 +1,192 @@
+(use ledger/core/read-set rows)
+(use ledger/model kind)
+(use ledger/model/findings ->finding-id)
+
+(use ledger/model/fix-requests ->fix-read-request
+                               ->fix-request-order)
+
+(use ledger/model/pull-requests verdict)
+(use ledger/operations/fix-reads fix-read-reads)
+(use ledger/operations/fix-requests fix-request-reads)
+(use ledger/operations/items show-item)
+(use ledger/operations/resolved-settings resolved-settings)
+
+(use ledger/shell/fix-requests read-fix-request
+                               record-fix-request)
+
+(use ledger/shell/notices notify-item)
+(use ledger/shell/reviews record-review)
+
+(use support/hidden-tables hide-tables-outside
+                           make-unreadable)
+
+(use support/item-drafts added-id kind-item-draft)
+(use support/item-moves claimed worker-name)
+(use support/ledger scratch-ledger session-named)
+(use support/ledger-reads all-events refusal-code-of)
+(use support/notice-kinds notice-kind-named)
+
+(use support/pull-requests in-review-build review-as
+                           review-start-as)
+
+(use support/read-tables tables-of)
+(use support/references commit-sha-of)
+(use support/shas first-sha)
+
+(defn fixing-build (settings)
+  (let (id (changes-reviewed settings 12 "r1"))
+    (unwrap-ok (record-fix-request settings (order-naming (ref id) 1)))
+    id))
+
+(defn changes-reviewed (settings number reviewer)
+  (let (id (in-review-build
+             settings
+             (ref (claimed settings
+                           (added-id settings (kind-item-draft kind/build))))
+             number))
+    (review-start-as settings (ref id) reviewer)
+    (unwrap-ok (record-review
+                 settings
+                 (review-as (ref id) reviewer verdict/changes first-sha)))
+    id))
+
+(defn order-naming (id finding)
+  (->fix-request-order :item (clone id)
+                       :head (commit-sha-of first-sha)
+                       :instructions (str "Handle an empty list")
+                       :findings (vec (->finding-id :value finding))
+                       :requested-by none))
+
+(defn read-by-worker (id)
+  (->fix-read-request :item (clone id)
+                      :session (session-named (as-str (worker-name id)))))
+
+(type hide-all-but
+  (fn ((ref resolved-settings) (vec rows))
+    unit))
+
+(defn hide-all-but (settings read-set)
+  (hide-tables-outside settings
+                       (ref (tables-of (ref read-set)))))
+
+(defn hide-one-of (settings read-set table)
+  (let (tables (tables-of (ref read-set))
+        kept (collect (map (filter (iter tables)
+                             (fn (name) (not= name table)))
+                           clone)))
+    (hide-tables-outside settings (ref kept))))
+
+(defn noticed (settings id)
+  (unwrap-ok (notify-item settings
+                          (clone id)
+                          (session-named "manager")
+                          (notice-kind-named "stall")))
+  (assert (= (notice-count settings id) 1)))
+
+(defn notice-count (settings id)
+  (len (:notices (unwrap-ok (show-item settings (clone id))))))
+
+(defn unrelated-build-unreadable (settings)
+  (let (unrelated (changes-reviewed settings 13 "r2"))
+    (make-unreadable settings "items" "title"
+                     (as-str (:value unrelated)))
+    (make-unreadable settings "reviews" "head_sha" "2")))
+
+(deftest a-fix-request-reads-only-its-read-set
+  (let (settings (scratch-ledger "fix-request-reads")
+        id (changes-reviewed (ref settings) 12 "r1")
+        order (order-naming (ref id) 1))
+    (hide-all-but (ref settings)
+                  (fix-request-reads (ref order)))
+    (assert (ok? (record-fix-request (ref settings) order)))))
+
+(deftest hiding-the-reviews-fails-a-fix-request
+  (let (settings (scratch-ledger "fix-request-hidden")
+        id (changes-reviewed (ref settings) 12 "r1")
+        order (order-naming (ref id) 1))
+    (hide-one-of (ref settings)
+                 (fix-request-reads (ref order))
+                 (str "reviews"))
+    (assert (err? (record-fix-request (ref settings) order)))))
+
+(deftest a-fix-read-reads-only-its-read-set
+  (let (settings (scratch-ledger "fix-read-reads")
+        id (fixing-build (ref settings))
+        request (read-by-worker (ref id)))
+    (hide-all-but (ref settings)
+                  (fix-read-reads (ref request)))
+    (assert (ok? (read-fix-request (ref settings) request)))))
+
+(deftest hiding-the-fix-requests-fails-a-fix-read
+  (let (settings (scratch-ledger "fix-read-hidden")
+        id (fixing-build (ref settings))
+        request (read-by-worker (ref id)))
+    (hide-one-of (ref settings)
+                 (fix-read-reads (ref request))
+                 (str "fix_requests"))
+    (assert (err? (read-fix-request (ref settings) request)))))
+
+(deftest the-fix-commands-read-no-unrelated-build
+  (let (settings (scratch-ledger "fix-rows")
+        id (changes-reviewed (ref settings) 12 "r1"))
+    (unrelated-build-unreadable (ref settings))
+    (assert (ok? (record-fix-request (ref settings)
+                                     (order-naming (ref id) 1))))
+    (assert (ok? (read-fix-request (ref settings)
+                                   (read-by-worker (ref id)))))))
+
+(deftest a-fix-request-naming-a-finding-of-another-build-is-refused
+  (let (settings (scratch-ledger "fix-other-finding")
+        id (changes-reviewed (ref settings) 12 "r1"))
+    (changes-reviewed (ref settings) 13 "r2")
+    (assert (= (refusal-code-of (record-fix-request (ref settings)
+                                                    (order-naming (ref id) 2)))
+               (some (str "finding-of-other-item"))))))
+
+(deftest a-fix-request-naming-an-unknown-finding-is-refused
+  (let (settings (scratch-ledger "fix-unknown-finding")
+        id (changes-reviewed (ref settings) 12 "r1"))
+    (assert (= (refusal-code-of (record-fix-request (ref settings)
+                                                    (order-naming (ref id) 9)))
+               (some (str "finding-not-found"))))))
+
+(deftest another-session-cannot-read-a-fix-request
+  (let (settings (scratch-ledger "fix-read-claimant")
+        id (fixing-build (ref settings)))
+    (assert (= (refusal-code-of (read-fix-request (ref settings)
+                                                  (->fix-read-request
+                                                    :item id
+                                                    :session (session-named
+                                                               "other"))))
+               (some (str "session-not-claimant"))))))
+
+(deftest a-second-read-by-the-same-session-records-nothing
+  (let (settings (scratch-ledger "fix-read-twice")
+        id (fixing-build (ref settings))
+        first-reading (unwrap-ok (read-fix-request (ref settings)
+                                                   (read-by-worker (ref id))))
+        logged (len (unwrap-ok (all-events (ref settings)))))
+    (assert (= (:request (unwrap-ok (read-fix-request (ref settings)
+                                                      (read-by-worker (ref
+                                                                        id)))))
+               (:request first-reading)))
+    (assert (= (len (unwrap-ok (all-events (ref settings))))
+               logged))))
+
+(deftest a-fix-request-clears-the-notices-on-its-build
+  (let (settings (scratch-ledger "fix-request-notices")
+        id (changes-reviewed (ref settings) 12 "r1"))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (record-fix-request (ref settings)
+                                     (order-naming (ref id) 1))))
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))
+
+(deftest a-first-read-clears-the-notices-on-its-build
+  (let (settings (scratch-ledger "fix-read-notices")
+        id (fixing-build (ref settings)))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (read-fix-request (ref settings)
+                                   (read-by-worker (ref id)))))
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))
