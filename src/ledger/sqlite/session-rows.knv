@@ -1,6 +1,12 @@
 (module
   "Reads the rows of the `sessions` table about the items a filter keeps as stored session records.")
 
+(use ledger/core/columns cell)
+(use ledger/core/session-record-columns session-record-columns)
+(use ledger/model/item-ids text->item-id text->session)
+(use ledger/model/items text->timestamp)
+(use ledger/model/references text->branch-name)
+
 (use ledger/model/sessions ->session-record
                            number->session-id
                            session-record)
@@ -8,19 +14,16 @@
 (use ledger/names end-reason-names review-kind-names
                   runtime-names session-kind-names)
 
-(use ledger/sqlite/connection connection database-error
-                              query)
-
+(use ledger/sqlite/connection connection database-error)
 (use ledger/sqlite/item-filter item-condition item-filter)
 
-(use ledger/sqlite/rows int-cell named-cell
-                        optional-named-cell
-                        optional-text-cell rows->values
-                        text-cell)
+(use ledger/sqlite/named-cells int-named name-named
+                               optional-name-named
+                               optional-text-named
+                               text-named)
 
-(use ledger/model/references text->branch-name)
-(use ledger/model/item-ids text->item-id text->session)
-(use ledger/model/items text->timestamp)
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->table select-rows table)
 
 (export sessions-in)
 
@@ -29,25 +32,40 @@
     (result (vec session-record) database-error)))
 
 (defn sessions-in (connection filter)
-  (let-try (rows (query connection
-                        (as-str (str "SELECT id, name, item_id, kind, runtime, branch, base, started_at, ended_at, end_reason, review_kind FROM sessions WHERE "
-                                     (item-condition filter "item_id")
-                                     " ORDER BY id"))
-                        (ref (vec))))
-    (rows->values (ref rows) row->session)))
+  (select-rows connection
+               (ref (session-record-table))
+               (as-str (item-condition filter "item_id"))
+               (ref (vec))))
 
-(defn row->session (row)
-  (let-try (id (int-cell row 0)
-            name (text-cell row 1)
-            item (optional-text-cell row 2)
-            kind (optional-named-cell row 3 session-kind-names)
-            runtime (named-cell row 4 runtime-names)
-            branch (optional-text-cell row 5)
-            base (optional-text-cell row 6)
-            started-at (text-cell row 7)
-            ended-at (optional-text-cell row 8)
-            end-reason (optional-named-cell row 9 end-reason-names)
-            review-kind (optional-named-cell row 10 review-kind-names))
+(type session-record-table
+  (fn () (table session-record)))
+
+(defn session-record-table ()
+  (->table :stored (->stored-table :name (str "sessions")
+                                   :key (vec)
+                                   :columns (session-record-columns))
+           :derived (vec)
+           :order (str "id")
+           :row->record row->session-record))
+
+(type row->session-record
+  (fn ((ref (vec (pair string cell))))
+    (result session-record database-error)))
+
+(defn row->session-record (cells)
+  (let-try (id (int-named cells "id")
+            name (text-named cells "name")
+            item (optional-text-named cells "item_id")
+            kind (optional-name-named cells "kind" session-kind-names)
+            runtime (name-named cells "runtime" runtime-names)
+            branch (optional-text-named cells "branch")
+            base (optional-text-named cells "base")
+            started-at (text-named cells "started_at")
+            ended-at (optional-text-named cells "ended_at")
+            end-reason (optional-name-named cells "end_reason" end-reason-names)
+            review-kind (optional-name-named cells
+                                             "review_kind"
+                                             review-kind-names))
     (ok (->session-record :id (number->session-id id)
                           :name (text->session name)
                           :item (map-some item text->item-id)
