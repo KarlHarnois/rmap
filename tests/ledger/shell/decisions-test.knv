@@ -5,8 +5,9 @@
 (use ledger/model kind status)
 (use ledger/model/decision-rows ->decision-block)
 
-(use ledger/model/decisions decision-id-of option-draft
-                            option-effect proposal)
+(use ledger/model/decisions ->decision-query decision-id-of
+                            option-draft option-effect
+                            proposal)
 
 (use ledger/model/field-changes field-change)
 (use ledger/operations/decision-acceptances acceptance-reads)
@@ -17,7 +18,10 @@
 (use ledger/core/read-set decision-reads)
 (use ledger/operations/decision-moves rejection-reads)
 (use ledger/operations/decision-notices decision-notice-reads)
-(use ledger/operations/decision-queries show-decision)
+
+(use ledger/operations/decision-queries decision-list-reads
+                                        decision-show-reads)
+
 (use ledger/operations/decision-revisions revision-reads)
 (use ledger/operations/decisions new-decision-reads)
 (use ledger/operations/resolved-settings connect)
@@ -25,12 +29,12 @@
 (use ledger/shell/decisions accept-decision
                             add-decision-block ask-decision
                             deprecate-decision
-                            notify-decision
+                            list-decisions notify-decision
                             notify-decision-kind
                             propose-decision read-decision
                             reject-decision
                             remove-decision-block
-                            revise-decision)
+                            revise-decision show-decision)
 
 (use ledger/shell/deps add-dep)
 (use ledger/shell/notices notify-item)
@@ -41,7 +45,8 @@
 (use support/decisions blocking-id proposal-in proposed-id
                        rejected-blocking-id sample-proposal)
 
-(use support/hidden-tables hide-tables-outside
+(use support/hidden-tables hide-tables-from-query
+                           hide-tables-outside
                            make-unreadable)
 
 (use support/item-drafts added-id kind-item-draft research)
@@ -51,11 +56,7 @@
                     session-named)
 
 (use support/notice-kinds notice-kind-named)
-
-(defn raised-and-blocking (item)
-  (assoc (proposal-in roadmap-name)
-         :item (some (clone item))
-         :blocks (vec (clone item))))
+(use support/references roadmap-name-of)
 
 (defn accepted-id (settings)
   (let (id (proposed-id settings))
@@ -95,6 +96,9 @@
                 :justification (str "Simple.")
                 :consequences (str "One store.")))
 
+(defn hide-from-query (settings read-set)
+  (hide-tables-from-query settings (ref (tables-of read-set))))
+
 (defn hide-others (settings read-set)
   (hide-tables-outside settings (ref (tables-of read-set))))
 
@@ -104,6 +108,20 @@
                 (fn (held)
                   (pair (clone (:item held))
                         (:status held))))))
+
+(defn decisions-about (item)
+  (->decision-query :roadmap (some (roadmap-name-of roadmap-name))
+                    :status none
+                    :item (some item)))
+
+(defn raised-about (settings item)
+  (clone (decision-id-of
+           (unwrap-ok (propose-decision settings (raised-and-blocking item))))))
+
+(defn raised-and-blocking (item)
+  (assoc (proposal-in roadmap-name)
+         :item (some (clone item))
+         :blocks (vec (clone item))))
 
 (deftest proposing-reads-only-the-tables-of-its-read-set
   (let (settings (ref (scratch-ledger "decision-rows-propose"))
@@ -293,3 +311,40 @@
     (assert (= (len (item-notices settings)) 1))
     (accept-drop settings raiser)
     (assert (empty? (item-notices settings)))))
+
+(deftest showing-a-decision-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "decision-show-tables"))
+        id (raised-about settings (ref (research settings)))
+        before (unwrap-ok (show-decision settings (clone id))))
+    (hide-from-query settings
+                     (ref (decision-show-reads (ref id))))
+    (assert (= (unwrap-ok (show-decision settings id)) before))))
+
+(deftest listing-the-decisions-of-an-item-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "decision-list-tables"))
+        item (research settings)
+        _ (raised-about settings (ref item))
+        query (decisions-about item)
+        before (unwrap-ok (list-decisions settings (clone query))))
+    (hide-from-query settings
+                     (ref (decision-list-reads (ref query))))
+    (assert (= (len before) 1))
+    (assert (= (unwrap-ok (list-decisions settings query)) before))))
+
+(deftest listing-the-decisions-of-an-item-reads-no-other-item-or-decision
+  (let (settings (ref (scratch-ledger "decision-list-rows"))
+        item (research settings)
+        _ (raised-about settings (ref item))
+        unrelated-item (research settings)
+        unrelated (proposed-id settings))
+    (make-unreadable settings "items" "title"
+                     (as-str (:value unrelated-item)))
+    (make-unreadable settings "decisions" "title"
+                     (as-str (:value unrelated)))
+    (assert (= (len (unwrap-ok (list-decisions settings
+                                               (decisions-about item))))
+               1))
+    (assert (err? (list-decisions settings
+                                  (->decision-query :roadmap none
+                                                    :status none
+                                                    :item none))))))

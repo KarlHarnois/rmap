@@ -1,0 +1,82 @@
+(module
+  "Builds what a reply shows about one item: the item with the status its children give it, its roadmap's repository, its dependencies, children and external blockers from the snapshot around it, and the records about it alone.")
+
+(use ledger/core/criterion-statuses criterion-statuses)
+(use ledger/core/epics children-of)
+(use ledger/core/external-blockers external-blockers-of)
+
+(use ledger/core/index index-of ledger-index
+                       with-shown-state)
+
+(use ledger/core/item-views item-view item-view-of)
+(use ledger/core/linked-decisions linked-decisions)
+(use ledger/core/pull-request-views pull-request-view-of)
+(use ledger/core/snapshot deps-of roadmap-of)
+(use ledger/model item item-id repository snapshot)
+(use ledger/model/criteria criterion-verdict)
+(use ledger/model/decisions decision)
+(use ledger/model/fix-requests fix-request)
+(use ledger/model/follow-ups follow-up)
+(use ledger/model/notices item-notice)
+(use ledger/model/pull-requests pull-request)
+(use ledger/model/sessions session-notice)
+
+(export ->item-records item-detail item-records)
+
+(defstruct item-records
+  :pull-request (option pull-request)
+  :fix-requests (vec fix-request)
+  :criterion-verdicts (vec criterion-verdict)
+  :proposals (vec follow-up)
+  :raised (vec decision)
+  :blocking (vec decision)
+  :notices (vec item-notice)
+  :session-notices (vec session-notice))
+
+(type item-detail
+  (fn ((ref snapshot) (ref item) item-records)
+    item-view))
+
+(defn item-detail (snapshot item records)
+  (let (index (index-of snapshot)
+        id (ref (:id item)))
+    (assoc (item-view-of (with-shown-state (ref index) item))
+           :repository (repository-of snapshot item)
+           :deps (deps-of snapshot id)
+           :children (shown-children-of snapshot (ref index) id)
+           :criterion-statuses (criterion-statuses item
+                                                   (ref (:criterion-verdicts
+                                                          records)))
+           :proposals (clone (:proposals records))
+           :pull-request (map-some (clone (:pull-request records))
+                           (fn (present)
+                             (pull-request-view-of (ref present))))
+           :fix-requests (clone (:fix-requests records))
+           :external-blockers (external-blockers-of snapshot id)
+           :decisions (linked-decisions (ref (:raised records))
+                                        (ref (:blocking records)))
+           :notices (clone (:notices records))
+           :session-notices (clone (:session-notices records)))))
+
+(type repository-of
+  (fn ((ref snapshot) (ref item))
+    (option repository)))
+
+(defn repository-of (snapshot item)
+  (match (roadmap-of snapshot item)
+    ((some roadmap) (clone (:repository roadmap)))
+    (none none)))
+
+(type shown-children-of
+  (fn ((ref snapshot)
+       (ref ledger-index)
+       (ref item-id))
+    (vec item)))
+
+(defn shown-children-of (snapshot index id)
+  (let (children (collect (map (iter (children-of snapshot id))
+                            (fn (item) (with-shown-state index item)))))
+    (sort-by! children
+      (fn (child)
+        (clone (:value (:id child)))))
+    children))
