@@ -1,63 +1,97 @@
 (module
   "Reads the carry mark of a `reviews` or `criterion_verdicts` row: the carry that copied it, the row it came from, and the source head and reason of that carry, or none for a row given at its own head.")
 
-(use ledger/model/criteria ->carried-verdict
+(use ledger/core/columns cell)
+
+(use ledger/model/criteria ->carried-verdict carried-verdict
                            number->criterion-verdict-id)
-
-(use ledger/model/pull-requests ->carried-review ->head
-                                number->carry-id)
-
-(use ledger/sqlite/rows int-cell optional-int-cell
-                        text-cell)
 
 (use ledger/model/findings number->review-id)
 
-(export carried-review-cells carried-verdict-cells)
+(use ledger/model/pull-requests ->carried-review ->head
+                                carried-review
+                                number->carry-id)
 
-(defstruct carry-cells
+(use ledger/sqlite/connection database-error)
+
+(use ledger/sqlite/named-cells int-named optional-int-named
+                               text-named)
+
+(use ledger/sqlite/tables ->derived-column derived-column)
+
+(export carried-review-named carried-verdict-named
+        carry-derived-columns)
+
+(defstruct carry-mark
   :carry int
   :source int
   :from string
   :reason string)
 
-(defn carried-review-cells (row first-column)
-  (map-ok (carry-cells-at row first-column)
-    (fn (cells)
-      (map-some cells
-        (fn (present)
-          (cells->carried-review (ref present)))))))
+(type carry-derived-columns
+  (fn ((ref str)) (vec derived-column)))
 
-(defn carried-verdict-cells (row first-column)
-  (map-ok (carry-cells-at row first-column)
-    (fn (cells)
-      (map-some cells
-        (fn (present)
-          (cells->carried-verdict (ref present)))))))
+(defn carry-derived-columns (table)
+  (vec (->derived-column :name (str "carry_from_head")
+                         :expression (carry-expression table "from_head"))
+       (->derived-column :name (str "carry_reason")
+                         :expression (carry-expression table "reason"))))
 
-(defn carry-cells-at (row first-column)
-  (let-try (carry (optional-int-cell row first-column))
+(type carried-review-named
+  (fn ((ref (vec (pair string cell))))
+    (result (option carried-review) database-error)))
+
+(defn carried-review-named (cells)
+  (map-ok (mark-named cells "carried_from_review_id")
+    (fn (mark) (map-some mark mark->carried-review))))
+
+(type carried-verdict-named
+  (fn ((ref (vec (pair string cell))))
+    (result (option carried-verdict) database-error)))
+
+(defn carried-verdict-named (cells)
+  (map-ok (mark-named cells "carried_from_verdict_id")
+    (fn (mark) (map-some mark mark->carried-verdict))))
+
+(defn carry-expression (table column)
+  (str "(SELECT verdict_carries." column
+       " FROM verdict_carries WHERE verdict_carries.id = "
+       table ".carry_id)"))
+
+(type mark-named
+  (fn ((ref (vec (pair string cell)))
+       (ref str))
+    (result (option carry-mark) database-error)))
+
+(defn mark-named (cells source-column)
+  (let-try (carry (optional-int-named cells "carry_id"))
     (match carry
       ((some id)
-       (map-ok (present-cells row first-column id) some))
+       (map-ok (present-mark cells source-column id) some))
       (none (ok none)))))
 
-(defn present-cells (row first-column carry)
-  (let-try (source (int-cell row (+ first-column 1))
-            from (text-cell row (+ first-column 2))
-            reason (text-cell row (+ first-column 3)))
-    (ok (->carry-cells :carry carry
-                       :source source
-                       :from from
-                       :reason reason))))
+(defn present-mark (cells source-column carry)
+  (let-try (source (int-named cells source-column)
+            from (text-named cells "carry_from_head")
+            reason (text-named cells "carry_reason"))
+    (ok (->carry-mark :carry carry
+                      :source source
+                      :from from
+                      :reason reason))))
 
-(defn cells->carried-review (cells)
-  (->carried-review :carry (number->carry-id (:carry cells))
-                    :source (number->review-id (:source cells))
-                    :from (->head :sha (clone (:from cells)))
-                    :reason (clone (:reason cells))))
+(type mark->carried-review (fn (carry-mark) carried-review))
 
-(defn cells->carried-verdict (cells)
-  (->carried-verdict :carry (number->carry-id (:carry cells))
-                     :source (number->criterion-verdict-id (:source cells))
-                     :from (->head :sha (clone (:from cells)))
-                     :reason (clone (:reason cells))))
+(defn mark->carried-review (mark)
+  (->carried-review :carry (number->carry-id (:carry mark))
+                    :source (number->review-id (:source mark))
+                    :from (->head :sha (clone (:from mark)))
+                    :reason (clone (:reason mark))))
+
+(type mark->carried-verdict
+  (fn (carry-mark) carried-verdict))
+
+(defn mark->carried-verdict (mark)
+  (->carried-verdict :carry (number->carry-id (:carry mark))
+                     :source (number->criterion-verdict-id (:source mark))
+                     :from (->head :sha (clone (:from mark)))
+                     :reason (clone (:reason mark))))

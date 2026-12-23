@@ -1,26 +1,36 @@
 (module
   "Describes what a pull request adds to events: the pull request a report opens or the head it pushes, and the event of a head the manager records.")
 
-(use json/value int->json json text->json)
-
-(use ledger/model/events ->event-draft event-draft
-                         event-type)
-
-(use ledger/model/sessions session-end)
+(use collections/lists joined)
+(use json/value int->json json optional->json text->json)
+(use ledger/core/session-endings ended-review)
+(use ledger/event-declaration ->event-additions)
+(use ledger/model/events event-draft)
 (use ledger/model/pull-requests pull-request)
 (use ledger/core/pull-requests pr-change)
-(use ledger/move-events move-column-changes)
-
-(use ledger/changes column-change copy-change inserted
-                    payload-with-changes updated)
-
-(use ledger/session-events optional-ended-session-columns)
+(use ledger/move-events item-moved)
+(use ledger/changes column-change inserted updated)
+(use ledger/session-events ended-review-columns)
 (use ledger/json-values head->json pr-number->json)
 (use ledger/core/applied-moves applied-move)
 (use ledger/core/pull-request-updates pull-request-update)
 
 (export head-recorded pr-change-columns
         pull-request-update-columns)
+
+(type head-recorded
+  (fn ((ref applied-move)
+       (ref (option ended-review))
+       (ref pull-request-update))
+    event-draft))
+
+(defn head-recorded (applied ended update)
+  (item-moved applied
+              (->event-additions
+                :changes (joined (pull-request-update-columns update)
+                                 (ended-review-columns ended))
+                :context (vec (pair (str "pr_number")
+                                    (updated-number->json update))))))
 
 (type pull-request-update-columns
   (fn ((ref pull-request-update))
@@ -43,32 +53,13 @@
                    (previous-head->json existing)
                    (head->json head))))))
 
-(type head-recorded
-  (fn ((ref applied-move)
-       (ref (vec column-change))
-       (ref (option session-end))
-       (ref pull-request))
-    event-draft))
+(type updated-number->json
+  (fn ((ref pull-request-update)) json))
 
-(defn head-recorded (applied pr-changes review-end pull-request)
-  (let (changes (move-column-changes applied))
-    (for-each pr-changes
-      (fn (change)
-        (push! changes (copy-change change))))
-    (for-each (optional-ended-session-columns review-end)
-      (fn (change)
-        (push! changes (copy-change change))))
-    (->event-draft :roadmap-id (some (clone (:roadmap-id (:after applied))))
-                   :item-id (some (clone (:id (:after applied))))
-                   :decision-id none
-                   :type event-type/head-recorded
-                   :payload (payload-with-changes (ref changes)
-                                                  (pr-number-context
-                                                    pull-request)))))
-
-(defn pr-number-context (pull-request)
-  (vec (pair (str "pr_number")
-             (pr-number->json (:pr-number pull-request)))))
+(defn updated-number->json (update)
+  (optional->json (ref (:updated update))
+    (fn (pull-request)
+      (pr-number->json (:pr-number pull-request)))))
 
 (type previous-head->json
   (fn ((ref (option pull-request))) json))

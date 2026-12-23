@@ -1,81 +1,101 @@
 (module
-  "Records a new head for a build's pull request and moves the build back to in_review, in one transaction with its event.")
+  "Declares the rows that recording a new head for a build's pull request reads, and decides from them whether it may, for a full commit SHA other than the head the ledger holds, the move back to in_review it makes and the live review it ends.")
 
-(use ledger/model item-id)
+(use collections/lists joined option->vec)
+(use ledger/core/applied-moves applied moved-item-change)
+(use ledger/core/decided ->decided decided)
+(use ledger/core/facts facts)
+(use ledger/core/found-facts existing-item)
+(use ledger/core/heads head-of)
+
+(use ledger/core/item-pull-requests present-pull-request
+                                    pull-request-of)
+
 (use ledger/core/move move)
-(use ledger/core/transitions approved-move)
-(use ledger/core/head-records new-head-change)
-(use ledger/core/snapshot existing)
+(use ledger/core/pull-requests pr-change)
+(use ledger/core/pull-request-edits with-ended-review)
 
-(use ledger/pull-request-events head-recorded
-                                pull-request-update-columns)
+(use ledger/core/pull-request-updates changed-pull-request
+                                      pull-request-change)
 
-(use ledger/operations/move-writes write-move)
-
-(use ledger/operations/pull-requests pull-request-for
-                                     write-pushed-head)
-
-(use ledger/operations/review-sessions end-live-review-session)
-
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
-
-(use ledger/sqlite/design-terms design-terms-for)
-(use ledger/sqlite/connection database-failure)
-(use ledger/failure failure)
-(use ledger/model/references commit-sha)
 (use ledger/core/pull-request-views pull-request-view-of)
+(use ledger/core/read-set item-key rows session-rows)
+
+(use ledger/core/session-endings review-end-change
+                                 superseded-review)
+
+(use ledger/core/transitions approved-by-item-alone)
+(use ledger/model item item-id)
+(use ledger/model/pull-requests pull-request)
+(use ledger/model/events event-stamp)
 
 (use ledger/model/pull-request-changes ->recorded-head
                                        recorded-head)
 
-(use ledger/core/applied-moves applied)
-(use ledger/core/pull-request-updates changed-pull-request)
-(use ledger/core/session-endings superseded-at)
+(use ledger/model/references commit-sha)
+(use ledger/pull-request-events head-recorded)
+(use ledger/refusal pull-request-refusal refusal)
 
-(export record-head)
+(export decide-new-head new-head-reads)
 
-(defn record-head (settings id head)
-  (in-transaction settings
-    (fn (transaction)
-      (store-head transaction (ref id) (ref head)))))
+(type new-head-reads
+  (fn ((ref item-id)) (vec rows)))
 
-(type store-head
-  (fn ((ref transaction)
+(defn new-head-reads (id)
+  (let (key (item-key/named (clone id)))
+    (vec (rows/item (clone key))
+         (rows/pull-request-of (clone id))
+         (rows/about-sessions (session-rows/live-review (clone key)))
+         (rows/notices-around key))))
+
+(type decide-new-head
+  (fn ((ref facts)
        (ref item-id)
-       (ref commit-sha))
-    (result recorded-head failure)))
+       (ref commit-sha)
+       (ref event-stamp))
+    (result (decided recorded-head) refusal)))
 
-(defn store-head (transaction id head)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              item (existing (ref snapshot) id)
-              move (approved-move (ref snapshot) (ref item) move/record-head)
-              before (pull-request-for connection (ref (:id item)))
-              change (new-head-change (ref item) (ref before) head)
-              terms (design-terms-for connection (ref (:id item))))
-      (let (update (changed-pull-request before
+(defn decide-new-head (facts id head stamp)
+  (let (at (ref (:at stamp))
+        existing (pull-request-of (ref (:pull-requests facts)) id))
+    (let-try (item (existing-item facts id)
+              move (approved-by-item-alone (ref item) move/record-head)
+              change (new-head-change (ref item) (ref existing) head)
+              before (present-pull-request (ref item) (ref existing)))
+      (let (applied (applied (ref item) move at)
+            update (changed-pull-request existing
                                          (ref item)
-                                         change
-                                         (ref (now transaction))
-                                         (ref terms))
-            applied (applied (ref item)
-                             move
-                             (ref (now transaction))))
-        (let-try (_ (write-move transaction (ref applied))
-                  _ (write-pushed-head connection (ref update))
-                  review-end (end-live-review-session connection
-                                                      (ref (:id item))
-                                                      (superseded-at (ref (now transaction))))
-                  after (pull-request-for connection (ref (:id item)))
-                  pull-request (ok-or after
-                                      (failure/database (database-failure (str "the pull request is gone"))))
-                  _ (record transaction
-                            (head-recorded (ref applied)
-                                           (ref (pull-request-update-columns (ref
-                                                                               update)))
-                                           (ref review-end)
-                                           (ref pull-request))))
-          (ok (->recorded-head :item (clone (:after applied))
-                               :pull-request (pull-request-view-of (ref pull-request)))))))))
+                                         change at
+                                         (ref (:design-terms before)))
+            ended (superseded-review (ref (:review-sessions facts)) at))
+        (let-try (updated (present-pull-request (ref item)
+                                                (ref (:updated update))))
+          (ok (->decided :changes (-> (vec (moved-item-change (ref applied)))
+                                      (joined (option->vec (pull-request-change
+                                                             (ref (:roadmap-id
+                                                                    item))
+                                                             (ref update))))
+                                      (joined (option->vec (map-some (clone
+                                                                       ended)
+                                                                     review-end-change))))
+                         :events (vec (head-recorded (ref applied)
+                                                     (ref ended)
+                                                     (ref update)))
+                         :reply (->recorded-head :item (clone (:after applied))
+                                                 :pull-request (pull-request-view-of
+                                                                 (ref (with-ended-review
+                                                                        updated
+                                                                        (ref ended))))))))))))
+
+(type new-head-change
+  (fn ((ref item)
+       (ref (option pull-request))
+       (ref commit-sha))
+    (result pr-change refusal)))
+
+(defn new-head-change (item pull-request sha)
+  (let-try (present (present-pull-request item pull-request)
+            head (head-of sha))
+    (if (= (ref head) (ref (:head present)))
+      (err (refusal/pull-request (pull-request-refusal/head-unchanged head)))
+      (ok (pr-change/pushed head)))))

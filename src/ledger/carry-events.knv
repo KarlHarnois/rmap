@@ -1,14 +1,19 @@
 (module
-  "Describes the event of a carry: the `verdict_carries` row it inserts, with the pull request and the review and criterion verdict rows it copied as context.")
+  "Declares the event of a carry: the `verdict_carries` row it inserts, with the pull request and the review and criterion verdict rows it copied as context.")
 
-(use json/value array int->json text->json)
+(use json/value array int->json json)
+(use ledger/core/carry-columns recorded-carry-columns)
+(use ledger/core/columns cell column-of int->cell)
 
-(use ledger/model/events ->event-draft event-draft
-                         event-type)
+(use ledger/event-declaration ->event-additions
+                              ->event-declaration
+                              ->event-subject event-subject
+                              insert-event-with)
 
-(use ledger/model/carries carried-verdicts)
-(use ledger/changes inserted payload-with-changes)
-(use ledger/json-values head->json id->json pr-number->json)
+(use ledger/item-events in-roadmap-of)
+(use ledger/json-values pr-number->json)
+(use ledger/model/carries carried-verdicts carry)
+(use ledger/model/events event-draft event-type)
 
 (export verdicts-carried)
 
@@ -16,32 +21,37 @@
   (fn ((ref carried-verdicts)) event-draft))
 
 (defn verdicts-carried (carried)
-  (->event-draft :roadmap-id (some (clone (:roadmap-id (:item carried))))
-                 :item-id (some (clone (:id (:item carried))))
-                 :decision-id none
-                 :type event-type/verdicts-carried
-                 :payload (payload-with-changes (ref (carry-columns (ref (:carry
-                                                                           carried))))
-                                                (carry-context carried))))
+  (in-roadmap-of (ref (:item carried))
+                 (insert-event-with
+                   (ref (->event-declaration
+                          :type event-type/verdicts-carried
+                          :subject carry-subject
+                          :columns (recorded-carry-columns)
+                          :context (vec (column-of "carry_id" carry-id-of))))
+                   (ref (:carry carried))
+                   (->event-additions :changes (vec)
+                                      :context (copied-context carried)))))
 
-(defn carry-columns (carry)
-  (vec (inserted "item_id"
-                 (id->json (ref (:item carry))))
-       (inserted "from_head"
-                 (head->json (ref (:from carry))))
-       (inserted "to_head"
-                 (head->json (ref (:to carry))))
-       (inserted "reason"
-                 (text->json (as-str (:reason carry))))
-       (inserted "actor"
-                 (text->json (as-str (:name (:actor carry)))))
-       (inserted "created_at"
-                 (text->json (as-str (:value (:created-at carry)))))))
+(type carry-subject
+  (fn ((ref carry)) event-subject))
 
-(defn carry-context (carried)
-  (vec (pair (str "carry_id")
-             (int->json (:value (:id (:carry carried)))))
-       (pair (str "pr_number")
+(defn carry-subject (carry)
+  (->event-subject :roadmap-id none
+                   :item-id (some (clone (:item carry)))
+                   :decision-id none))
+
+(type carry-id-of
+  (fn ((ref carry)) cell))
+
+(defn carry-id-of (carry)
+  (int->cell (:value (:id carry))))
+
+(type copied-context
+  (fn ((ref carried-verdicts))
+    (vec (pair string json))))
+
+(defn copied-context (carried)
+  (vec (pair (str "pr_number")
              (pr-number->json (:pr-number (:pull-request (:pull-request
                                                            carried)))))
        (pair (str "review_ids")

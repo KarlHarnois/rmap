@@ -1,0 +1,92 @@
+(module
+  "Decides whether a reviewer session may record a review of a build, and gives the review with its approved findings.")
+
+(use ledger/core/facts facts)
+(use ledger/core/findings approved-findings)
+(use ledger/core/found-facts live-review-by)
+(use ledger/core/head-dismissals dismissals-of)
+(use ledger/core/rebuttals check-rebuttals)
+(use ledger/core/review-kinds check-review-kind)
+
+(use ledger/core/reviews ->review-stamp approved-head
+                         check-live-review stamped-review)
+
+(use ledger/core/verified-approvals check-verified-approval)
+(use ledger/model item session)
+(use ledger/model/criteria criterion-verdict)
+(use ledger/model/events event-stamp)
+(use ledger/model/items review-kind)
+
+(use ledger/model/pull-requests pull-request review
+                                review-draft)
+
+(use ledger/model/sessions live-session)
+(use ledger/refusal refusal)
+
+(export approved-review live-reviewer)
+
+(type approved-review
+  (fn ((ref facts)
+       (ref item)
+       (ref (option pull-request))
+       (ref review-draft)
+       (ref event-stamp))
+    (result review refusal)))
+
+(defn approved-review (facts item pull-request request stamp)
+  (let-try (head (approved-head item pull-request request
+                                (ref (:item-workers facts)))
+            live (live-reviewer facts (ref (:reviewer request)))
+            _ (check-review-kind (ref (declared-kind pull-request
+                                                     (ref (:reviewer request))))
+                                 request))
+    (let (session-verdicts (verdicts-by facts (ref live)))
+      (let-try (findings (approved-findings request
+                                            (clone (:finding (:next-ids facts)))
+                                            (ref session-verdicts)
+                                            (ref head))
+                _ (check-rebuttals request
+                                   (ref findings)
+                                   (ref (dismissals-of pull-request)))
+                _ (check-verified-approval item request
+                                           (ref session-verdicts)
+                                           (ref head)))
+        (ok (stamped-review request head
+                            (->review-stamp :id (clone (:review (:next-ids
+                                                                  facts)))
+                                            :session-id (clone (:id live))
+                                            :created-at (clone (:at stamp)))
+                            findings))))))
+
+(type live-reviewer
+  (fn ((ref facts) (ref session))
+    (result live-session refusal)))
+
+(defn live-reviewer (facts reviewer)
+  (check-live-review (ref (live-review-by facts reviewer))
+                     reviewer))
+
+(type declared-kind
+  (fn ((ref (option pull-request))
+       (ref session))
+    (option review-kind)))
+
+(defn declared-kind (pull-request reviewer)
+  (then-some (clone pull-request)
+    (fn (present)
+      (then-some (find (iter (:review-sessions present))
+                   (fn (session)
+                     (and (= (ref (:reviewer session)) reviewer)
+                          (none? (:end session)))))
+                 (fn (session) (:kind session))))))
+
+(type verdicts-by
+  (fn ((ref facts) (ref live-session))
+    (vec criterion-verdict)))
+
+(defn verdicts-by (facts reviewer)
+  (collect (map (filter (iter (:criterion-verdicts facts))
+                  (fn (verdict)
+                    (= (ref (:session-id verdict))
+                       (ref (:id reviewer)))))
+                clone)))

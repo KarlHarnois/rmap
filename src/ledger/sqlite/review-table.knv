@@ -1,0 +1,85 @@
+(module
+  "Declares the `reviews` table and turns each of its rows, with the name of the reviewer session and its carry, into a review without its findings and the dismissals it accepted.")
+
+(use collections/lists appended)
+(use ledger/core/columns cell)
+
+(use ledger/core/review-columns review-columns
+                                review-key-column)
+
+(use ledger/model/dismissals ->dismissal dismissal)
+(use ledger/model/findings number->review-id)
+(use ledger/model/item-ids text->item-id text->session)
+(use ledger/model/items text->timestamp)
+(use ledger/model/pull-requests ->head ->review review)
+(use ledger/model/sessions number->session-id)
+(use ledger/names review-kind-names verdict-names)
+
+(use ledger/sqlite/carry-cells carried-review-named
+                               carry-derived-columns)
+
+(use ledger/sqlite/connection database-error)
+
+(use ledger/sqlite/named-cells int-named name-named
+                               optional-text-named
+                               text-named)
+
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->derived-column ->table table)
+
+(export review-table)
+
+(type review-table
+  (fn () (table review)))
+
+(defn review-table ()
+  (->table :stored (->stored-table :name (str "reviews")
+                                   :key (vec (review-key-column))
+                                   :columns (review-columns))
+           :derived (appended (carry-derived-columns "reviews")
+                              (->derived-column :name (str "reviewer")
+                                                :expression (str "(SELECT sessions.name FROM sessions WHERE sessions.id = reviews.session_id)")))
+           :order (str "id")
+           :row->record row->review))
+
+(type row->review
+  (fn ((ref (vec (pair string cell))))
+    (result review database-error)))
+
+(defn row->review (cells)
+  (let-try (id (int-named cells "id")
+            item (text-named cells "item_id")
+            session-id (int-named cells "session_id")
+            reviewer (text-named cells "reviewer")
+            kind (name-named cells "kind" review-kind-names)
+            head (text-named cells "head_sha")
+            verdict (name-named cells "verdict" verdict-names)
+            created-at (text-named cells "created_at")
+            dismissal (dismissal-named cells)
+            carried (carried-review-named cells))
+    (ok (->review :id (number->review-id id)
+                  :item (text->item-id item)
+                  :session-id (number->session-id session-id)
+                  :reviewer (text->session reviewer)
+                  :kind kind
+                  :head (->head :sha head)
+                  :verdict verdict
+                  :created-at (text->timestamp created-at)
+                  :findings (vec)
+                  :accepted-dismissals (vec)
+                  :dismissal dismissal
+                  :carried carried))))
+
+(type dismissal-named
+  (fn ((ref (vec (pair string cell))))
+    (result (option dismissal) database-error)))
+
+(defn dismissal-named (cells)
+  (let-try (at (optional-text-named cells "dismissed_at")
+            by (optional-text-named cells "dismissed_by")
+            reason (optional-text-named cells "dismissal_reason"))
+    (ok (map-some at
+          (fn (dismissed-at)
+            (->dismissal :by (text->session (unwrap-or (clone by) (str "")))
+                         :at (text->timestamp dismissed-at)
+                         :reason (unwrap-or (clone reason) (str ""))))))))

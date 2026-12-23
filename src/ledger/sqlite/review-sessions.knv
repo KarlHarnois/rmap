@@ -1,80 +1,82 @@
 (module
-  "Reads and writes the kind of review a review session declared when it started, and lists every review session with its kind.")
+  "Reads the review sessions of items with the kind of review each declared when it started.")
 
-(use ledger/sqlite/values int->sql text->sql)
+(use ledger/core/columns cell)
+(use ledger/core/review-session-columns review-session-columns)
 
-(use ledger/model/items review-kind text->item-id
-                        text->session text->timestamp)
-
-(use ledger/model/sessions ->session-end session-id)
+(use ledger/model/items text->item-id text->session
+                        text->timestamp)
 
 (use ledger/model/pull-requests ->review-session
                                 review-session)
 
-(use ledger/names case-name end-reason-names
-                  review-kind-names)
-
-(use ledger/sqlite/connection connection database-error
-                              execute query)
-
-(use ledger/sqlite/rows named-cell optional-named-cell
-                        optional-text-cell rows->values
-                        text-cell)
-
+(use ledger/model/sessions ->session-end session-end)
+(use ledger/names end-reason-names review-kind-names)
+(use ledger/sqlite/connection connection database-error)
 (use ledger/sqlite/item-filter item-condition item-filter)
 
-(export declared-review-kind review-sessions-in
-        store-review-kind)
+(use ledger/sqlite/named-cells name-named
+                               optional-name-named
+                               optional-text-named
+                               text-named)
 
-(defn store-review-kind (connection item reviewer kind)
-  (execute connection
-           "UPDATE sessions SET review_kind = ?3 WHERE item_id = ?1 AND name = ?2 AND kind = 'review' AND ended_at IS NULL"
-           (ref (vec (text->sql (as-str (:value item)))
-                     (text->sql (as-str (:name reviewer)))
-                     (text->sql (case-name review-kind-names kind))))))
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->table select-rows table)
 
-(type declared-review-kind
-  (fn ((ref connection) (ref session-id))
-    (result (option review-kind) database-error)))
-
-(defn declared-review-kind (connection session)
-  (let-try (rows (query connection
-                        "SELECT review_kind FROM sessions WHERE id = ?1"
-                        (ref (vec (int->sql (:value session)))))
-            kinds (rows->values (ref rows)
-                    (fn (row) (optional-named-cell row 0 review-kind-names))))
-    (ok (then-some (first kinds) clone))))
+(export review-sessions-in)
 
 (type review-sessions-in
   (fn ((ref connection) item-filter)
     (result (vec review-session) database-error)))
 
 (defn review-sessions-in (connection filter)
-  (let-try (rows (query connection
-                        (as-str (str "SELECT item_id, name, review_kind, started_at, ended_at, end_reason FROM sessions WHERE kind = 'review' AND "
-                                     (item-condition (ref filter) "item_id")
-                                     " ORDER BY id"))
-                        (ref (vec))))
-    (rows->values (ref rows) row->review-session)))
+  (select-rows connection
+               (ref (review-session-table))
+               (as-str (str "kind = 'review' AND "
+                            (item-condition (ref filter) "item_id")))
+               (ref (vec))))
 
-(defn row->review-session (row)
-  (let-try (item (text-cell row 0)
-            reviewer (text-cell row 1)
-            kind (optional-named-cell row 2 review-kind-names)
-            started-at (text-cell row 3)
-            end (session-end-cells row 4))
+(type review-session-table
+  (fn () (table review-session)))
+
+(defn review-session-table ()
+  (->table :stored (->stored-table :name (str "sessions")
+                                   :key (vec)
+                                   :columns (review-session-columns))
+           :derived (vec)
+           :order (str "id")
+           :row->record row->review-session))
+
+(type row->review-session
+  (fn ((ref (vec (pair string cell))))
+    (result review-session database-error)))
+
+(defn row->review-session (cells)
+  (let-try (item (text-named cells "item_id")
+            reviewer (text-named cells "name")
+            kind (optional-name-named cells "review_kind" review-kind-names)
+            started-at (text-named cells "started_at")
+            end (session-end-named cells))
     (ok (->review-session :item (text->item-id item)
                           :reviewer (text->session reviewer)
                           :kind kind
                           :started-at (text->timestamp started-at)
                           :end end))))
 
-(defn session-end-cells (row first-column)
-  (let-try (ended-at (optional-text-cell row first-column))
+(type session-end-named
+  (fn ((ref (vec (pair string cell))))
+    (result (option session-end) database-error)))
+
+(defn session-end-named (cells)
+  (let-try (ended-at (optional-text-named cells "ended_at"))
     (match ended-at
-      ((some at) (ended-at-cells row first-column at))
+      ((some at) (ended-at-named cells at))
       (none (ok none)))))
 
-(defn ended-at-cells (row first-column at)
-  (let-try (reason (named-cell row (+ first-column 1) end-reason-names))
+(type ended-at-named
+  (fn ((ref (vec (pair string cell))) string)
+    (result (option session-end) database-error)))
+
+(defn ended-at-named (cells at)
+  (let-try (reason (name-named cells "end_reason" end-reason-names))
     (ok (some (->session-end :reason reason :at (text->timestamp at))))))

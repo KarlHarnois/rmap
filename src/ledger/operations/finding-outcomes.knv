@@ -1,94 +1,142 @@
 (module
-  "Records the outcome of a finding, decided by the roadmap's manager or the user, and the proposal a follow-up carries, in one transaction with its event. It never changes the pull request's approval.")
+  "Declares the rows that deciding a finding reads, and decides from them whether the roadmap's manager or the user may give it the outcome, and the proposals its build then holds. It never changes the pull request's approval.")
+
+(use collections/lists joined)
+(use ledger/core/accepted-proposals awaited-ids)
+(use ledger/core/build-proposals accepted-for-build)
+
+(use ledger/core/decided ->decided ->edit change decided
+                         edited-record)
+
+(use ledger/core/facts facts)
+(use ledger/core/filed-findings located->filed)
+
+(use ledger/core/finding-changes ->finding-change
+                                 ->proposal-change)
+
+(use ledger/core/finding-outcomes approved-decider
+                                  authority-of outcome-of)
+
+(use ledger/core/finding-proposals proposal-key-of
+                                   proposals-after)
+
+(use ledger/core/follow-up-outcomes check-follow-up-open)
+(use ledger/core/found-facts existing-home existing-item)
+
+(use ledger/core/item-pull-requests present-pull-request
+                                    pull-request-of)
+
+(use ledger/core/located-findings finding-on with-outcome)
+(use ledger/core/proposal-changes replaced-proposals)
+(use ledger/core/pull-request-edits with-changed-review)
+(use ledger/core/pull-request-views pull-request-view-of)
+(use ledger/core/read-set item-key review-rows rows)
+(use ledger/finding-events finding-decided)
+(use ledger/model item item-id)
 
 (use ledger/model/decided-findings ->decided-finding
                                    decided-finding
-                                   finding-decision)
+                                   finding-decision
+                                   requested-outcome)
 
-(use ledger/core/finding-outcomes approved-decider
-                                  finding-authority
-                                  outcome-of)
+(use ledger/model/events event-stamp)
+(use ledger/model/follow-ups follow-up)
+(use ledger/refusal refusal)
 
-(use ledger/core/located-findings decided
-                                  located-finding-of)
+(export decide-finding-outcome finding-outcome-reads)
 
-(use ledger/core/finding-changes ->finding-change)
-(use ledger/core/follow-up-outcomes check-follow-up-open)
-(use ledger/operations/finding-proposals store-finding-proposal)
-(use ledger/core/item-pull-requests present-pull-request)
-(use ledger/core/snapshot existing)
-(use ledger/finding-events finding-decided)
-(use ledger/operations/pull-requests pull-request-for)
-(use ledger/operations/managers manager-of)
+(type finding-outcome-reads
+  (fn ((ref finding-decision)) (vec rows)))
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
+(defn finding-outcome-reads (request)
+  (let (finding (ref (:finding request))
+        key (item-key/of-finding (clone finding)))
+    (vec (rows/about-reviews (review-rows/pull-request-holding (clone finding)))
+         (rows/item (clone key))
+         (rows/item-home (clone key))
+         (rows/about-reviews (review-rows/proposals-beside (clone finding)))
+         (rows/items-named (awaited-by (ref (:outcome request))))
+         (rows/notices-around key))))
 
-(use ledger/sqlite/reviews reviews-in)
-(use ledger/sqlite/finding-outcomes store-outcome)
-(use ledger/sqlite/connection database-failure)
-(use ledger/core/action-names user-actor?)
-(use ledger/failure failure)
-(use ledger/core/pull-request-views pull-request-view-of)
-(use ledger/sqlite/item-filter item-filter)
+(type decide-finding-outcome
+  (fn ((ref facts)
+       (ref finding-decision)
+       (ref event-stamp))
+    (result (decided decided-finding) refusal)))
 
-(export decide-finding)
+(defn decide-finding-outcome (facts request stamp)
+  (let-try (located (finding-on (ref (:pull-requests facts))
+                                (ref (:finding request)))
+            item (existing-item facts
+                                (ref (:item (:review located))))
+            pull-request (present-pull-request (ref item)
+                                               (ref (pull-request-of (ref (:pull-requests
+                                                                            facts))
+                                                                     (ref (:id item)))))
+            home (existing-home facts (ref (:id item)))
+            decider (approved-decider request
+                                      (ref located)
+                                      (ref (:manager (:roadmap home)))
+                                      (authority-of (ref (:actor stamp)))
+                                      (ref (:head pull-request)))
+            _ (check-follow-up-open request
+                                    (ref (:finding located))
+                                    (ref item))
+            after (accepted-after facts (ref item) request))
+    (let (before (ref (:follow-ups facts))
+          finding (ref (:finding request))
+          decided (with-outcome (ref located)
+                                (outcome-of request decider
+                                            (clone (:at stamp)))))
+      (ok (->decided
+            :changes (joined (replaced-proposals (ref (:id item))
+                                                 before
+                                                 (ref after))
+                             (vec (change/update
+                                    (edited-record/finding-outcome
+                                      (->edit :before (located->filed (ref located))
+                                              :after (located->filed (ref decided)))))))
+            :events (vec (finding-decided
+                           (ref item)
+                           (ref (->finding-change
+                                  :undecided (clone located)
+                                  :decided (clone decided)
+                                  :proposal (->proposal-change
+                                              :replaced-proposal (proposal-key-of
+                                                                   before
+                                                                   finding)
+                                              :current-proposal (proposal-key-of
+                                                                  (ref after)
+                                                                  finding))))
+                           (ref pull-request)))
+            :reply (->decided-finding :review (clone (:review decided))
+                                      :finding (clone (:finding decided))
+                                      :pull-request (pull-request-view-of
+                                                      (ref (with-changed-review
+                                                             pull-request
+                                                             (ref (:review decided)))))))))))
 
-(defn decide-finding (settings request)
-  (in-transaction settings
-    (fn (transaction)
-      (store-decision transaction (ref request)))))
+(type awaited-by
+  (fn ((ref requested-outcome))
+    (vec item-id)))
 
-(type store-decision
-  (fn ((ref transaction) (ref finding-decision))
-    (result decided-finding failure)))
+(defn awaited-by (outcome)
+  (match outcome
+    ((requested-outcome/follow-up draft)
+     (awaited-ids (ref (vec (clone draft)))))
+    (_ (vec))))
 
-(defn store-decision (transaction request)
-  (let (connection (ref (:connection transaction)))
-    (let-try (reviews (reviews-in connection item-filter/every-item)
-              located (located-finding-of (ref reviews)
-                                          (ref (:finding request)))
-              snapshot (current-snapshot transaction)
-              item (existing (ref snapshot)
-                             (ref (:item (:review located))))
-              before (pull-request-for connection (ref (:id item)))
-              pull-request (present-pull-request (ref item) (ref before))
-              manager (manager-of (ref snapshot) (ref item))
-              decider (approved-decider request
-                                        (ref located)
-                                        (ref manager)
-                                        (authority-of transaction)
-                                        (ref (:head pull-request)))
-              _ (check-follow-up-open request
-                                      (ref (:finding located))
-                                      (ref item))
-              proposal (store-finding-proposal connection
-                                               (ref snapshot)
-                                               (ref item)
-                                               request))
-      (let (outcome (outcome-of request decider (now transaction))
-            after (decided (ref located) (clone outcome)))
-        (let-try (_ (store-outcome connection
-                                   (ref (:finding request))
-                                   (ref outcome))
-                  updated (pull-request-for connection (ref (:id item)))
-                  current (ok-or updated
-                                 (failure/database (database-failure (str "the pull request is gone"))))
-                  _ (record transaction
-                            (finding-decided (ref item)
-                                             (ref (->finding-change
-                                                    :undecided (clone located)
-                                                    :decided (clone after)
-                                                    :proposal proposal))
-                                             (ref pull-request))))
-          (ok (->decided-finding :review (clone (:review after))
-                                 :finding (clone (:finding after))
-                                 :pull-request (pull-request-view-of (ref current)))))))))
+(type accepted-after
+  (fn ((ref facts)
+       (ref item)
+       (ref finding-decision))
+    (result (vec follow-up) refusal)))
 
-(type authority-of
-  (fn ((ref transaction)) finding-authority))
-
-(defn authority-of (transaction)
-  (if (user-actor? (ref (:actor (:stamp transaction))))
-    finding-authority/user finding-authority/manager))
+(defn accepted-after (facts build request)
+  (let (before (ref (:follow-ups facts))
+        after (proposals-after before request))
+    (if (= (ref after) before)
+      (ok after)
+      (accepted-for-build (ref after)
+                          (ref (:items facts))
+                          (ref (:parent build))))))

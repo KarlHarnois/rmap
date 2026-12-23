@@ -1,9 +1,10 @@
 (module
-  "Reads live sessions: every live review session, every live work or fix session, the live review session of an item, the live review session a named reviewer started on it, and any live session by name.")
+  "Reads live sessions: every live review session, every live work or fix session, the one of an item, and any live session by name.")
 
 (use ledger/model/sessions ->live-session live-session
-                           number->session-id)
+                           number->session-id session-id)
 
+(use ledger/model item-id)
 (use ledger/names session-kind-names)
 (use ledger/sqlite/values text->sql)
 
@@ -16,9 +17,8 @@
 (use ledger/model/item-ids text->item-id text->session)
 (use ledger/sqlite/item-filter item-condition item-filter)
 
-(export live-review-session live-review-session-id
-        live-review-sessions-in live-session-named
-        live-worker-sessions-in)
+(export live-review-sessions-in live-session-id
+        live-session-named live-worker-sessions-in)
 
 (type live-review-sessions-in
   (fn ((ref connection) (ref item-filter))
@@ -33,6 +33,17 @@
             lives (rows->values (ref rows) row->live-session))
     (ok lives)))
 
+(type live-session-id
+  (fn ((ref connection) (ref item-id))
+    (result (option session-id) database-error)))
+
+(defn live-session-id (connection item)
+  (let-try (lives (live-worker-sessions-in connection
+                                           (ref (item-filter/named-items (vec (clone
+                                                                                item))))))
+    (ok (map-some (first lives)
+          (fn (live) (clone (:id live)))))))
+
 (type live-worker-sessions-in
   (fn ((ref connection) (ref item-filter))
     (result (vec live-session) database-error)))
@@ -45,24 +56,6 @@
                         (ref (vec)))
             lives (rows->values (ref rows) row->live-session))
     (ok lives)))
-
-(defn live-review-session (connection item)
-  (let-try (rows (query connection
-                        "SELECT id, name, item_id, kind FROM sessions WHERE item_id = ?1 AND kind = 'review' AND ended_at IS NULL"
-                        (ref (vec (text->sql (as-str (:value item))))))
-            lives (rows->values (ref rows) row->live-session))
-    (ok (map-some (first lives) own-live-session))))
-
-(defn live-review-session-id (connection item reviewer)
-  (let-try (rows (query connection
-                        "SELECT id FROM sessions WHERE item_id = ?1 AND name = ?2 AND kind = 'review' AND ended_at IS NULL"
-                        (ref (vec (text->sql (as-str (:value item)))
-                                  (text->sql (as-str (:name reviewer))))))
-            ids (rows->values (ref rows)
-                  (fn (row) (int-cell row 0))))
-    (ok (map-some (first ids)
-          (fn (id)
-            (number->session-id (deref id)))))))
 
 (defn live-session-named (connection session)
   (let-try (rows (query connection

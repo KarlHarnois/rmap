@@ -1,0 +1,61 @@
+(module
+  "Loads the rows of a review subsystem command: a review or a criterion by its id, the verdicts on an item, and the pull request and the proposals of the build whose review holds a finding.")
+
+(use collections/lists option->vec)
+(use ledger/core/accepted-proposals awaited-ids)
+(use ledger/core/facts facts)
+
+(use ledger/core/gathered-facts with-items
+                                with-pull-requests)
+
+(use ledger/core/read-set item-key review-rows)
+(use ledger/model/findings finding-id)
+(use ledger/shell/item-rows keyed-ids named-items)
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/criteria criterion-record-of)
+(use ledger/sqlite/criterion-verdict-table criterion-verdicts-for)
+(use ledger/sqlite/item-filter item-filter)
+(use ledger/sqlite/proposals follow-ups-of)
+(use ledger/sqlite/pull-requests pull-requests-in)
+(use ledger/sqlite/reviews review-with-id)
+
+(export with-review-rows)
+
+(type with-review-rows
+  (fn ((ref connection) facts (ref review-rows))
+    (result facts database-error)))
+
+(defn with-review-rows (connection loaded wanted)
+  (match wanted
+    ((review-rows/review id)
+     (let-try (found (review-with-id connection id))
+       (ok (assoc loaded :reviews (option->vec found)))))
+    ((review-rows/criterion id)
+     (let-try (found (criterion-record-of connection id))
+       (ok (assoc loaded :criteria (option->vec found)))))
+    ((review-rows/verdicts-on id)
+     (let-try (found (criterion-verdicts-for connection id))
+       (ok (assoc loaded :criterion-verdicts found))))
+    ((review-rows/pull-request-holding finding)
+     (let-try (ids (keyed-ids connection
+                              (ref (item-key/of-finding (clone finding))))
+               found (pull-requests-in connection
+                                       (item-filter/named-items ids)))
+       (ok (with-pull-requests loaded found))))
+    ((review-rows/proposals-beside finding)
+     (with-proposals-beside connection loaded finding))))
+
+(type with-proposals-beside
+  (fn ((ref connection) facts (ref finding-id))
+    (result facts database-error)))
+
+(defn with-proposals-beside (connection loaded finding)
+  (let-try (ids (keyed-ids connection
+                           (ref (item-key/of-finding (clone finding)))))
+    (match (first ids)
+      ((some id)
+       (let-try (proposals (follow-ups-of connection id)
+                 awaited (named-items connection
+                                      (ref (awaited-ids (ref proposals)))))
+         (ok (assoc (with-items loaded awaited) :follow-ups proposals))))
+      (none (ok loaded)))))
