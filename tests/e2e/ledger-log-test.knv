@@ -1,5 +1,6 @@
 (use ledger/sqlite/connection open run-batch)
 (use support/import-ledgers file-bytes)
+(use support/item-commands add-with added-id)
 
 (use support/ledger-logs elapsed-milliseconds log-size
                          shorter-than-the-busy-timeout-milliseconds)
@@ -7,12 +8,7 @@
 (use support/ledger-sql run-sql)
 (use support/rmap database-with-roadmap run-rmap text-at)
 
-(defn add-item (database)
-  (run-rmap database
-            (vec "item" "add" "--roadmap" "road" "--title"
-                 "logged item" "--kind" "research"
-                 "--description" "a spec" "--criterion"
-                 "a criterion")))
+(def criterion-args (vec "--criterion" "a criterion"))
 
 (defn hold-snapshot (database)
   (let (connection (unwrap-ok (open (as-str database))))
@@ -23,14 +19,13 @@
 (deftest a-command-leaves-its-changes-in-the-log-for-the-next-command
   (let (database (database-with-roadmap "e2e-ledger-log")
         before (file-bytes (as-str database))
-        added (add-item (clone database))
-        id (text-at (ref added) "item" "id"))
+        id (added-id (ref database) criterion-args))
     (assert (= (file-bytes (as-str database)) before))
     (assert (not (empty? (file-bytes (as-str (str database "-wal"))))))
     (assert (= (text-at (ref (run-rmap (clone database)
                                        (vec "item" "show" (as-str id))))
                         "item" "title")
-               (str "logged item")))))
+               (str "w")))))
 
 (deftest a-command-keeps-a-long-log-that-another-command-reads-and-succeeds
   (let (database (database-with-roadmap "e2e-ledger-log-read"))
@@ -39,8 +34,8 @@
     (let (reader (hold-snapshot (clone database))
           before (log-size (ref database))
           waited (elapsed-milliseconds (fn ()
-                                         (assert (= (:exit-code (add-item (clone
-                                                                            database)))
+                                         (assert (= (:exit-code (add-with (ref database)
+                                                                          criterion-args))
                                                     0)))))
       (assert (< waited shorter-than-the-busy-timeout-milliseconds))
       (assert (> (log-size (ref database)) before))
