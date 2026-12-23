@@ -2,14 +2,14 @@
 name: writing-knave
 description: Rules for writing, designing, fixing and reviewing Knave code, a Lisp that compiles to Rust. Use this skill before you write, edit, run, test or explain a `.knv` file, and to read an error that the `knave` command reports.
 metadata:
-  knave-version: "0.23.0"
+  knave-version: "0.24.0"
 ---
 
 # Writing Knave
 
 **NEVER write a form from memory of another language.** Take each form from this file or from `knave doc`.
 
-**Before you write Knave code, run `knave --version`.** If it prints a version other than `0.23.0`, trust `knave doc` over this file.
+**Before you write Knave code, run `knave --version`.** If it prints a version other than `0.24.0`, trust `knave doc` over this file.
 
 ## Design principles
 
@@ -95,6 +95,7 @@ metadata:
 | read the arguments | `(command-line-args)` |
 | read a line of input | `(read-line)` |
 | read all of standard input | `(slurp stdin)` |
+| write a file | `(spit path text)` |
 | print text or a value | `(println text)` or `(prn value)` |
 
 ## Examples
@@ -186,7 +187,7 @@ A `=>` line shows the value of the form above it, as `knave eval` prints it.
 
 ```text
 shop/
-├── project.knv                    (defproject shop :knave "0.23.0")
+├── project.knv                    (defproject shop :knave "0.24.0")
 ├── src/
 │   ├── main.knv                   the entry, which defines main (lib.knv in a library)
 │   └── checkout/
