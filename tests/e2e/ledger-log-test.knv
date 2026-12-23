@@ -1,4 +1,10 @@
+(use ledger/sqlite/connection open run-batch)
 (use support/import-ledgers file-bytes)
+
+(use support/ledger-logs elapsed-milliseconds log-size
+                         shorter-than-the-busy-timeout-milliseconds)
+
+(use support/ledger-sql run-sql)
 (use support/rmap database-with-roadmap run-rmap text-at)
 
 (defn add-item (database)
@@ -7,6 +13,12 @@
                  "logged item" "--kind" "research"
                  "--description" "a spec" "--criterion"
                  "a criterion")))
+
+(defn hold-snapshot (database)
+  (let (connection (unwrap-ok (open (as-str database))))
+    (unwrap-ok (run-batch (ref connection)
+                          "BEGIN; SELECT count(*) FROM padding;"))
+    connection))
 
 (deftest a-command-leaves-its-changes-in-the-log-for-the-next-command
   (let (database (database-with-roadmap "e2e-ledger-log")
@@ -19,3 +31,17 @@
                                        (vec "item" "show" (as-str id))))
                         "item" "title")
                (str "logged item")))))
+
+(deftest a-command-keeps-a-long-log-that-another-command-reads-and-succeeds
+  (let (database (database-with-roadmap "e2e-ledger-log-read"))
+    (run-sql (clone database)
+             "CREATE TABLE padding (content BLOB); INSERT INTO padding VALUES (zeroblob(5000000))")
+    (let (reader (hold-snapshot (clone database))
+          before (log-size (ref database))
+          waited (elapsed-milliseconds (fn ()
+                                         (assert (= (:exit-code (add-item (clone
+                                                                            database)))
+                                                    0)))))
+      (assert (< waited shorter-than-the-busy-timeout-milliseconds))
+      (assert (> (log-size (ref database)) before))
+      (unwrap-ok (run-batch (ref reader) "ROLLBACK")))))

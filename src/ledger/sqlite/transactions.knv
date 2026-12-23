@@ -1,10 +1,16 @@
 (module
-  "Begins a transaction on a ledger connection, and commits it when its work succeeds or rolls it back when its work fails.")
+  "Begins a transaction on a ledger connection, and commits it when its work succeeds or rolls it back when its work fails. A commit of a write also empties a long log.")
 
 (use ledger/sqlite/connection connection database-error
                               run-batch)
 
+(use ledger/sqlite/long-logs empty-long-log)
+
 (export begin begin-read finish in-write-transaction)
+
+(def writing?
+  (rust "matches!({0}.transaction_state(Some(\"main\")), Ok(rusqlite::TransactionState::Write))"
+    (fn ((ref connection)) bool)))
 
 (type in-write-transaction
   (where (a)
@@ -21,7 +27,7 @@
 (defn finish (connection outcome)
   (match outcome
     ((ok value)
-     (map-ok (commit connection)
+     (map-ok (end-with-commit connection)
        (fn (_) (ok value))))
     ((err failure) (rolled-back connection failure))))
 
@@ -30,6 +36,15 @@
 
 (defn begin (connection)
   (run-batch connection "BEGIN IMMEDIATE"))
+
+(defn end-with-commit (connection)
+  (if (writing? connection)
+    (commit-write connection)
+    (commit connection)))
+
+(defn commit-write (connection)
+  (let-try (_ (commit connection))
+    (ok (empty-long-log connection))))
 
 (defn rolled-back (connection failure)
   (match (rollback connection)

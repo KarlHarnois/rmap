@@ -6,7 +6,7 @@
 
 (export ->database-error connection database-error
         database-failure database-problem execute open
-        open-existing query run-batch)
+        open-existing query run-batch without-waiting)
 
 (rust-type connection "rusqlite::Connection")
 
@@ -85,16 +85,30 @@
 (defn run-batch (connection sql)
   (map-err (run-batch-raw connection sql) raw->error))
 
+(type without-waiting
+  (where (a)
+    (fn ((ref connection)
+         (fn ((ref connection))
+           (result a database-error)))
+      (result a database-error))))
+
+(defn without-waiting (connection work)
+  (let-try (_ (wait-when-busy connection 0))
+    (let (outcome (work connection))
+      (let-try (_ (wait-when-busy connection busy-timeout-milliseconds))
+        outcome))))
+
 (defn configured (connection)
   (let-try (_ (keep-log-on-close (ref connection))
-            _ (run-batch (ref connection)
-                         (as-str (str "PRAGMA busy_timeout = "
-                                      busy-timeout-milliseconds
-                                      ";")))
+            _ (wait-when-busy (ref connection) busy-timeout-milliseconds)
             _ (switch-to-wal (ref connection))
             _ (run-batch (ref connection) "PRAGMA synchronous = NORMAL;")
             _ (run-batch (ref connection) "PRAGMA foreign_keys = ON;"))
     (ok connection)))
+
+(defn wait-when-busy (connection milliseconds)
+  (run-batch connection
+             (as-str (str "PRAGMA busy_timeout = " milliseconds ";"))))
 
 (defn keep-log-on-close (connection)
   (map-err (keep-log-on-close-raw connection) raw->error))

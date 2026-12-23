@@ -1,0 +1,52 @@
+(module
+  "Empties the log of a ledger once it reaches SQLite's automatic limit and is copied into the ledger file, without waiting for another command and without reporting a failure.")
+
+(use ledger/sqlite/connection connection database-error
+                              query without-waiting)
+
+(use ledger/sqlite/rows int-cell single-row)
+
+(export empty-long-log)
+
+(defstruct log-frames
+  :logged int
+  :copied int)
+
+(defn empty-long-log (connection)
+  (match (without-waiting connection emptied-when-long)
+    (_ (do))))
+
+(type emptied-when-long
+  (fn ((ref connection))
+    (result unit database-error)))
+
+(defn emptied-when-long (connection)
+  (let-try (limit (automatic-limit connection)
+            frames (log-frames-now connection))
+    (if (emptiable? frames limit)
+      (truncate-log connection)
+      (ok (do)))))
+
+(defn automatic-limit (connection)
+  (let-try (rows (query connection "PRAGMA wal_autocheckpoint" (ref (vec)))
+            row (single-row (ref rows)))
+    (int-cell row 0)))
+
+(defn log-frames-now (connection)
+  (let-try (rows (query connection
+                        "PRAGMA main.wal_checkpoint(NOOP)"
+                        (ref (vec)))
+            row (single-row (ref rows))
+            logged (int-cell row 1)
+            copied (int-cell row 2))
+    (ok (->log-frames :logged logged :copied copied))))
+
+(defn emptiable? (frames limit)
+  (and (>= (:logged frames) limit)
+       (= (:copied frames) (:logged frames))))
+
+(defn truncate-log (connection)
+  (map-ok (query connection
+                 "PRAGMA main.wal_checkpoint(TRUNCATE)"
+                 (ref (vec)))
+          (fn (_) (do))))
