@@ -1,0 +1,82 @@
+(use ledger/model ->session ->timestamp item-id kind runtime
+                  session-kind)
+
+(use ledger/model/items review-kind)
+
+(use ledger/model/sessions ->session-id ->session-record
+                           end-reason session-record)
+
+(use ledger/sqlite/connection open run-batch)
+(use ledger/sqlite/item-filter item-filter)
+(use ledger/sqlite/session-rows sessions-in)
+(use support/item-drafts added-id kind-item-draft)
+(use support/ledger scratch-ledger)
+(use support/references branch-name-of)
+
+(defn insert-review-session (settings item)
+  (insert-values settings
+                 (as-str (str "7, 'r1', '"
+                              (:value item)
+                              "', 'review', 'ringleader', 'b1', 'main', 't1', 't2', 'finished', 'design'"))))
+
+(defn insert-bare-session (settings)
+  (insert-values
+    settings
+    "3, 's1', NULL, NULL, 'ringleader', NULL, NULL, 't0', NULL, NULL, NULL"))
+
+(defn insert-values (settings row-values)
+  (let (connection (unwrap-ok (open (as-str (:value (:path (:ledger
+                                                             settings)))))))
+    (unwrap-ok (run-batch (ref connection)
+                          (as-str (str "INSERT INTO sessions (id, name, item_id, kind, runtime, branch, base, started_at, ended_at, end_reason, review_kind) VALUES ("
+                                       row-values ")"))))))
+
+(defn stored-sessions (settings filter)
+  (let (connection (unwrap-ok (open (as-str (:value (:path (:ledger
+                                                             settings)))))))
+    (unwrap-ok (sessions-in (ref connection) (ref filter)))))
+
+(type review-record (fn (item-id) session-record))
+
+(defn review-record (item)
+  (->session-record :id (->session-id :value 7)
+                    :name (->session :name (str "r1"))
+                    :item (some item)
+                    :kind (some session-kind/review)
+                    :runtime runtime/ringleader
+                    :branch (some (branch-name-of "b1"))
+                    :base (some (branch-name-of "main"))
+                    :started-at (->timestamp :value (str "t1"))
+                    :ended-at (some (->timestamp :value (str "t2")))
+                    :end-reason (some end-reason/finished)
+                    :review-kind (some review-kind/design)))
+
+(defn bare-record ()
+  (->session-record :id (->session-id :value 3)
+                    :name (->session :name (str "s1"))
+                    :item none
+                    :kind none
+                    :runtime runtime/ringleader
+                    :branch none
+                    :base none
+                    :started-at (->timestamp :value (str "t0"))
+                    :ended-at none
+                    :end-reason none
+                    :review-kind none))
+
+(deftest every-session-is-read-with-each-stored-value-by-id
+  (let (settings (scratch-ledger "session-rows-every")
+        item (added-id (ref settings) (kind-item-draft kind/build)))
+    (insert-review-session (ref settings) (ref item))
+    (insert-bare-session (ref settings))
+    (assert (= (stored-sessions (ref settings) item-filter/every-item)
+               (vec (bare-record) (review-record item))))))
+
+(deftest only-the-sessions-of-the-kept-items-are-read
+  (let (settings (scratch-ledger "session-rows-kept")
+        item (added-id (ref settings) (kind-item-draft kind/build)))
+    (insert-review-session (ref settings) (ref item))
+    (insert-bare-session (ref settings))
+    (assert (= (stored-sessions (ref settings)
+                                (item-filter/named-items (vec (clone item))))
+               (vec (review-record item))))))

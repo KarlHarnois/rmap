@@ -1,21 +1,24 @@
 (module
   "Reads from the `sessions` table the latest session of an item that carried a name.")
 
+(use ledger/core/columns cell column column-of int->cell
+                         optional-text->cell text->cell)
+
 (use ledger/model session)
+(use ledger/model/item-ids text->item-id text->session)
+(use ledger/model/items text->timestamp)
 
 (use ledger/model/sessions ->named-session named-session
                            number->session-id)
 
+(use ledger/sqlite/connection connection database-error)
+
+(use ledger/sqlite/named-cells int-named optional-text-named
+                               text-named)
+
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->table select-rows table)
 (use ledger/sqlite/values text->sql)
-
-(use ledger/sqlite/connection connection database-error
-                              query)
-
-(use ledger/sqlite/rows int-cell optional-text-cell
-                        rows->values text-cell)
-
-(use ledger/model/item-ids text->item-id text->session)
-(use ledger/model/items text->timestamp)
 
 (export latest-session-named)
 
@@ -24,17 +27,55 @@
     (result (option named-session) database-error)))
 
 (defn latest-session-named (connection name)
-  (let-try (rows (query connection
-                        "SELECT id, name, item_id, ended_at FROM sessions WHERE name = ?1 AND item_id IS NOT NULL ORDER BY id DESC LIMIT 1"
-                        (ref (vec (text->sql (as-str (:name name))))))
-            found (rows->values (ref rows) row->named-session))
-    (ok (map-some (first found) clone))))
+  (let-try (latest-first (select-rows connection
+                                      (ref (named-session-table))
+                                      "name = ?1 AND item_id IS NOT NULL"
+                                      (ref (vec (text->sql (as-str (:name
+                                                                     name)))))))
+    (ok (map-some (first latest-first) clone))))
 
-(defn row->named-session (row)
-  (let-try (id (int-cell row 0)
-            name (text-cell row 1)
-            item (text-cell row 2)
-            ended-at (optional-text-cell row 3))
+(type named-session-table
+  (fn () (table named-session)))
+
+(defn named-session-table ()
+  (->table :stored (->stored-table :name (str "sessions")
+                                   :key (vec)
+                                   :columns (named-session-columns))
+           :derived (vec)
+           :order (str "id DESC")
+           :row->record row->named-session))
+
+(type named-session-columns
+  (fn () (vec (column named-session))))
+
+(defn named-session-columns ()
+  (vec (column-of "id" id-of)
+       (column-of "name" name-of)
+       (column-of "item_id" item-of)
+       (column-of "ended_at" ended-at-of)))
+
+(defn id-of (named)
+  (int->cell (:value (:id named))))
+
+(defn name-of (named)
+  (text->cell (as-str (:name (:session named)))))
+
+(defn item-of (named)
+  (text->cell (as-str (:value (:item named)))))
+
+(defn ended-at-of (named)
+  (optional-text->cell (map-some (clone (:ended-at named))
+                         (fn (at) (clone (:value at))))))
+
+(type row->named-session
+  (fn ((ref (vec (pair string cell))))
+    (result named-session database-error)))
+
+(defn row->named-session (cells)
+  (let-try (id (int-named cells "id")
+            name (text-named cells "name")
+            item (text-named cells "item_id")
+            ended-at (optional-text-named cells "ended_at"))
     (ok (->named-session :id (number->session-id id)
                          :session (text->session name)
                          :item (text->item-id item)
