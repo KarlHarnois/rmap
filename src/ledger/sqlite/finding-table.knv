@@ -1,20 +1,117 @@
 (module
-  "Declares the columns of the `review_findings` table that hold what was decided about a finding.")
+  "Declares the `review_findings` table and turns each of its rows into a finding filed under its review.")
 
-(use ledger/core/finding-columns finding-key-column
-                                 finding-outcome-columns)
+(use ledger/core/columns cell)
 
-(use ledger/model/findings finding)
+(use ledger/core/finding-columns filed-finding-columns
+                                 finding-key-column)
 
-(use ledger/sqlite/stored-tables ->stored-table
-                                 stored-table)
+(use ledger/core/finding-deciders decider-kind-names)
 
-(export finding-outcome-table)
+(use ledger/model/finding-outcomes ->finding-decider
+                                   ->finding-outcome
+                                   finding-outcome
+                                   outcome-kind
+                                   outcome-kind-names)
 
-(type finding-outcome-table
-  (fn () (stored-table finding)))
+(use ledger/model/items text->timestamp)
 
-(defn finding-outcome-table ()
-  (->stored-table :name (str "review_findings")
-                  :key (vec (finding-key-column))
-                  :columns (finding-outcome-columns)))
+(use ledger/model/findings ->filed-finding ->finding
+                           ->rebuttal file-place
+                           filed-finding finding-kind-names
+                           finding-place number->finding-id
+                           number->review-id rebuttal)
+
+(use ledger/sqlite/connection database-error)
+
+(use ledger/sqlite/named-cells int-named name-named
+                               optional-int-named
+                               optional-name-named
+                               optional-text-named
+                               text-named)
+
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->table table)
+
+(export filed-finding-table)
+
+(type filed-finding-table
+  (fn () (table filed-finding)))
+
+(defn filed-finding-table ()
+  (->table :stored (->stored-table :name (str "review_findings")
+                                   :key (vec (finding-key-column))
+                                   :columns (filed-finding-columns))
+           :derived (vec)
+           :order (str "id")
+           :row->record row->filed-finding))
+
+(type row->filed-finding
+  (fn ((ref (vec (pair string cell))))
+    (result filed-finding database-error)))
+
+(defn row->filed-finding (cells)
+  (let-try (id (int-named cells "id")
+            review (int-named cells "review_id")
+            kind (name-named cells "kind" finding-kind-names)
+            place (place-named cells)
+            text (text-named cells "text")
+            rebuttal (rebuttal-named cells)
+            outcome (outcome-named cells))
+    (ok (->filed-finding :review (number->review-id review)
+                         :finding (->finding :id (number->finding-id id)
+                                             :kind kind
+                                             :place place
+                                             :text text
+                                             :rebuttal rebuttal
+                                             :outcome outcome)))))
+
+(type place-named
+  (fn ((ref (vec (pair string cell))))
+    (result finding-place database-error)))
+
+(defn place-named (cells)
+  (let-try (file (optional-text-named cells "file")
+            line (optional-int-named cells "line"))
+    (ok (match file
+          ((some present) (file-place present line))
+          (none finding-place/unplaced)))))
+
+(type rebuttal-named
+  (fn ((ref (vec (pair string cell))))
+    (result (option rebuttal) database-error)))
+
+(defn rebuttal-named (cells)
+  (let-try (rebuts (optional-int-named cells "rebuts_review_id")
+            text (optional-text-named cells "rebuttal"))
+    (ok (map-some rebuts
+          (fn (id)
+            (->rebuttal :rebuts (number->review-id id)
+                        :text (unwrap-or (clone text) (str ""))))))))
+
+(type outcome-named
+  (fn ((ref (vec (pair string cell))))
+    (result (option finding-outcome) database-error)))
+
+(defn outcome-named (cells)
+  (let-try (kind (optional-name-named cells "outcome" outcome-kind-names))
+    (match kind
+      ((some decided)
+       (map-ok (decided-outcome cells decided) some))
+      (none (ok none)))))
+
+(type decided-outcome
+  (fn ((ref (vec (pair string cell)))
+       outcome-kind)
+    (result finding-outcome database-error)))
+
+(defn decided-outcome (cells kind)
+  (let-try (reason (text-named cells "outcome_reason")
+            decider-kind (name-named cells "decider_kind" decider-kind-names)
+            decider (text-named cells "decided_by")
+            at (text-named cells "decided_at"))
+    (ok (->finding-outcome :kind kind
+                           :reason reason
+                           :decider (->finding-decider :kind decider-kind
+                                                       :name decider)
+                           :at (text->timestamp at)))))

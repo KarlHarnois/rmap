@@ -1,78 +1,81 @@
 (module
-  "Reads and writes the `pull_requests` table, each pull request with its reviews and review sessions.")
+  "Reads pull requests, each with its reviews, its review sessions and the heads whose design review was waived.")
 
-(use collections/lists appended group-of grouped-by)
-(use ledger/sqlite/values int->sql text->sql)
-(use ledger/model design-gate item-id)
+(use collections/lists group-of grouped-by)
+(use ledger/core/item-pull-requests pull-request-of)
+(use ledger/core/pull-request-columns placed-pull-request)
+(use ledger/model item-id)
 
-(use ledger/model/pull-requests ->design-terms ->head
-                                ->pull-request design-terms
-                                number->pr-number pr-number
+(use ledger/model/pull-requests design-waiver pr-number
                                 pull-request review
                                 review-session)
 
-(use ledger/sqlite/connection connection database-error
-                              execute query)
+(use ledger/sqlite/connection connection database-error)
 
-(use ledger/sqlite/rows int-cell rows->values text-cell)
-(use ledger/model/item-ids text->item-id)
-(use ledger/model/items text->timestamp)
-(use ledger/sqlite/reviews reviews-in)
-(use ledger/sqlite/review-sessions review-sessions-in)
-(use ledger/sqlite/design-terms design-terms-in terms-of)
+(use ledger/sqlite/design-waivers item-waiver
+                                  item-waivers-in)
+
 (use ledger/sqlite/item-filter item-condition item-filter)
+(use ledger/sqlite/pull-request-table pull-request-table)
+(use ledger/sqlite/review-sessions review-sessions-in)
+(use ledger/sqlite/reviews reviews-in)
+(use ledger/sqlite/tables select-rows)
+(use ledger/sqlite/values int->sql text->sql)
 
-(export pull-request-beside pull-requests-in
-        update-pull-request-head)
-
-(def pull-request-columns
-  "SELECT item_id, number, head_sha, opened_at FROM pull_requests")
+(export pull-request-beside pull-request-for
+        pull-requests-in)
 
 (type pull-request-beside
   (fn ((ref connection) (ref item-id) pr-number)
     (result (vec pull-request) database-error)))
 
 (defn pull-request-beside (connection item number)
-  (let-try (rows (query connection
-                        "SELECT p.item_id FROM pull_requests p JOIN items i ON i.roadmap_id = p.roadmap_id WHERE i.id = ?1 AND p.number = ?2"
-                        (ref (vec (text->sql (as-str (:value item)))
-                                  (int->sql (:value number)))))
-            items (rows->values (ref rows)
-                    (fn (row)
-                      (map-ok (text-cell row 0) text->item-id))))
+  (let-try (placed (select-rows connection
+                                (ref (pull-request-table))
+                                "number = ?1 AND roadmap_id = (SELECT items.roadmap_id FROM items WHERE items.id = ?2)"
+                                (ref (vec (int->sql (:value number))
+                                          (text->sql (as-str (:value item)))))))
     (pull-requests-in connection
-                      (item-filter/named-items items))))
+                      (item-filter/named-items (collect (map (iter placed)
+                                                             placed-item))))))
+
+(type pull-request-for
+  (fn ((ref connection) (ref item-id))
+    (result (option pull-request) database-error)))
+
+(defn pull-request-for (connection id)
+  (let-try (pull-requests (pull-requests-in connection
+                                            (item-filter/named-items (vec (clone
+                                                                            id)))))
+    (ok (pull-request-of (ref pull-requests) id))))
 
 (type pull-requests-in
   (fn ((ref connection) item-filter)
     (result (vec pull-request) database-error)))
 
 (defn pull-requests-in (connection filter)
-  (let-try (rows (query connection
-                        (as-str (str pull-request-columns
-                                     " WHERE "
-                                     (item-condition (ref filter) "item_id")
-                                     " ORDER BY number"))
-                        (ref (vec)))
-            pull-requests (rows->values (ref rows) row->pull-request)
+  (let-try (placed (select-rows connection
+                                (ref (pull-request-table))
+                                (as-str (item-condition (ref filter) "item_id"))
+                                (ref (vec)))
             reviews (reviews-in connection (clone filter))
             sessions (review-sessions-in connection (clone filter))
-            terms (design-terms-in connection (ref filter)))
+            waivers (item-waivers-in connection (ref filter)))
     (let (reviews-by-item (grouped-by (ref reviews) reviewed-item)
-          sessions-by-item (grouped-by (ref sessions) session-item))
-      (with-design-terms (ref terms)
-                         (collect (map (iter pull-requests)
-                                    (fn (pull-request)
-                                      (with-reviews pull-request
-                                                    (ref reviews-by-item)
-                                                    (ref
-                                                      sessions-by-item)))))))))
+          sessions-by-item (grouped-by (ref sessions) session-item)
+          waivers-by-item (grouped-by (ref waivers) waived-item))
+      (ok (collect (map (iter placed)
+                     (fn (entry)
+                       (-> (with-reviews (ref (:pull-request entry))
+                                         (ref reviews-by-item)
+                                         (ref sessions-by-item))
+                           (with-waivers (ref waivers-by-item))))))))))
 
-(defn update-pull-request-head (connection pull-request)
-  (execute connection
-           "UPDATE pull_requests SET head_sha = ?2 WHERE item_id = ?1"
-           (ref (vec (text->sql (as-str (:value (:item pull-request))))
-                     (text->sql (as-str (:sha (:head pull-request))))))))
+(type placed-item
+  (fn ((ref placed-pull-request)) item-id))
+
+(defn placed-item (placed)
+  (clone (:item (:pull-request placed))))
 
 (type reviewed-item
   (fn ((ref review)) item-id))
@@ -86,22 +89,11 @@
 (defn session-item (session)
   (clone (:item session)))
 
-(type with-design-terms
-  (fn ((ref (hash-map item-id design-terms))
-       (vec pull-request))
-    (result (vec pull-request) database-error)))
+(type waived-item
+  (fn ((ref item-waiver)) item-id))
 
-(defn with-design-terms (terms-by-item pull-requests)
-  (loop (index 0
-         loaded (vec))
-    (if (< index (len pull-requests))
-      (let-try (terms (terms-of terms-by-item
-                                (ref (:item (at pull-requests index)))))
-        (recur (inc index)
-               (appended loaded
-                         (assoc (clone (at pull-requests index))
-                                :design-terms terms))))
-      (ok loaded))))
+(defn waived-item (waived)
+  (clone (:item waived)))
 
 (type with-reviews
   (fn ((ref pull-request)
@@ -114,16 +106,20 @@
          :reviews (group-of reviews (ref (:item pull-request)))
          :review-sessions (group-of sessions (ref (:item pull-request)))))
 
-(defn row->pull-request (row)
-  (let-try (item (text-cell row 0)
-            number (int-cell row 1)
-            head (text-cell row 2)
-            opened-at (text-cell row 3))
-    (ok (->pull-request :item (text->item-id item)
-                        :pr-number (number->pr-number number)
-                        :head (->head :sha head)
-                        :opened-at (text->timestamp opened-at)
-                        :reviews (vec)
-                        :review-sessions (vec)
-                        :design-terms (->design-terms :gate design-gate/required
-                                                      :waivers (vec))))))
+(type with-waivers
+  (fn (pull-request (ref (hash-map item-id (vec item-waiver))))
+    pull-request))
+
+(defn with-waivers (pull-request waivers)
+  (let (waived (group-of waivers (ref (:item pull-request)))
+        terms (clone (:design-terms pull-request)))
+    (assoc pull-request
+           :design-terms (assoc terms
+                                :waivers (collect (map (iter waived)
+                                                       waiver-in))))))
+
+(type waiver-in
+  (fn ((ref item-waiver)) design-waiver))
+
+(defn waiver-in (waived)
+  (clone (:waiver waived)))

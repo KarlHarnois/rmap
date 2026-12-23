@@ -1,80 +1,94 @@
 (module
-  "Carries a build's verdicts on its last reviewed head to its pull request's current head, in one transaction with its event. It never moves the item.")
+  "Declares the rows that carrying a build's verdicts to its pull request's current head reads, and decides from them whether they may carry and what the carry copies. It never moves the item.")
 
-(use ledger/model/carries ->carried-verdicts ->carry-stamp
-                          carried-verdicts carry-request)
+(use collections/lists joined)
+(use ledger/carry-events verdicts-carried)
+
+(use ledger/core/carried-copies carried-copies
+                                carried-copies-of)
 
 (use ledger/core/carries carry-plan-of)
 
-(use ledger/core/carried-rows reviews-carried-by
-                              verdicts-carried-by)
+(use ledger/core/decided ->decided change decided
+                         stored-record)
 
-(use ledger/core/snapshot existing)
-(use ledger/carry-events verdicts-carried)
-(use ledger/operations/pull-requests pull-request-for)
+(use ledger/core/facts facts)
+(use ledger/core/found-facts existing-item)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
+(use ledger/core/item-pull-requests present-pull-request
+                                    pull-request-of)
 
-(use ledger/sqlite/criterion-verdicts criterion-verdicts-for)
-
-(use ledger/sqlite/carry-copies copy-criterion-verdicts
-                                copy-reviews)
-
-(use ledger/sqlite/verdict-carries insert-carry
-                                   next-carry-id)
-
-(use ledger/sqlite/connection database-failure)
-(use ledger/failure failure)
+(use ledger/core/pull-request-edits with-new-reviews)
 (use ledger/core/pull-request-views pull-request-view-of)
 
-(export carry-verdicts)
+(use ledger/core/read-set fresh-id-rows item-key review-rows
+                          rows)
 
-(defn carry-verdicts (settings request)
-  (in-transaction settings
-    (fn (transaction)
-      (store-carry transaction (ref request)))))
+(use ledger/model/carries ->carried-verdicts ->carry-stamp
+                          carried-verdicts carry
+                          carry-request)
 
-(type store-carry
-  (fn ((ref transaction) (ref carry-request))
-    (result carried-verdicts failure)))
+(use ledger/model/events event-stamp)
+(use ledger/refusal refusal)
 
-(defn store-carry (transaction request)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              item (existing (ref snapshot)
-                             (ref (:item request)))
-              before (pull-request-for connection (ref (:id item)))
-              verdicts (criterion-verdicts-for connection (ref (:id item)))
-              stamp (carry-stamp-of transaction)
+(export carry-reads decide-carry)
+
+(type carry-reads
+  (fn ((ref carry-request)) (vec rows)))
+
+(defn carry-reads (request)
+  (let (id (ref (:item request))
+        key (item-key/named (clone id)))
+    (vec (rows/item (clone key))
+         (rows/pull-request-of (clone id))
+         (rows/about-reviews (review-rows/verdicts-on (clone id)))
+         (rows/about-fresh-ids fresh-id-rows/next-ids)
+         (rows/notices-around key))))
+
+(type decide-carry
+  (fn ((ref facts)
+       (ref carry-request)
+       (ref event-stamp))
+    (result (decided carried-verdicts) refusal)))
+
+(defn decide-carry (facts request stamp)
+  (let (existing (pull-request-of (ref (:pull-requests facts))
+                                  (ref (:item request))))
+    (let-try (item (existing-item facts (ref (:item request)))
               plan (carry-plan-of (ref item)
-                                  (ref before)
-                                  (ref verdicts)
-                                  request stamp)
-              _ (insert-carry connection (ref (:carry plan)))
-              _ (copy-reviews connection (ref plan))
-              _ (copy-criterion-verdicts connection (ref plan))
-              after (pull-request-for connection (ref (:id item)))
-              pull-request (ok-or after
-                                  (failure/database (database-failure (str "the carried pull request is gone"))))
-              all-verdicts (criterion-verdicts-for connection (ref (:id item))))
-      (let (carry-id (ref (:id (:carry plan)))
+                                  (ref existing)
+                                  (ref (:criterion-verdicts facts))
+                                  request
+                                  (->carry-stamp
+                                    :id (clone (:carry (:next-ids facts)))
+                                    :actor (clone (:actor stamp))
+                                    :created-at (clone (:at stamp))))
+              before (present-pull-request (ref item) (ref existing)))
+      (let (copies (carried-copies-of (ref plan)
+                                      (ref (:next-ids facts)))
+            after (with-new-reviews before (ref (:reviews copies)))
             carried (->carried-verdicts
                       :carry (clone (:carry plan))
                       :item item
-                      :copied-reviews (reviews-carried-by carry-id
-                                                          (ref (:reviews
-                                                                 pull-request)))
-                      :pull-request (pull-request-view-of (ref pull-request))
-                      :copied-verdicts (verdicts-carried-by carry-id
-                                                            (ref
-                                                              all-verdicts))))
-        (let-try (_ (record transaction (verdicts-carried (ref carried))))
-          (ok carried))))))
+                      :pull-request (pull-request-view-of (ref after))
+                      :copied-reviews (clone (:reviews copies))
+                      :copied-verdicts (clone (:verdicts copies))))
+        (ok (->decided :changes (carry-inserts (ref (:carry plan))
+                                               (ref copies))
+                       :events (vec (verdicts-carried (ref carried)))
+                       :reply carried))))))
 
-(defn carry-stamp-of (transaction)
-  (let-try (id (next-carry-id (ref (:connection transaction))))
-    (ok (->carry-stamp :id id
-                       :actor (clone (:actor (:stamp transaction)))
-                       :created-at (now transaction)))))
+(type carry-inserts
+  (fn ((ref carry) (ref carried-copies))
+    (vec change)))
+
+(defn carry-inserts (carry copies)
+  (-> (vec (change/insert (stored-record/carry (clone carry))))
+      (joined (collect (map (iter (:reviews copies))
+                         (fn (review)
+                           (change/insert (stored-record/review (clone
+                                                                  review)))))))
+      (joined (collect (map (iter (:verdicts copies))
+                         (fn (verdict)
+                           (change/insert (stored-record/criterion-verdict (clone
+                                                                             verdict)))))))))

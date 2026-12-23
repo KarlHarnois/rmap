@@ -1,0 +1,76 @@
+(module
+  "Holds a review as it is recorded: the review, the session it ends and the stop it raises. Gives the changes to store and the pull request they leave.")
+
+(use collections/lists joined)
+(use ledger/core/accepted-dismissal-columns ->accepted-dismissal)
+(use ledger/core/decided change stored-record)
+(use ledger/core/decision-changes decision-inserts)
+
+(use ledger/core/pull-request-edits with-ended-review
+                                    with-new-reviews)
+
+(use ledger/core/session-endings ended-review
+                                 review-end-change)
+
+(use ledger/model/decisions decision)
+(use ledger/model/findings ->filed-finding)
+(use ledger/model/pull-requests pull-request review)
+
+(export ->review-recording pull-request-reviewed
+        recording-changes review-recording)
+
+(defstruct review-recording
+  :review review
+  :ended-review ended-review
+  :raised (option decision))
+
+(type recording-changes
+  (fn ((ref review-recording))
+    (vec change)))
+
+(defn recording-changes (recording)
+  (let (review (ref (:review recording)))
+    (-> (vec (review-end-change (clone (:ended-review recording)))
+             (change/insert (stored-record/review (clone review))))
+        (joined (finding-inserts review))
+        (joined (accepted-inserts review))
+        (joined (stop-inserts (ref (:raised recording)))))))
+
+(type pull-request-reviewed
+  (fn (pull-request (ref review) (ref ended-review))
+    pull-request))
+
+(defn pull-request-reviewed (pull-request review ended)
+  (-> (with-ended-review pull-request
+                         (ref (some (clone ended))))
+      (with-new-reviews (ref (vec (clone review))))))
+
+(type finding-inserts
+  (fn ((ref review)) (vec change)))
+
+(defn finding-inserts (review)
+  (collect (map (iter (:findings review))
+             (fn (finding)
+               (change/insert (stored-record/finding
+                                (->filed-finding :review (clone (:id review))
+                                                 :finding (clone finding))))))))
+
+(type accepted-inserts
+  (fn ((ref review)) (vec change)))
+
+(defn accepted-inserts (review)
+  (collect (map (iter (:accepted-dismissals review))
+             (fn (dismissed)
+               (change/insert (stored-record/accepted-dismissal
+                                (->accepted-dismissal :review (clone (:id
+                                                                       review))
+                                                      :dismissed (clone dismissed))))))))
+
+(type stop-inserts
+  (fn ((ref (option decision)))
+    (vec change)))
+
+(defn stop-inserts (raised)
+  (match raised
+    ((some decision) (decision-inserts decision))
+    (none (vec))))

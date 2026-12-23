@@ -1,0 +1,66 @@
+(use ledger/core/decided ->edit change edited-record)
+(use ledger/core/filed-findings filed-findings)
+
+(use ledger/core/finding-deciders session-decider
+                                  user-decider)
+
+(use ledger/model ->session kind)
+(use ledger/model/pull-requests verdict)
+(use ledger/operations/transaction connect)
+(use ledger/shell/reviews record-review)
+(use ledger/sqlite/changes apply-changes)
+(use ledger/sqlite/item-filter item-filter)
+(use ledger/sqlite/reviews reviews-in)
+(use support/factories/findings an-outcome)
+(use support/item-drafts added-id kind-item-draft)
+(use support/item-moves claimed)
+(use support/ledger scratch-ledger)
+
+(use support/pull-requests in-review-build review-as
+                           review-start-as)
+
+(use support/shas first-sha)
+
+(defn stored-decider (name decider)
+  (let (settings (scratch-ledger name))
+    (changes-reviewed (ref settings))
+    (let (connection (unwrap-ok (connect (ref settings)))
+          undecided (first-finding (ref connection))
+          decided (assoc (clone undecided)
+                         :finding (assoc (clone (:finding undecided))
+                                         :outcome (some (assoc
+                                                          (an-outcome)
+                                                          :decider decider)))))
+      (unwrap-ok (apply-changes (ref connection)
+                                (ref (vec (change/update
+                                            (edited-record/finding-outcome
+                                              (->edit :before undecided
+                                                      :after decided)))))))
+      (let (outcome (unwrap (clone (:outcome (:finding (first-finding (ref connection)))))))
+        (clone (:decider outcome))))))
+
+(defn changes-reviewed (settings)
+  (let (id (in-review-build
+             settings
+             (ref (claimed settings
+                           (added-id settings (kind-item-draft kind/build))))
+             12))
+    (review-start-as settings (ref id) "r1")
+    (unwrap-ok (record-review
+                 settings
+                 (review-as (ref id) "r1" verdict/changes first-sha)))))
+
+(defn first-finding (connection)
+  (let (reviews (unwrap-ok (reviews-in connection item-filter/every-item)))
+    (clone (unwrap (first (filed-findings (ref reviews)))))))
+
+(deftest a-session-named-user-reads-back-as-that-session
+  (let (session-named-user (session-decider (ref (->session :name (str
+                                                                    "user")))))
+    (assert (= (stored-decider "sqlite-finding-table-session"
+                               (clone session-named-user))
+               session-named-user))))
+
+(deftest the-user-reads-back-as-the-user
+  (assert (= (stored-decider "sqlite-finding-table-user" (user-decider))
+             (user-decider))))

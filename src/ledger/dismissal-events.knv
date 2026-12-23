@@ -1,34 +1,63 @@
 (module
-  "Describes the event of the manager dismissing a review: the dismissal columns it sets on the review, with the review, its pull request and the reason.")
+  "Declares the event of the manager dismissing a review: the dismissal columns it sets on the review, with the review, its pull request and the reason.")
 
-(use json/value int->json text->json)
-(use ledger/model/events ->event-draft event-type)
-(use ledger/changes inserted payload-with-changes)
+(use ledger/core/columns cell column-of int->cell
+                         optional-text->cell)
+
+(use ledger/core/review-columns dismissal-columns)
+
+(use ledger/event-declaration ->event-additions
+                              ->event-declaration
+                              ->event-subject event-subject
+                              insert-event-with)
+
+(use ledger/item-events in-roadmap-of)
 (use ledger/json-values pr-number->json)
+(use ledger/model item)
+(use ledger/model/events event-draft event-type)
+(use ledger/model/pull-requests pull-request review)
 
 (export review-dismissed)
 
-(defn review-dismissed (item review dismissal pull-request)
-  (->event-draft :roadmap-id (some (clone (:roadmap-id item)))
-                 :item-id (some (clone (:id item)))
-                 :decision-id none
-                 :type event-type/review-dismissed
-                 :payload (payload-with-changes
-                            (ref (dismissal-columns dismissal))
-                            (dismissal-context review dismissal pull-request))))
+(type review-dismissed
+  (fn ((ref item)
+       (ref review)
+       (ref pull-request))
+    event-draft))
 
-(defn dismissal-columns (dismissal)
-  (vec (inserted "dismissed_at"
-                 (text->json (as-str (:value (:at dismissal)))))
-       (inserted "dismissed_by"
-                 (text->json (as-str (:name (:by dismissal)))))
-       (inserted "dismissal_reason"
-                 (text->json (as-str (:reason dismissal))))))
+(defn review-dismissed (item review pull-request)
+  (in-roadmap-of item
+                 (insert-event-with
+                   (ref (->event-declaration
+                          :type event-type/review-dismissed
+                          :subject dismissed-subject
+                          :columns (dismissal-columns)
+                          :context (vec (column-of "review_id" review-id-of)
+                                        (column-of "reason" reason-of))))
+                   review
+                   (->event-additions :changes (vec)
+                                      :context (vec (pair (str "pr_number")
+                                                          (pr-number->json (:pr-number
+                                                                             pull-request))))))))
 
-(defn dismissal-context (review dismissal pull-request)
-  (vec (pair (str "review_id")
-             (int->json (:value (:id review))))
-       (pair (str "pr_number")
-             (pr-number->json (:pr-number pull-request)))
-       (pair (str "reason")
-             (text->json (as-str (:reason dismissal))))))
+(type dismissed-subject
+  (fn ((ref review)) event-subject))
+
+(defn dismissed-subject (review)
+  (->event-subject :roadmap-id none
+                   :item-id (some (clone (:item review)))
+                   :decision-id none))
+
+(type review-id-of
+  (fn ((ref review)) cell))
+
+(defn review-id-of (review)
+  (int->cell (:value (:id review))))
+
+(type reason-of
+  (fn ((ref review)) cell))
+
+(defn reason-of (review)
+  (optional-text->cell (map-some (clone (:dismissal review))
+                         (fn (dismissal)
+                           (clone (:reason dismissal))))))

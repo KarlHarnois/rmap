@@ -1,0 +1,66 @@
+(module
+  "Runs the commands of a reviewer session, that start a review, verify a criterion and record the review: gives the kernel the rows each reads and its decide function.")
+
+(use ledger/failure failure)
+(use ledger/model/criteria criterion-verdict verify-request)
+(use ledger/model/decision-ids text->decision-id)
+(use ledger/model/pull-request-changes changed-review)
+
+(use ledger/model/pull-requests review-draft
+                                review-start-request
+                                started-review)
+
+(use ledger/operations/criterion-verdicts decide-criterion-verdict
+                                          verification-reads)
+
+(use ledger/operations/review-starts decide-review-start
+                                     review-start-reads)
+
+(use ledger/operations/reviews can-raise-stop? decide-review
+                               review-reads)
+
+(use ledger/operations/transaction resolved-settings)
+(use ledger/shell/runs run-insert run-write)
+
+(export record-review start-review verify-criterion)
+
+(type start-review
+  (fn ((ref resolved-settings) review-start-request)
+    (result started-review failure)))
+
+(defn start-review (settings request)
+  (run-write settings (review-start-reads (ref request))
+    (fn (facts stamp)
+      (decide-review-start facts (ref request) stamp))))
+
+(type verify-criterion
+  (fn ((ref resolved-settings) verify-request)
+    (result criterion-verdict failure)))
+
+(defn verify-criterion (settings request)
+  (run-write settings (verification-reads (ref request))
+    (fn (facts stamp)
+      (decide-criterion-verdict facts (ref request) stamp))))
+
+(type record-review
+  (fn ((ref resolved-settings) review-draft)
+    (result changed-review failure)))
+
+(defn record-review (settings request)
+  (if (can-raise-stop? (ref request))
+    (record-stopping-review settings request)
+    (run-write settings (review-reads (ref request))
+      (fn (facts stamp)
+        (decide-review facts (ref request) none stamp)))))
+
+(type record-stopping-review
+  (fn ((ref resolved-settings) review-draft)
+    (result changed-review failure)))
+
+(defn record-stopping-review (settings request)
+  (run-insert settings (review-reads (ref request))
+    (fn (facts id stamp)
+      (decide-review facts
+                     (ref request)
+                     (some (text->decision-id id))
+                     stamp))))

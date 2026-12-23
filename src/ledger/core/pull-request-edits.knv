@@ -1,0 +1,66 @@
+(module
+  "Gives the pull request that a write leaves, as the ledger reads it back: with reviews added, with a review changed or with its live review session ended.")
+
+(use collections/lists joined)
+(use ledger/core/session-endings ended-review)
+
+(use ledger/model/pull-requests pull-request review
+                                review-session)
+
+(export with-changed-review with-ended-review
+        with-new-reviews)
+
+(type with-new-reviews
+  (fn (pull-request (ref (vec review)))
+    pull-request))
+
+(defn with-new-reviews (pull-request reviews)
+  (let (before (clone (:reviews pull-request))
+        added (collect (map (iter reviews) as-read-back)))
+    (assoc pull-request :reviews (joined before added))))
+
+(type with-changed-review
+  (fn (pull-request (ref review)) pull-request))
+
+(defn with-changed-review (pull-request changed)
+  (assoc pull-request
+         :reviews (collect (map (iter (:reviews pull-request))
+                             (fn (review)
+                               (if (= (ref (:id review))
+                                      (ref (:id changed)))
+                                 (clone changed)
+                                 (clone review)))))))
+
+(type with-ended-review
+  (fn (pull-request (ref (option ended-review)))
+    pull-request))
+
+(defn with-ended-review (pull-request ended)
+  (match ended
+    ((some present)
+     (assoc pull-request
+            :review-sessions (collect
+                               (map (iter (:review-sessions pull-request))
+                                 (fn (session) (as-ended session present))))))
+    (none pull-request)))
+
+(type as-ended
+  (fn ((ref review-session) (ref ended-review))
+    review-session))
+
+(defn as-ended (session ended)
+  (if (and (none? (:end session))
+           (= (ref (:reviewer session))
+              (ref (:session (:session ended)))))
+    (assoc (clone session)
+           :end (some (clone (:end ended))))
+    (clone session)))
+
+(type as-read-back
+  (fn ((ref review)) review))
+
+(defn as-read-back (review)
+  (let (accepted (clone (:accepted-dismissals review)))
+    (sort-by! accepted
+      (fn (id) (:value id)))
+    (assoc (clone review) :accepted-dismissals accepted)))

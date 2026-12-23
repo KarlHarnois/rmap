@@ -1,0 +1,1009 @@
+(use ledger/shell/notices notify-item)
+(use support/notice-kinds notice-kind-named)
+
+(use ledger/shell/reviews record-review start-review
+                          verify-criterion)
+
+(use ledger/shell/pull-requests dismiss record-head
+                                show-pull-request)
+
+(use json/value copy-of)
+
+(use ledger/model ->item-id ->session ->timestamp kind
+                  status)
+
+(use ledger/model/criteria ->criterion-id ->verify-request
+                           criterion-result)
+
+(use ledger/model/dismissals ->dismissal-request)
+
+(use ledger/model/findings ->finding-draft ->rebuttal
+                           ->review-id finding-kind)
+
+(use ledger/model/items review-kind)
+
+(use ledger/model/pull-requests review-draft review-kind
+                                verdict)
+
+(use ledger/model/reports report-kind)
+(use ledger/model/sessions end-reason)
+(use ledger/operations/clocks clock)
+(use ledger/operations/items show-item)
+(use ledger/operations/transaction resolved-settings)
+(use ledger/shell/items edit-item)
+(use ledger/shell/roadmaps change-roadmap)
+(use ledger/model/design-gates design-gate)
+(use ledger/model/field-changes field-change)
+(use ledger/model/roadmap-changes ->roadmap-change)
+(use ledger/shell/moves claim-item)
+(use ledger/shell/session-end end-session)
+(use ledger/sqlite/connection open query run-batch)
+
+(use ledger/sqlite/rows optional-text-cell rows->values
+                        text-cell)
+
+(use ledger/core/read-set rows)
+(use ledger/core/read-tables tables-of)
+(use ledger/operations/criterion-verdicts verification-reads)
+(use ledger/operations/review-starts review-start-reads)
+(use ledger/operations/reviews review-reads)
+
+(use support/hidden-tables hide-tables-outside
+                           make-unreadable)
+
+(use support/item-drafts added-id kind-item-draft research)
+(use support/item-edits unchanged-edit)
+
+(use support/item-moves advanced claim-by claimed
+                        worker-name)
+
+(use support/ledger roadmap-name scratch-ledger
+                    session-named settings-copy)
+
+(use support/ledger-reads all-events refusal-code-of)
+(use support/payloads columns side-int side-text)
+
+(use support/pull-requests blocking-finding in-review-build
+                           pr-report-as review-as
+                           review-start-as
+                           review-start-request
+                           start-review-of-kind
+                           start-review-result
+                           verify-every-met)
+
+(use support/references commit-sha-of roadmap-name-of)
+(use support/report-requests record-report)
+(use support/shas first-sha second-sha)
+
+(defn dismissed-changes (settings)
+  (let (id (build-in-review settings))
+    (review-start-as settings (ref id) "r1")
+    (unwrap-ok (record-review
+                 settings
+                 (review-as (ref id) "r1" verdict/changes first-sha)))
+    (unwrap-ok (dismiss settings
+                        (->dismissal-request :item (clone id)
+                                             :review (->review-id :value 1)
+                                             :reason (str
+                                                       "the finding is wrong")
+                                             :by (->session :name (str "manager")))))
+    id))
+
+(defn build-in-review (settings)
+  (build-in-review-numbered settings 12))
+
+(defn fix-session-build (settings name)
+  (let (id (advanced settings
+                     (build-in-review-numbered settings 13)
+                     status/fixing))
+    (assert (ok? (end-session settings
+                              (->session :name (worker-name (ref id)))
+                              end-reason/abandoned)))
+    (assert (ok? (claim-item settings (clone id) (claim-by name))))
+    id))
+
+(defn build-in-review-numbered (settings number)
+  (in-review-build settings
+                   (ref (claimed settings
+                                 (added-id settings
+                                           (kind-item-draft kind/build))))
+                   number))
+
+(defn last-payload (settings)
+  (let (events (unwrap-ok (all-events settings)))
+    (copy-of (ref (:payload (unwrap (last events)))))))
+
+(defn refused-start-writes-nothing (settings id reviewer)
+  (let (logged (len (unwrap-ok (all-events settings))))
+    (assert (= (refusal-code-of (start-review-result settings id reviewer))
+               (some (str "session-busy"))))
+    (assert (= (len (unwrap-ok (all-events settings)))
+               logged))
+    (assert (empty? (review-sessions-of settings id)))))
+
+(defn review-sessions-of (settings id)
+  (clone (:review-sessions (unwrap-ok (show-pull-request settings
+                                                         (clone id))))))
+
+(defn verify-as (settings id position result reviewer head)
+  (verify-criterion settings
+                    (verify-request id position result reviewer head)))
+
+(defn verify-without-head (settings id position result reviewer)
+  (verify-criterion settings
+                    (verify-request-without-head id position result reviewer)))
+
+(defn verify-request (id position result reviewer head)
+  (->verify-request :item (clone id)
+                    :criterion (->criterion-id :value position)
+                    :verdict result
+                    :reviewer (->session :name (str reviewer))
+                    :head (some (clone head))
+                    :note none))
+
+(defn verify-request-without-head (id position result reviewer)
+  (->verify-request :item (clone id)
+                    :criterion (->criterion-id :value position)
+                    :verdict result
+                    :reviewer (->session :name (str reviewer))
+                    :head none
+                    :note none))
+
+(defn first-status (settings id)
+  (let (detail (unwrap-ok (show-item settings (clone id))))
+    (clone (at (:criterion-statuses detail) 0))))
+
+(defn abandon (settings name)
+  (unwrap-ok (end-session settings
+                          (->session :name (str name))
+                          end-reason/abandoned)))
+
+(defn with-clock (settings at)
+  (assoc (settings-copy settings)
+         :clock (clock/fixed (->timestamp :value at))))
+
+(defn live-review-session-count (settings)
+  (let (sessions (review-sessions settings))
+    (count (filter (iter sessions)
+             (fn (row) (none? (at row 3)))))))
+
+(defn review-sessions (settings)
+  (let (connection (unwrap-ok (open (as-str (:value (:path (:ledger
+                                                             settings))))))
+        rows (unwrap-ok (query (ref connection)
+                               "SELECT name, kind, started_at, ended_at, end_reason FROM sessions WHERE kind = 'review' ORDER BY id"
+                               (ref (vec)))))
+    (unwrap-ok (rows->values (ref rows)
+                 (fn (row)
+                   (let-try (name (text-cell row 0)
+                             kind (text-cell row 1)
+                             started-at (text-cell row 2)
+                             ended-at (optional-text-cell row 3)
+                             end-reason (optional-text-cell row 4))
+                     (ok (vec (some name)
+                              (some kind)
+                              (some started-at)
+                              ended-at end-reason))))))))
+
+(type with-findings (fn (review-draft _) review-draft))
+
+(defn with-findings (request findings)
+  (assoc request :findings findings))
+
+(defn rebutting-finding ()
+  (->finding-draft :kind finding-kind/blocking
+                   :file none
+                   :line none
+                   :text (str "the loop never ends")
+                   :rebuts (some (->review-id :value 1))
+                   :rebuttal (some (str "it still loops on an empty list"))))
+
+(defn record-review-after-start (settings id reviewer)
+  (review-start-as settings id reviewer)
+  (verify-every-met settings id reviewer first-sha)
+  (record-review settings
+                 (review-as id reviewer verdict/approve first-sha)))
+
+(defn reviewed-build-reported-fixed-at (settings head)
+  (let (id (in-review-build
+             settings
+             (ref (claimed settings
+                           (added-id settings (kind-item-draft kind/build))))
+             12))
+    (review-start-as settings (ref id) "r1")
+    (advanced settings (clone id) status/fixing)
+    (unwrap-ok (record-report settings
+                              (pr-report-as (ref id)
+                                            report-kind/fixed
+                                            none
+                                            (some (commit-sha-of head)))))
+    id))
+
+(type review-end-reasons
+  (fn ((ref resolved-settings))
+    (vec (option string))))
+
+(defn review-end-reasons (settings)
+  (let (connection (unwrap-ok (open (as-str (:value (:path (:ledger
+                                                             settings))))))
+        rows (unwrap-ok (query (ref connection)
+                               "SELECT end_reason FROM sessions WHERE kind = 'review' ORDER BY id"
+                               (ref (vec)))))
+    (unwrap-ok (rows->values (ref rows)
+                 (fn (row) (optional-text-cell row 0))))))
+
+(type hide-all-but
+  (fn ((ref resolved-settings) (vec rows))
+    unit))
+
+(defn hide-all-but (settings read-set)
+  (hide-tables-outside settings
+                       (ref (tables-of (ref read-set)))))
+
+(defn met-request (id)
+  (verify-request id 1 criterion-result/met "r1"
+                  (commit-sha-of first-sha)))
+
+(defn design-changes-request (id)
+  (assoc (changes-request id) :kind review-kind/design))
+
+(defn changes-request (id)
+  (review-as id "r1" verdict/changes first-sha))
+
+(defn build-under-review (settings)
+  (let (id (build-in-review settings))
+    (review-start-as settings (ref id) "r1")
+    id))
+
+(defn stop-after-one-round (settings)
+  (unwrap-ok (change-roadmap settings
+                             (roadmap-name-of roadmap-name)
+                             (->roadmap-change :repository none
+                                               :max-active field-change/keep
+                                               :manager none
+                                               :design-gate (some design-gate/required)
+                                               :max-design-rounds (field-change/set-to
+                                                                    1)))))
+
+(defn noticed (settings id)
+  (unwrap-ok (notify-item settings
+                          (clone id)
+                          (session-named "manager")
+                          (notice-kind-named "stall")))
+  (assert (= (notice-count settings id) 1)))
+
+(defn notice-count (settings id)
+  (len (:notices (unwrap-ok (show-item settings (clone id))))))
+
+(defn drop-rulings (settings)
+  (let (connection (unwrap-ok (open (as-str (:value (:path (:ledger
+                                                             settings)))))))
+    (unwrap-ok (run-batch (ref connection)
+                          "PRAGMA foreign_keys = OFF; DROP TABLE rulings;"))))
+
+(deftest a-review-start-with-a-kind-records-it-on-the-session
+  (let (settings (scratch-ledger "review-start-kind-session")
+        id (build-in-review (ref settings))
+        _ (unwrap-ok (start-review-of-kind (ref settings)
+                                           (ref id)
+                                           "r1"
+                                           review-kind/design))
+        sessions (review-sessions-of (ref settings) (ref id)))
+    (assert (= (len sessions) 1))
+    (assert (= (:kind (unwrap (first sessions)))
+               (some review-kind/design)))))
+
+(deftest a-review-start-with-a-kind-records-it-in-the-event
+  (let (settings (scratch-ledger "review-start-kind-event")
+        id (build-in-review (ref settings)))
+    (assert (ok? (start-review-of-kind (ref settings)
+                                       (ref id)
+                                       "r1"
+                                       review-kind/behavior)))
+    (assert (= (side-text (last-payload (ref settings))
+                          "review_kind" "new")
+               (some (str "behavior"))))))
+
+(deftest a-review-start-without-a-kind-leaves-the-session-without-one
+  (let (settings (scratch-ledger "review-start-no-kind")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (:kind (unwrap (first (review-sessions-of (ref settings)
+                                                         (ref id)))))
+               none))
+    (assert (not (contains? (columns (last-payload (ref settings)))
+                            (str "review_kind"))))))
+
+(deftest a-review-start-under-the-name-of-a-live-work-session-is-refused
+  (let (settings (scratch-ledger "review-start-work-name-busy")
+        worked (claimed (ref settings)
+                        (research (ref settings)))
+        id (build-in-review (ref settings)))
+    (refused-start-writes-nothing (ref settings)
+                                  (ref id)
+                                  (as-str (worker-name (ref worked))))))
+
+(deftest a-review-start-under-the-name-of-a-live-fix-session-is-refused
+  (let (settings (scratch-ledger "review-start-fix-name-busy")
+        _ (fix-session-build (ref settings) "f1")
+        id (build-in-review (ref settings)))
+    (refused-start-writes-nothing (ref settings) (ref id) "f1")))
+
+(deftest a-verdict-is-recorded-without-moving-the-build
+  (let (settings (scratch-ledger "verdict-recorded")
+        id (build-in-review (ref settings))
+        _started (review-start-as (ref settings) (ref id) "r1")
+        verdict (unwrap-ok (verify-as (ref settings)
+                                      (ref id)
+                                      1 criterion-result/met
+                                      "r1"
+                                      (commit-sha-of first-sha)))
+        status (first-status (ref settings) (ref id)))
+    (assert (= (:value (:criterion verdict)) 1))
+    (assert (= (:verdict verdict) criterion-result/met))
+    (assert (= (:verdict (unwrap (clone (:verdict status))))
+               criterion-result/met))
+    (assert (= (:status (:item (unwrap-ok (show-item (ref settings)
+                                                     (clone id)))))
+               status/in-review))))
+
+(deftest a-verdict-records-its-columns-in-an-event
+  (let (settings (scratch-ledger "verdict-event")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (unwrap-ok (verify-as (ref settings)
+                          (ref id)
+                          1 criterion-result/met "r1"
+                          (commit-sha-of first-sha)))
+    (let (payload (last-payload (ref settings)))
+      (assert (= (side-text (copy-of (ref payload)) "verdict" "new")
+                 (some (str "met"))))
+      (assert (= (side-int (copy-of (ref payload)) "criterion_id" "new")
+                 (some 1)))
+      (assert (= (side-text payload "head" "new")
+                 (some (str first-sha)))))))
+
+(deftest the-items-work-session-cannot-record-a-verdict
+  (let (settings (scratch-ledger "verdict-worker")
+        id (build-in-review (ref settings)))
+    (assert (= (refusal-code-of (verify-as (ref settings)
+                                           (ref id)
+                                           1
+                                           criterion-result/met
+                                           (str "worker-" (:value id))
+                                           (commit-sha-of first-sha)))
+               (some (str "verifier-is-worker"))))))
+
+(deftest the-roadmaps-manager-cannot-record-a-verdict
+  (let (settings (scratch-ledger "verdict-manager")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "manager")
+    (assert (= (refusal-code-of
+                 (verify-as (ref settings)
+                            (ref id)
+                            1 criterion-result/met "manager"
+                            (commit-sha-of first-sha)))
+               (some (str "verifier-is-manager"))))))
+
+(deftest a-verdict-needs-a-live-review-session
+  (let (settings (scratch-ledger "verdict-no-session")
+        id (build-in-review (ref settings)))
+    (assert (= (refusal-code-of
+                 (verify-as (ref settings)
+                            (ref id)
+                            1 criterion-result/met "r1"
+                            (commit-sha-of first-sha)))
+               (some (str "verifier-not-reviewer"))))))
+
+(deftest a-verdict-needs-a-head-on-a-build
+  (let (settings (scratch-ledger "verdict-no-head")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (refusal-code-of (verify-without-head (ref settings)
+                                                     (ref id)
+                                                     1
+                                                     criterion-result/met
+                                                     "r1"))
+               (some (str "verdict-head-required"))))))
+
+(deftest a-verdict-names-the-current-head
+  (let (settings (scratch-ledger "verdict-stale-head")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (refusal-code-of
+                 (verify-as (ref settings)
+                            (ref id)
+                            1 criterion-result/met "r1"
+                            (commit-sha-of second-sha)))
+               (some (str "verdict-head-not-current"))))))
+
+(deftest a-verdict-names-an-existing-criterion
+  (let (settings (scratch-ledger "verdict-unknown-criterion")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (refusal-code-of
+                 (verify-as (ref settings)
+                            (ref id)
+                            2 criterion-result/met "r1"
+                            (commit-sha-of first-sha)))
+               (some (str "criterion-not-found"))))))
+
+(deftest a-verdict-on-another-items-criterion-is-refused
+  (let (settings (scratch-ledger "verdict-other-item")
+        id (build-in-review (ref settings))
+        _other (added-id (ref settings) (kind-item-draft kind/research)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (refusal-code-of
+                 (verify-as (ref settings)
+                            (ref id)
+                            2 criterion-result/met "r1"
+                            (commit-sha-of first-sha)))
+               (some (str "criterion-of-another-item"))))))
+
+(deftest a-verdict-on-a-retired-criterion-is-refused
+  (let (settings (scratch-ledger "verdict-retired")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (unwrap-ok (edit-item (ref settings)
+                          (clone id)
+                          (assoc (unchanged-edit)
+                                 :criteria (some (vec (str
+                                                        "a new criterion"))))))
+    (assert (= (refusal-code-of
+                 (verify-as (ref settings)
+                            (ref id)
+                            1 criterion-result/met "r1"
+                            (commit-sha-of first-sha)))
+               (some (str "criterion-retired"))))))
+
+(deftest the-latest-verdict-on-a-criterion-counts
+  (let (settings (scratch-ledger "verdict-latest")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (unwrap-ok (verify-as (ref settings)
+                          (ref id)
+                          1 criterion-result/failed "r1"
+                          (commit-sha-of first-sha)))
+    (unwrap-ok (verify-as (ref settings)
+                          (ref id)
+                          1 criterion-result/met "r1"
+                          (commit-sha-of first-sha)))
+    (assert (= (:verdict (unwrap (clone (:verdict (first-status (ref settings)
+                                                                (ref id))))))
+               criterion-result/met))))
+
+(deftest a-review-is-recorded-without-moving-the-build
+  (let (settings (scratch-ledger "review-recorded")
+        id (build-in-review (ref settings))
+        _started (review-start-as (ref settings) (ref id) "r1")
+        _verified (verify-every-met (ref settings) (ref id) "r1" first-sha)
+        recorded (unwrap-ok
+                   (record-review
+                     (ref settings)
+                     (review-as (ref id) "r1" verdict/approve first-sha))))
+    (assert (= (:name (:reviewer (:review recorded)))
+               (str "r1")))
+    (assert (= (len (:reviews (:pull-request (:pull-request recorded))))
+               1))
+    (assert (= (:status (:item (unwrap-ok (show-item (ref settings)
+                                                     (clone id)))))
+               status/in-review))))
+
+(deftest a-review-ends-the-review-session-started-earlier
+  (let (settings (scratch-ledger "review-session")
+        id (build-in-review (ref settings))
+        start-settings (with-clock settings (str "2026-03-03T00:01:00Z"))
+        end-settings (with-clock settings (str "2026-03-03T00:02:00Z")))
+    (review-start-as (ref start-settings) (ref id) "r1")
+    (unwrap-ok (record-review
+                 (ref end-settings)
+                 (review-as (ref id) "r1" verdict/changes first-sha)))
+    (assert (= (review-sessions (ref settings))
+               (vec (vec (some (str "r1"))
+                         (some (str "review"))
+                         (some (str "2026-03-03T00:01:00Z"))
+                         (some (str "2026-03-03T00:02:00Z"))
+                         (some (str "finished"))))))))
+
+(deftest a-review-records-an-item-reviewed-event
+  (let (settings (scratch-ledger "review-event")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (unwrap-ok (record-review
+                 (ref settings)
+                 (review-as (ref id) "r1" verdict/changes first-sha)))
+    (let (payload (last-payload (ref settings)))
+      (assert (= (side-text (copy-of (ref payload)) "verdict" "new")
+                 (some (str "changes"))))
+      (assert (= (side-text (copy-of (ref payload)) "end_reason" "new")
+                 (some (str "finished"))))
+      (assert (= (side-text payload "head_sha" "new")
+                 (some (str first-sha)))))))
+
+(deftest a-review-start-records-a-review-started-event
+  (let (settings (scratch-ledger "review-start-event")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (let (payload (last-payload (ref settings)))
+      (assert (= (side-text (copy-of (ref payload)) "session_kind" "new")
+                 (some (str "review"))))
+      (assert (= (side-text payload "session" "new")
+                 (some (str "r1")))))))
+
+(deftest a-review-start-outside-in-review-is-refused
+  (let (settings (scratch-ledger "review-start-open")
+        id (claimed (ref settings)
+                    (added-id (ref settings) (kind-item-draft kind/build))))
+    (assert (= (refusal-code-of
+                 (start-review-result (ref settings) (ref id) "r1"))
+               (some (str "review-not-in-review"))))))
+
+(deftest a-second-live-review-session-is-refused
+  (let (settings (scratch-ledger "review-second-live")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (refusal-code-of
+                 (start-review-result (ref settings) (ref id) "r2"))
+               (some (str "review-already-live"))))))
+
+(deftest a-live-review-session-and-a-live-work-session-coexist
+  (let (settings (scratch-ledger "review-with-work")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (let (detail (unwrap-ok (show-item (ref settings) (clone id)))
+          claim (:claim (:item detail)))
+      (assert (= (match claim
+                   ((some session) (clone (:name (:session session))))
+                   (none (str "")))
+                 (str "worker-" (:value id)))))))
+
+(deftest a-review-start-by-the-items-live-worker-is-refused
+  (let (settings (scratch-ledger "review-start-worker")
+        id (build-in-review (ref settings)))
+    (assert (= (refusal-code-of (start-review-result (ref settings)
+                                                     (ref id)
+                                                     (str "worker-"
+                                                          (:value id))))
+               (some (str "reviewer-is-worker"))))))
+
+(deftest a-review-without-a-live-review-session-is-refused
+  (let (settings (scratch-ledger "review-needs-session")
+        id (build-in-review (ref settings)))
+    (assert (= (refusal-code-of
+                 (record-review
+                   (ref settings)
+                   (review-as (ref id) "r1" verdict/approve first-sha)))
+               (some (str "review-session-required"))))))
+
+(deftest a-recorded-head-ends-a-live-review-session-as-superseded
+  (let (settings (scratch-ledger "review-head-supersedes")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (unwrap-ok (record-head (ref settings)
+                            (clone id)
+                            (commit-sha-of second-sha)))
+    (assert (= (review-sessions (ref settings))
+               (vec (vec (some (str "r1"))
+                         (some (str "review"))
+                         (some (str "2026-03-03T00:00:00Z"))
+                         (some (str "2026-03-03T00:00:00Z"))
+                         (some (str "superseded"))))))))
+
+(deftest a-review-at-another-head-than-the-ledger-head-is-refused
+  (let (settings (scratch-ledger "review-other-head")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (refusal-code-of
+                 (record-review
+                   (ref settings)
+                   (review-as (ref id) "r1" verdict/approve second-sha)))
+               (some (str "head-not-current"))))))
+
+(deftest a-review-of-a-build-without-a-pull-request-is-refused
+  (let (settings (scratch-ledger "review-no-pr")
+        id (claimed (ref settings)
+                    (added-id (ref settings) (kind-item-draft kind/build))))
+    (assert (= (refusal-code-of
+                 (record-review
+                   (ref settings)
+                   (review-as (ref id) "r1" verdict/approve first-sha)))
+               (some (str "pr-not-found"))))))
+
+(deftest a-review-start-of-a-missing-item-is-refused
+  (let (settings (scratch-ledger "review-start-missing"))
+    (assert (= (refusal-code-of (start-review-result (ref settings)
+                                                     (ref (->item-id :value (str
+                                                                              "rm-ffff")))
+                                                     "r1"))
+               (some (str "item-not-found"))))))
+
+(deftest a-review-of-a-missing-item-is-refused
+  (let (settings (scratch-ledger "review-missing"))
+    (assert (= (refusal-code-of (record-review (ref settings)
+                                               (review-as (ref (->item-id
+                                                                 :value (str "rm-ffff")))
+                                                          "r1"
+                                                          verdict/approve
+                                                          first-sha)))
+               (some (str "item-not-found"))))))
+
+(deftest a-review-start-by-a-finished-worker-session-is-refused
+  (let (settings (scratch-ledger "review-finished-worker")
+        id (added-id (ref settings) (kind-item-draft kind/build)))
+    (unwrap-ok (claim-item (ref settings)
+                           (clone id)
+                           (claim-by "old-worker")))
+    (abandon (ref settings) "old-worker")
+    (claimed (ref settings) (clone id))
+    (in-review-build (ref settings) (ref id) 12)
+    (assert (= (refusal-code-of
+                 (start-review-result (ref settings) (ref id) "old-worker"))
+               (some (str "reviewer-is-worker"))))))
+
+(deftest a-review-start-by-a-reviewer-of-another-head-is-refused
+  (let (settings (scratch-ledger "review-start-stale")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (verify-every-met (ref settings) (ref id) "r1" first-sha)
+    (unwrap-ok (record-review
+                 (ref settings)
+                 (review-as (ref id) "r1" verdict/approve first-sha)))
+    (unwrap-ok (record-head (ref settings)
+                            (clone id)
+                            (commit-sha-of second-sha)))
+    (assert (= (refusal-code-of
+                 (start-review-result (ref settings) (ref id) "r1"))
+               (some (str "reviewer-not-fresh"))))))
+
+(deftest a-worker-session-of-another-item-can-review
+  (let (settings (scratch-ledger "review-other-item-worker")
+        id (build-in-review (ref settings))
+        other (added-id (ref settings) (kind-item-draft kind/build)))
+    (unwrap-ok (claim-item (ref settings)
+                           (clone other)
+                           (claim-by "other-item-worker")))
+    (abandon (ref settings) "other-item-worker")
+    (review-start-as (ref settings)
+                     (ref id)
+                     "other-item-worker")
+    (verify-every-met (ref settings)
+                      (ref id)
+                      "other-item-worker" first-sha)
+    (assert (ok? (record-review (ref settings)
+                                (review-as (ref id)
+                                           "other-item-worker"
+                                           verdict/approve
+                                           first-sha))))))
+
+(deftest a-review-stores-its-findings-with-the-verdict
+  (let (settings (scratch-ledger "review-findings-stored")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (let (recorded (unwrap-ok
+                     (record-review
+                       (ref settings)
+                       (review-as (ref id) "r1" verdict/changes first-sha)))
+          stored (unwrap (first (:reviews (:pull-request (:pull-request
+                                                           recorded))))))
+      (assert (= (len (:findings (:review recorded)))
+                 1))
+      (assert (= (:findings stored)
+                 (:findings (:review recorded)))))))
+
+(deftest a-refused-review-writes-nothing-and-keeps-the-session-live
+  (let (settings (scratch-ledger "review-findings-refused")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (refusal-code-of
+                 (record-review
+                   (ref settings)
+                   (with-findings
+                     (review-as (ref id) "r1" verdict/approve first-sha)
+                     (vec (blocking-finding)))))
+               (some (str "approve-with-blocking-finding"))))
+    (assert (= (live-review-session-count (ref settings)) 1))
+    (let (detail (unwrap-ok (show-item (ref settings) (clone id))))
+      (assert (empty? (:reviews (:pull-request (unwrap (clone (:pull-request
+                                                                detail))))))))))
+
+(deftest a-changes-review-without-a-blocking-finding-is-refused
+  (let (settings (scratch-ledger "review-findings-changes")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (= (refusal-code-of
+                 (record-review
+                   (ref settings)
+                   (with-findings
+                     (review-as (ref id) "r1" verdict/changes first-sha)
+                     (vec))))
+               (some (str "changes-without-blocking-finding"))))
+    (assert (= (live-review-session-count (ref settings)) 1))))
+
+(deftest a-review-start-hands-back-the-earlier-findings
+  (let (settings (scratch-ledger "review-start-earlier")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (unwrap-ok (record-review
+                 (ref settings)
+                 (review-as (ref id) "r1" verdict/changes first-sha)))
+    (unwrap-ok (record-head (ref settings)
+                            (clone id)
+                            (commit-sha-of second-sha)))
+    (let (started (unwrap-ok
+                    (start-review-result (ref settings) (ref id) "r2")))
+      (assert (= (len (:earlier-reviews started)) 1))
+      (assert (= (len (:findings (at (:earlier-reviews started) 0)))
+                 1)))))
+
+(deftest a-verdict-of-another-kind-than-the-session-started-with-is-refused
+  (let (settings (scratch-ledger "review-kind-mismatch")
+        id (build-in-review (ref settings)))
+    (assert (ok? (start-review-of-kind (ref settings)
+                                       (ref id)
+                                       "r1"
+                                       review-kind/design)))
+    (let (events-before (len (unwrap-ok (all-events (ref settings)))))
+      (assert (= (refusal-code-of
+                   (record-review
+                     (ref settings)
+                     (review-as (ref id) "r1" verdict/approve first-sha)))
+                 (some (str "review-kind-mismatch"))))
+      (assert (= (len (unwrap-ok (all-events (ref settings))))
+                 events-before))
+      (assert (= (review-sessions (ref settings))
+                 (vec (vec (some (str "r1"))
+                           (some (str "review"))
+                           (some (str "2026-03-03T00:00:00Z"))
+                           none none)))))))
+
+(deftest a-verdict-of-the-kind-the-session-started-with-is-recorded
+  (let (settings (scratch-ledger "review-kind-match")
+        id (build-in-review (ref settings)))
+    (assert (ok? (start-review-of-kind (ref settings)
+                                       (ref id)
+                                       "r1"
+                                       review-kind/behavior)))
+    (verify-every-met (ref settings) (ref id) "r1" first-sha)
+    (assert (ok? (record-review
+                   (ref settings)
+                   (review-as (ref id) "r1" verdict/approve first-sha))))))
+
+(deftest a-review-start-hands-back-the-dismissals-on-the-head
+  (let (settings (scratch-ledger "review-start-dismissals")
+        id (dismissed-changes (ref settings))
+        started (unwrap-ok (start-review-result (ref settings) (ref id) "r2")))
+    (assert (= (len (:dismissals started)) 1))))
+
+(deftest a-changes-that-leaves-a-dismissal-unanswered-writes-nothing
+  (let (settings (scratch-ledger "review-dismissal-unanswered")
+        id (dismissed-changes (ref settings)))
+    (review-start-as (ref settings) (ref id) "r2")
+    (assert (= (refusal-code-of
+                 (record-review
+                   (ref settings)
+                   (review-as (ref id) "r2" verdict/changes first-sha)))
+               (some (str "dismissal-unaddressed"))))
+    (assert (= (live-review-session-count (ref settings)) 1))))
+
+(deftest a-changes-that-rebuts-the-dismissal-stores-the-rebuttal
+  (let (settings (scratch-ledger "review-dismissal-rebutted")
+        id (dismissed-changes (ref settings)))
+    (review-start-as (ref settings) (ref id) "r2")
+    (let (recorded (unwrap-ok
+                     (record-review
+                       (ref settings)
+                       (with-findings
+                         (review-as (ref id) "r2" verdict/changes first-sha)
+                         (vec (rebutting-finding)))))
+          stored (unwrap (last (:reviews (:pull-request (:pull-request
+                                                          recorded))))))
+      (assert (= (:rebuttal (unwrap (first (:findings stored))))
+                 (some (->rebuttal :rebuts (->review-id :value 1)
+                                   :text (str "it still loops on an empty list"))))))))
+
+(deftest a-changes-that-accepts-the-dismissal-stores-the-acceptance
+  (let (settings (scratch-ledger "review-dismissal-accepted")
+        id (dismissed-changes (ref settings)))
+    (review-start-as (ref settings) (ref id) "r2")
+    (let (recorded (unwrap-ok
+                     (record-review
+                       (ref settings)
+                       (assoc
+                         (review-as (ref id) "r2" verdict/changes first-sha)
+                         :accepted-dismissals (vec (->review-id :value 1)))))
+          stored (unwrap (last (:reviews (:pull-request (:pull-request
+                                                          recorded))))))
+      (assert (= (:accepted-dismissals stored)
+                 (vec (->review-id :value 1)))))))
+
+(deftest an-approve-on-a-head-with-a-dismissal-needs-no-answer
+  (let (settings (scratch-ledger "review-dismissal-approve")
+        id (dismissed-changes (ref settings)))
+    (assert (ok? (record-review-after-start (ref settings) (ref id) "r2")))))
+
+(deftest an-approve-before-every-criterion-verdict-writes-nothing-and-keeps-the-session-live
+  (let (settings (scratch-ledger "review-approve-unverified")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (let (events-before (len (unwrap-ok (all-events (ref settings)))))
+      (assert (= (refusal-code-of
+                   (record-review
+                     (ref settings)
+                     (review-as (ref id) "r1" verdict/approve first-sha)))
+                 (some (str "approve-with-unmet-criteria"))))
+      (assert (= (len (unwrap-ok (all-events (ref settings))))
+                 events-before))
+      (assert (= (live-review-session-count (ref settings)) 1)))))
+
+(deftest an-approve-with-met-verdicts-only-from-another-session-writes-nothing
+  (let (settings (scratch-ledger "review-approve-other-session")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (verify-every-met (ref settings) (ref id) "r1" first-sha)
+    (abandon (ref settings) "r1")
+    (review-start-as (ref settings) (ref id) "r2")
+    (assert (= (refusal-code-of
+                 (record-review
+                   (ref settings)
+                   (review-as (ref id) "r2" verdict/approve first-sha)))
+               (some (str "approve-with-unmet-criteria"))))
+    (assert (= (live-review-session-count (ref settings)) 1))))
+
+(deftest a-changes-is-recorded-when-every-criterion-is-met
+  (let (settings (scratch-ledger "review-changes-all-met")
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (verify-every-met (ref settings) (ref id) "r1" first-sha)
+    (assert (ok? (record-review
+                   (ref settings)
+                   (review-as (ref id) "r1" verdict/changes first-sha))))))
+
+(deftest a-fixed-report-at-the-current-head-keeps-the-live-review
+  (let (settings (scratch-ledger "review-kept-on-same-head")
+        id (reviewed-build-reported-fixed-at (ref settings) first-sha))
+    (verify-every-met (ref settings) (ref id) "r1" first-sha)
+    (assert (ok? (record-review
+                   (ref settings)
+                   (review-as (ref id) "r1" verdict/approve first-sha))))))
+
+(deftest a-fixed-report-at-a-new-head-ends-the-live-review-as-superseded
+  (let (settings (scratch-ledger "review-superseded-on-new-head")
+        _ (reviewed-build-reported-fixed-at (ref settings) second-sha))
+    (assert (= (review-end-reasons (ref settings))
+               (vec (some (str "superseded")))))))
+
+(deftest a-review-start-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "review-start-reads")
+        id (build-in-review (ref settings))
+        request (review-start-request (ref id) "r1"))
+    (hide-all-but (ref settings)
+                  (review-start-reads (ref request)))
+    (assert (ok? (start-review (ref settings) request)))))
+
+(deftest hiding-the-pull-requests-fails-a-review-start
+  (let (settings (scratch-ledger "review-start-reads-hidden")
+        id (build-in-review (ref settings)))
+    (hide-tables-outside (ref settings)
+                         (ref (vec (str "items")
+                                   (str "sessions")
+                                   (str "roadmaps"))))
+    (assert (err? (start-review-result (ref settings) (ref id) "r1")))))
+
+(deftest a-verdict-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "verdict-reads")
+        id (build-under-review (ref settings))
+        request (met-request (ref id)))
+    (hide-all-but (ref settings)
+                  (verification-reads (ref request)))
+    (assert (ok? (verify-criterion (ref settings) request)))))
+
+(deftest hiding-the-criteria-fails-a-verdict
+  (let (settings (scratch-ledger "verdict-reads-hidden")
+        id (build-under-review (ref settings)))
+    (hide-tables-outside (ref settings)
+                         (ref (vec (str "items")
+                                   (str "sessions")
+                                   (str "roadmaps"))))
+    (assert (err? (verify-criterion (ref settings)
+                                    (met-request (ref id)))))))
+
+(deftest a-review-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "review-reads")
+        id (build-under-review (ref settings))
+        request (changes-request (ref id)))
+    (hide-all-but (ref settings)
+                  (review-reads (ref request)))
+    (assert (ok? (record-review (ref settings) request)))))
+
+(deftest a-review-that-raises-a-stop-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "review-reads-stop")
+        id (build-under-review (ref settings))
+        request (design-changes-request (ref id)))
+    (stop-after-one-round (ref settings))
+    (hide-all-but (ref settings)
+                  (review-reads (ref request)))
+    (let (recorded (unwrap-ok (record-review (ref settings) request)))
+      (assert (some? (:raised-stop recorded))))))
+
+(deftest hiding-the-reviews-fails-a-review
+  (let (settings (scratch-ledger "review-reads-hidden")
+        id (build-under-review (ref settings)))
+    (hide-tables-outside (ref settings)
+                         (ref (vec (str "items")
+                                   (str "sessions")
+                                   (str "roadmaps"))))
+    (assert (err? (record-review (ref settings)
+                                 (changes-request (ref id)))))))
+
+(deftest the-commands-of-a-reviewer-read-no-unrelated-build
+  (let (settings (scratch-ledger "review-rows")
+        unrelated (build-in-review-numbered (ref settings) 14)
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref unrelated) "r9")
+    (verify-every-met (ref settings)
+                      (ref unrelated)
+                      "r9" first-sha)
+    (unwrap-ok (record-review
+                 (ref settings)
+                 (review-as (ref unrelated) "r9" verdict/changes first-sha)))
+    (make-unreadable (ref settings)
+                     "items" "title"
+                     (as-str (:value unrelated)))
+    (make-unreadable (ref settings) "reviews" "head_sha" "1")
+    (make-unreadable (ref settings)
+                     "criterion_verdicts" "created_at" "1")
+    (assert (ok? (start-review-result (ref settings) (ref id) "r1")))
+    (assert (ok? (verify-as (ref settings)
+                            (ref id)
+                            2 criterion-result/met "r1"
+                            (commit-sha-of first-sha))))
+    (assert (ok? (record-review (ref settings)
+                                (changes-request (ref id)))))))
+
+(deftest a-second-design-review-raises-no-stop-while-one-is-open
+  (let (settings (scratch-ledger "review-open-stop")
+        id (build-under-review (ref settings)))
+    (stop-after-one-round (ref settings))
+    (unwrap-ok (record-review (ref settings)
+                              (design-changes-request (ref id))))
+    (review-start-as (ref settings) (ref id) "r2")
+    (let (second (unwrap-ok (record-review (ref settings)
+                                           (assoc
+                                             (design-changes-request (ref id))
+                                             :reviewer (->session :name (str "r2"))))))
+      (assert (none? (:raised-stop second))))))
+
+(deftest a-review-start-clears-the-notices-on-its-build
+  (let (settings (scratch-ledger "start-notices")
+        id (build-in-review (ref settings)))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (start-review-result (ref settings) (ref id) "r1")))
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))
+
+(deftest a-review-clears-the-notices-on-its-build
+  (let (settings (scratch-ledger "review-notices")
+        id (build-under-review (ref settings)))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (record-review (ref settings)
+                                (changes-request (ref id)))))
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))
+
+(deftest a-verdict-that-leaves-the-line-unchanged-keeps-its-notices
+  (let (settings (scratch-ledger "verdict-notices")
+        id (build-under-review (ref settings)))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (verify-criterion (ref settings)
+                                   (met-request (ref id)))))
+    (assert (= (notice-count (ref settings) (ref id))
+               1))))
+
+(deftest only-a-review-that-can-raise-a-stop-takes-a-fresh-id
+  (let (settings (scratch-ledger "review-fresh-id")
+        id (build-under-review (ref settings)))
+    (drop-rulings (ref settings))
+    (assert (err? (record-review (ref settings)
+                                 (design-changes-request (ref id)))))
+    (assert (ok? (record-review (ref settings)
+                                (changes-request (ref id)))))))

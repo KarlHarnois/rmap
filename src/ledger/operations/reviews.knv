@@ -1,142 +1,114 @@
 (module
-  "Records a reviewer session's review of a build's pull request with its findings and its answers to the dismissals on its head while ending that session, in one transaction with its event. It never moves the item.")
+  "Declares the rows that recording a review reads, and decides from them whether a reviewer session may record it on a build's pull request, with its findings and its answers to the dismissals on the head, and whether it raises a stop. It never moves the item.")
 
-(use ledger/model/decisions decision-id-of)
-(use ledger/model/pull-requests head review-draft)
-(use ledger/model/sessions session-id)
-(use ledger/model/findings finding)
-(use ledger/model/criteria criterion-verdict)
-(use ledger/core/findings approved-findings)
-(use ledger/core/rebuttals check-rebuttals)
-(use ledger/core/head-dismissals dismissals-of)
+(use collections/lists joined)
+(use ledger/core/decided ->decided decided)
+(use ledger/core/facts facts)
+(use ledger/core/found-facts existing-home existing-item)
 
-(use ledger/core/reviews ->review-stamp approved-head
-                         check-live-review review-end
-                         review-stamp stamped-review)
+(use ledger/core/item-pull-requests present-pull-request
+                                    pull-request-of)
 
-(use ledger/core/review-kinds check-review-kind)
-(use ledger/core/verified-approvals check-verified-approval)
-(use ledger/core/snapshot existing)
-(use ledger/review-events item-reviewed)
-(use ledger/operations/pull-requests pull-request-for)
-(use ledger/operations/stop-raising raised-stop)
-
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
-
-(use ledger/sqlite/findings insert-findings next-finding-id)
-(use ledger/sqlite/accepted-dismissals insert-accepted-dismissals)
-(use ledger/sqlite/criterion-verdicts session-criterion-verdicts)
-(use ledger/sqlite/live-sessions live-review-session-id)
-(use ledger/sqlite/review-sessions declared-review-kind)
-
-(use ledger/sqlite/sessions end-session-id
-                            item-worker-sessions)
-
-(use ledger/sqlite/connection database-failure)
-(use ledger/failure failure)
 (use ledger/core/pull-request-views pull-request-view-of)
+
+(use ledger/core/raised-stops ->stop-inquiry design-changes?
+                              raised-stop)
+
+(use ledger/core/read-set fresh-id-rows item-key review-rows
+                          rows session-rows)
+
+(use ledger/core/review-recordings ->review-recording
+                                   pull-request-reviewed
+                                   recording-changes)
+
+(use ledger/core/review-approvals approved-review)
+(use ledger/core/reviews review-end)
+(use ledger/core/session-endings ->ended-review)
+(use ledger/model decision-id)
+(use ledger/model/decisions decision-id-of)
+(use ledger/model/events event-stamp)
 
 (use ledger/model/pull-request-changes ->changed-review
                                        changed-review)
 
-(use ledger/sqlite/review-writes insert-review
-                                 next-review-id)
+(use ledger/model/pull-requests review-draft)
+(use ledger/refusal refusal)
+(use ledger/review-events item-reviewed)
 
-(export record-review)
+(export can-raise-stop? decide-review review-reads)
 
-(defn record-review (settings request)
-  (in-transaction settings
-    (fn (transaction)
-      (store-review transaction (ref request)))))
+(type review-reads
+  (fn ((ref review-draft)) (vec rows)))
 
-(type store-review
-  (fn ((ref transaction) (ref review-draft))
-    (result changed-review failure)))
+(defn review-reads (request)
+  (let (id (ref (:item request))
+        key (item-key/named (clone id)))
+    (joined (vec (rows/item (clone key))
+                 (rows/item-home (clone key))
+                 (rows/about-sessions (session-rows/live-review (clone key)))
+                 (rows/about-sessions (session-rows/item-workers (clone id)))
+                 (rows/pull-request-of (clone id))
+                 (rows/about-reviews (review-rows/verdicts-on (clone id)))
+                 (rows/about-fresh-ids fresh-id-rows/next-ids)
+                 (rows/notices-around key))
+            (stop-reads request))))
 
-(defn store-review (transaction request)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              item (existing (ref snapshot)
-                             (ref (:item request)))
-              before (pull-request-for connection (ref (:id item)))
-              workers (item-worker-sessions connection (ref (:id item)))
-              live (live-review-session-id connection
-                                           (ref (:id item))
-                                           (ref (:reviewer request)))
-              head (approved-head (ref item)
-                                  (ref before)
-                                  request
-                                  (ref workers))
-              session-id (check-live-review (ref live)
-                                            (ref (:reviewer request)))
-              started-kind (declared-review-kind connection (ref session-id))
-              _ (check-review-kind (ref started-kind) request)
-              session-verdicts (session-criterion-verdicts connection
-                                                           session-id)
-              findings (checked-findings transaction request
-                                         (ref session-verdicts)
-                                         (ref head))
-              _ (check-rebuttals request
-                                 (ref findings)
-                                 (ref (dismissals-of (ref before))))
-              _ (check-verified-approval (ref item)
-                                         request
-                                         (ref session-verdicts)
-                                         (ref head))
-              stamp (review-stamp-of transaction (ref session-id)))
-      (let (review (stamped-review request head stamp findings)
-            end (review-end (now transaction)))
-        (let-try (_ (end-session-id connection (ref session-id) (ref end))
-                  _ (insert-review connection (ref review))
-                  _ (insert-findings connection
-                                     (ref (:id review))
-                                     (ref (:findings review)))
-                  _ (insert-accepted-dismissals connection
-                                                (ref (:id review))
-                                                (ref (:accepted-dismissals
-                                                       review)))
-                  after (pull-request-for connection (ref (:id item)))
-                  pull-request (ok-or after
-                                      (failure/database (database-failure (str "the reviewed pull request is gone"))))
-                  raised (raised-stop transaction
-                                      (ref snapshot)
-                                      (ref item)
-                                      (ref review)
-                                      (ref pull-request))
-                  _ (record transaction
-                            (item-reviewed (ref item)
-                                           (ref review)
-                                           (ref end)
-                                           (ref pull-request)
-                                           (ref raised))))
-          (ok (->changed-review :review review
-                                :pull-request (pull-request-view-of (ref pull-request))
-                                :raised-stop (map-some raised
-                                               (fn (decision)
-                                                 (clone (decision-id-of
-                                                          decision)))))))))))
-
-(type checked-findings
-  (fn ((ref transaction)
+(type decide-review
+  (fn ((ref facts)
        (ref review-draft)
-       (ref (vec criterion-verdict))
-       (ref head))
-    (result (vec finding) failure)))
+       (option decision-id)
+       (ref event-stamp))
+    (result (decided changed-review) refusal)))
 
-(defn checked-findings (transaction request session-verdicts head)
-  (let-try (first-id (next-finding-id (ref (:connection transaction)))
-            findings (approved-findings request first-id session-verdicts head))
-    (ok findings)))
+(defn decide-review (facts request fresh-id stamp)
+  (let (existing (pull-request-of (ref (:pull-requests facts))
+                                  (ref (:item request))))
+    (let-try (item (existing-item facts (ref (:item request)))
+              approved (approved-review facts
+                                        (ref item)
+                                        (ref existing)
+                                        request stamp)
+              before (present-pull-request (ref item) (ref existing))
+              home (existing-home facts (ref (:id item))))
+      (let (review (clone (:review approved))
+            ended (->ended-review :session (clone (:session approved))
+                                  :end (review-end (ref (:at stamp))))
+            after (pull-request-reviewed before (ref review) (ref ended))
+            raised (then-some fresh-id
+                     (fn (id)
+                       (raised-stop (ref (->stop-inquiry
+                                           :roadmap (clone (:roadmap home))
+                                           :review (clone review)
+                                           :reviews (clone (:reviews after))
+                                           :raised (clone (:decisions facts))
+                                           :fresh-id id
+                                           :at (clone (:at stamp))))))))
+        (ok (->decided
+              :changes (recording-changes (ref (->review-recording
+                                                 :review (clone review)
+                                                 :ended-review (clone ended)
+                                                 :raised (clone raised))))
+              :events (vec (item-reviewed (ref item)
+                                          (ref review)
+                                          (ref (:end ended))
+                                          (ref after)
+                                          (ref raised)))
+              :reply (->changed-review :review review
+                                       :pull-request (pull-request-view-of (ref after))
+                                       :raised-stop (map-some raised
+                                                      (fn (decision)
+                                                        (clone (decision-id-of decision)))))))))))
 
-(type review-stamp-of
-  (fn ((ref transaction) (ref session-id))
-    (result review-stamp failure)))
+(type can-raise-stop?
+  (fn ((ref review-draft)) bool))
 
-(defn review-stamp-of (transaction session-id)
-  (let (connection (ref (:connection transaction)))
-    (let-try (id (next-review-id connection))
-      (ok (->review-stamp :id id
-                          :session-id (clone session-id)
-                          :created-at (now transaction))))))
+(defn can-raise-stop? (request)
+  (design-changes? (:kind request) (:verdict request)))
+
+(type stop-reads
+  (fn ((ref review-draft)) (vec rows)))
+
+(defn stop-reads (request)
+  (if (can-raise-stop? request)
+    (vec (rows/decisions-raised-by (clone (:item request))))
+    (vec)))

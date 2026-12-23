@@ -1,29 +1,23 @@
-(use support/factories/findings a-finding)
 (use support/factories/sessions a-session-end)
 (use support/shas first-sha second-sha)
+(use support/factories/pull-requests a-pull-request)
+(use json/value copy-of field json->int)
 
-(use support/factories/pull-requests a-pull-request
-                                     a-review)
+(use ledger/model ->item-id ->session ->timestamp kind
+                  session-kind status)
 
-(use json/value copy-of field json->int json->items)
+(use ledger/model/sessions ->live-session ->session-id
+                           end-reason)
 
-(use ledger/model ->session ->timestamp ->work-session kind
-                  runtime session-kind status)
-
-(use ledger/model/sessions ->session-id end-reason)
-
-(use ledger/model/pull-requests ->head ->pr-number
-                                ->review-id review-kind)
-
-(use ledger/model/findings ->finding-id ->rebuttal
-                           ->review-id finding-kind)
-
+(use ledger/model/pull-requests ->head ->pr-number)
 (use ledger/core/pull-requests pr-change)
+(use ledger/core/pull-request-updates changed-pull-request)
+(use ledger/core/session-endings ->ended-review)
+(use json/value json->source)
 
 (use ledger/pull-request-events head-recorded
                                 pr-change-columns)
 
-(use ledger/review-events item-reviewed review-started)
 (use ledger/core/move move)
 (use ledger/core/session-changes session-change)
 (use ledger/changes payload-with-changes)
@@ -33,19 +27,37 @@
 (use support/payloads columns side-int side-text)
 (use ledger/core/applied-moves ->applied-move)
 
-(defn reviewed-draft ()
-  (item-reviewed (ref (claimed
-                        (work-item "rm-0001" kind/build status/in-review)))
-                 (ref (review))
-                 (ref (a-session-end))
-                 (ref (opened))
-                 (ref none)))
-
 (defn payload-of (existing change)
   (payload-with-changes (ref (pr-change-columns (ref existing)
                                                 (ref change)
                                                 (ref (at))))
                         (vec)))
+
+(defn head-recorded-draft ()
+  (let (before (claimed (work-item "rm-0001" kind/build status/merging)))
+    (head-recorded (ref (->applied-move :before (clone before)
+                                        :after (assoc before
+                                                      :status status/in-review)
+                                        :move move/record-head
+                                        :session-change session-change/kept))
+                   (ref none)
+                   (ref (update (pr-change/pushed (->head :sha (str second-sha))))))))
+
+(defn update (change)
+  (changed-pull-request (some (opened))
+                        (ref (claimed
+                               (work-item "rm-0001" kind/build status/merging)))
+                        change
+                        (ref (at))
+                        (ref (:design-terms (opened)))))
+
+(defn superseded ()
+  (->ended-review :session (->live-session :id (->session-id :value 6)
+                                           :session (->session :name (str "r1"))
+                                           :item (->item-id :value (str
+                                                                     "rm-0001"))
+                                           :kind session-kind/review)
+                  :end (assoc (a-session-end) :reason end-reason/superseded)))
 
 (defn opened ()
   (assoc (a-pull-request)
@@ -53,42 +65,8 @@
          :head (->head :sha (str first-sha))
          :opened-at (at)))
 
-(defn review ()
-  (assoc (a-review)
-         :id (->review-id :value 4)
-         :session-id (->session-id :value 6)
-         :kind review-kind/design
-         :created-at (at)))
-
-(defn review-session ()
-  (->work-session :session (->session :name (str "r1"))
-                  :kind session-kind/review
-                  :runtime runtime/ringleader
-                  :branch none
-                  :base none
-                  :started-at (at)))
-
 (defn at ()
   (->timestamp :value (str "2026-01-03T00:00:00Z")))
-
-(defn head-recorded-draft ()
-  (let (before (claimed (work-item "rm-0001" kind/build status/merging)))
-    (head-recorded
-      (ref (->applied-move :before (clone before)
-                           :after (assoc before :status status/in-review)
-                           :move move/record-head
-                           :session-change session-change/kept))
-      (ref (pr-change-columns (ref (some (opened)))
-                              (ref (pr-change/pushed (->head :sha (str second-sha))))
-                              (ref (at))))
-      (ref none)
-      (ref (opened)))))
-
-(defn finding-numbered (id)
-  (assoc (a-finding)
-         :id (->finding-id :value id)
-         :kind finding-kind/non-blocking
-         :text (str "a nit")))
 
 (deftest an-opened-pull-request-inserts-its-number-head-and-time
   (let (payload (payload-of none
@@ -113,76 +91,6 @@
 (deftest an-unchanged-pull-request-adds-no-columns
   (assert (empty? (columns (payload-of none pr-change/unchanged)))))
 
-(deftest a-review-event-records-the-review-and-the-session-it-ends
-  (let (draft (reviewed-draft))
-    (assert (= (case-name event-type-names (:type draft))
-               "item-reviewed"))
-    (assert (= (columns (copy-of (ref (:payload draft))))
-               (vec (str "created_at")
-                    (str "end_reason")
-                    (str "ended_at")
-                    (str "head_sha")
-                    (str "item_id")
-                    (str "review_kind")
-                    (str "session_id")
-                    (str "verdict"))))))
-
-(deftest a-review-started-event-records-the-live-review-session
-  (let (draft (review-started (ref (claimed (work-item "rm-0001"
-                                                       kind/build
-                                                       status/in-review)))
-                              (ref (review-session))
-                              none))
-    (assert (= (case-name event-type-names (:type draft))
-               "review-started"))
-    (assert (= (columns (copy-of (ref (:payload draft))))
-               (vec (str "base")
-                    (str "branch")
-                    (str "runtime")
-                    (str "session")
-                    (str "session_kind")
-                    (str "started_at"))))))
-
-(deftest a-review-started-event-records-the-declared-review-kind
-  (let (draft (review-started (ref (claimed (work-item "rm-0001"
-                                                       kind/build
-                                                       status/in-review)))
-                              (ref (review-session))
-                              (some review-kind/design)))
-    (assert (= (side-text (copy-of (ref (:payload draft)))
-                          "review_kind" "new")
-               (some (str "design"))))))
-
-(deftest a-review-event-names-the-review-and-the-pull-request
-  (let (payload (copy-of (ref (:payload (reviewed-draft)))))
-    (assert (= (json->int (ref (unwrap (field (ref payload) "review_id"))))
-               (some 4)))
-    (assert (= (json->int (ref (unwrap (field (ref payload) "pr_number"))))
-               (some 12)))))
-
-(deftest a-review-event-lists-its-finding-ids
-  (let (draft (item-reviewed (ref (claimed (work-item "rm-0001"
-                                                      kind/build
-                                                      status/in-review)))
-                             (ref (assoc (review)
-                                         :findings (vec (finding-numbered 7)
-                                                        (finding-numbered 8))))
-                             (ref (a-session-end))
-                             (ref (opened))
-                             (ref none))
-        payload (copy-of (ref (:payload draft)))
-        ids (unwrap (json->items (ref (unwrap (field (ref payload)
-                                                     "findings"))))))
-    (assert (= (collect (map (iter ids)
-                          (fn (id) (unwrap (json->int id)))))
-               (vec 7 8)))))
-
-(deftest a-review-event-without-findings-lists-none
-  (let (payload (copy-of (ref (:payload (reviewed-draft))))
-        ids (unwrap (json->items (ref (unwrap (field (ref payload)
-                                                     "findings"))))))
-    (assert (empty? ids))))
-
 (deftest a-recorded-head-event-moves-the-status-and-the-head
   (let (draft (head-recorded-draft))
     (assert (= (case-name event-type-names (:type draft))
@@ -203,39 +111,13 @@
                                                   :status status/in-review)
                                     :move move/record-head
                                     :session-change session-change/kept))
-                             (ref (vec))
-                             (ref (some (assoc (a-session-end)
-                                               :reason end-reason/superseded)))
-                             (ref (opened))))
+                             (ref (some (superseded)))
+                             (ref (update pr-change/unchanged))))
     (assert (= (columns (copy-of (ref (:payload draft))))
                (vec (str "end_reason")
                     (str "ended_at")
                     (str "status"))))))
 
-(deftest a-review-event-lists-its-rebuttals-and-accepted-dismissals
-  (let (rebutting (assoc (finding-numbered 7)
-                         :rebuttal (some (->rebuttal :rebuts (->review-id
-                                                               :value 2)
-                                                     :text (str "it still loops"))))
-        draft (item-reviewed
-                (ref (claimed
-                       (work-item "rm-0001" kind/build status/in-review)))
-                (ref (assoc (review)
-                            :findings (vec rebutting)
-                            :accepted-dismissals (vec (->review-id :value 3))))
-                (ref (a-session-end))
-                (ref (opened))
-                (ref none))
-        payload (copy-of (ref (:payload draft)))
-        rebuttal (copy-of (unwrap (first (unwrap (json->items
-                                                   (ref (unwrap (field (ref payload)
-                                                                       "rebuttals"))))))))
-        accepted (unwrap (json->items (ref (unwrap (field
-                                                     (ref payload)
-                                                     "accepted_dismissals"))))))
-    (assert (= (json->int (ref (unwrap (field (ref rebuttal)
-                                              "rebuts_review_id"))))
-               (some 2)))
-    (assert (= (collect (map (iter accepted)
-                          (fn (id) (unwrap (json->int id)))))
-               (vec 3)))))
+(deftest a-recorded-head-event-stores-this-payload
+  (assert (= (json->source (ref (:payload (head-recorded-draft))))
+             (str "{\"changes\":{\"head_sha\":{\"new\":\"2222222222222222222222222222222222222222\",\"old\":\"1111111111111111111111111111111111111111\"},\"status\":{\"new\":\"in_review\",\"old\":\"merging\"}},\"pr_number\":12}"))))

@@ -1,0 +1,72 @@
+(module
+  "Decides whether a design review that asked for changes raises a stop decision, and gives that decision: proposed, raised by the build, put to the owner at once, and holding the head the review named.")
+
+(use ledger/core/decisions ->decision-draft ->decision-stamp
+                           proposed-decision)
+
+(use ledger/core/design-rounds design-rounds-of round-limit
+                               round-limit-reached)
+
+(use ledger/core/stop-decisions open-stop)
+(use ledger/core/stop-proposals stop-proposal)
+(use ledger/model decision-id roadmap timestamp)
+(use ledger/model/decisions decision)
+(use ledger/model/items review-kind)
+(use ledger/model/pull-requests review verdict)
+
+(export ->stop-inquiry design-changes? raised-stop
+        stop-inquiry)
+
+(defstruct stop-inquiry
+  :roadmap roadmap
+  :review review
+  :reviews (vec review)
+  :raised (vec decision)
+  :fresh-id decision-id
+  :at timestamp)
+
+(type raised-stop
+  (fn ((ref stop-inquiry))
+    (option decision)))
+
+(defn raised-stop (inquiry)
+  (if (and (design-changes? (:kind (:review inquiry))
+                            (:verdict (:review inquiry)))
+           (none? (open-stop (ref (:raised inquiry)))))
+    (map-some (round-limit-reached (ref (design-rounds-of
+                                          (ref (:reviews inquiry))
+                                          (ref (:raised inquiry))
+                                          (clone (:max-design-rounds (:roadmap inquiry))))))
+              (fn (limit)
+                (stop-decision inquiry (ref limit))))
+    none))
+
+(type design-changes? (fn (review-kind verdict) bool))
+
+(defn design-changes? (kind verdict)
+  (and (= kind review-kind/design)
+       (= verdict verdict/changes)))
+
+(type stop-decision
+  (fn ((ref stop-inquiry) (ref round-limit))
+    decision))
+
+(defn stop-decision (inquiry limit)
+  (let (roadmap (ref (:roadmap inquiry))
+        review (ref (:review inquiry))
+        at (ref (:at inquiry)))
+    (-> (proposed-decision
+          (ref (->decision-draft
+                 :roadmap (clone (:name roadmap))
+                 :item (some (clone (:item review)))
+                 :blocks (vec)
+                 :supersedes none
+                 :proposal (stop-proposal (ref (:item review)) limit review)))
+          (ref (->decision-stamp :id (clone (:fresh-id inquiry))
+                                 :roadmap-id (clone (:id roadmap))
+                                 :roadmap-name (clone (:name roadmap))
+                                 :head (some (clone (:head review)))
+                                 :fresh-option-ids (vec)
+                                 :created-at (clone at))))
+        (assoc :asked-at (some (clone at)))
+        (assoc :first-asked-at (some (clone at))))))

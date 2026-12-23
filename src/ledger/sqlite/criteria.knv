@@ -1,28 +1,20 @@
 (module
-  "Reads and writes the `item_criteria` table: each criterion keeps its id, and one that leaves an item's list is retired, never deleted.")
+  "Selects the criteria of items: each criterion keeps its id, and one that leaves an item's list is retired, never deleted.")
 
-(use ledger/model/criteria ->criterion-record criterion-id
-                           criterion-record)
-
-(use ledger/sqlite/values int->sql)
-
-(use ledger/sqlite/connection connection database-error
-                              query)
-
-(use ledger/sqlite/rows int-cell optional-text-cell
-                        rows->values single-row text-cell)
-
-(use ledger/model/items text->item-id text->timestamp)
-(use ledger/model/item-criteria number->criterion-id)
-(use ledger/sqlite/touched-rows touched-part touched-where)
+(use ledger/model/criteria criterion-id criterion-record)
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/criterion-table criterion-table)
 (use ledger/sqlite/item-filter item-condition item-filter)
+(use ledger/sqlite/tables select-rows)
+(use ledger/sqlite/touched-rows touched-part touched-where)
+(use ledger/sqlite/values int->sql sql-value)
 
 (export all-criterion-records criterion-record-of
-        criterion-records-in next-criterion-id
-        touched-criterion-records)
+        criterion-records-in touched-criterion-records)
 
-(def record-columns
-  "SELECT id, item_id, text, retired_at FROM item_criteria")
+(type all-criterion-records
+  (fn ((ref connection))
+    (result (vec criterion-record) database-error)))
 
 (defn all-criterion-records (connection)
   (criterion-records-in connection
@@ -34,51 +26,35 @@
 
 (defn criterion-records-in (connection filter)
   (criterion-records-where connection
-                           (as-str (item-condition filter "item_id"))))
+                           (as-str (item-condition filter "item_id"))
+                           (ref (vec))))
+
+(type touched-criterion-records
+  (fn ((ref connection))
+    (result (vec criterion-record) database-error)))
 
 (defn touched-criterion-records (connection)
   (criterion-records-where connection
-                           (as-str (touched-where touched-part/items
-                                                  "item_id"))))
+                           (as-str (touched-where touched-part/items "item_id"))
+                           (ref (vec))))
 
 (type criterion-record-of
   (fn ((ref connection) (ref criterion-id))
     (result (option criterion-record) database-error)))
 
 (defn criterion-record-of (connection id)
-  (let-try (rows (query connection
-                        (as-str (str record-columns " WHERE id = ?1"))
-                        (ref (vec (int->sql (:value id)))))
-            records (rows->values (ref rows) row->criterion-record))
+  (let-try (records (criterion-records-where
+                      connection "id = ?1"
+                      (ref (vec (int->sql (:value id))))))
     (ok (map-some (first records) clone))))
 
-(defn next-criterion-id (connection)
-  (let-try (rows (query connection
-                        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'item_criteria'), 0) + 1"
-                        (ref (vec)))
-            row (single-row (ref rows))
-            id (int-cell row 0))
-    (ok (number->criterion-id id))))
-
 (type criterion-records-where
-  (fn ((ref connection) (ref str))
+  (fn ((ref connection)
+       (ref str)
+       (ref (vec sql-value)))
     (result (vec criterion-record) database-error)))
 
-(defn criterion-records-where (connection condition)
-  (let-try (rows (query connection
-                        (as-str (str record-columns
-                                     " WHERE " condition
-                                     " ORDER BY id"))
-                        (ref (vec))))
-    (rows->values (ref rows) row->criterion-record)))
-
-(defn row->criterion-record (row)
-  (let-try (id (int-cell row 0)
-            item (text-cell row 1)
-            text (text-cell row 2)
-            retired-at (optional-text-cell row 3))
-    (ok (->criterion-record :id (number->criterion-id id)
-                            :item (text->item-id item)
-                            :text text
-                            :retired-at (map-some retired-at
-                                                  text->timestamp)))))
+(defn criterion-records-where (connection condition parameters)
+  (select-rows connection
+               (ref (criterion-table))
+               condition parameters))

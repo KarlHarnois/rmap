@@ -1,7 +1,6 @@
 (module
-  "Records a reviewer session's verdict on one acceptance criterion, in one transaction with its event. It never moves the item.")
+  "Declares the rows that verifying one acceptance criterion reads, and decides from them whether a reviewer session may record its verdict. It never moves the item.")
 
-(use ledger/model/criteria criterion-verdict verify-request)
 (use ledger/core/criterion-ownership check-criterion)
 
 (use ledger/core/criterion-verdicts approved-verdict
@@ -9,68 +8,74 @@
                                     check-verifier
                                     verdict-head)
 
-(use ledger/core/snapshot existing)
+(use ledger/core/decided ->decided change decided
+                         stored-record)
+
+(use ledger/core/facts facts)
+
+(use ledger/core/found-facts existing-home existing-item
+                             live-review-by)
+
+(use ledger/core/item-pull-requests pull-request-of)
+
+(use ledger/core/read-set fresh-id-rows item-key review-rows
+                          rows session-rows)
+
 (use ledger/criterion-verdict-events criterion-verified)
-(use ledger/operations/pull-requests pull-request-for)
-(use ledger/operations/managers manager-of)
+(use ledger/model/criteria criterion-verdict verify-request)
+(use ledger/model/events event-stamp)
+(use ledger/refusal refusal)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
+(export decide-criterion-verdict verification-reads)
 
-(use ledger/sqlite/criteria criterion-record-of)
+(type verification-reads
+  (fn ((ref verify-request)) (vec rows)))
 
-(use ledger/sqlite/criterion-verdicts insert-criterion-verdict
-                                      next-criterion-verdict-id)
+(defn verification-reads (request)
+  (let (id (ref (:item request))
+        key (item-key/named (clone id)))
+    (vec (rows/item (clone key))
+         (rows/item-home (clone key))
+         (rows/about-reviews (review-rows/criterion (clone (:criterion
+                                                             request))))
+         (rows/about-sessions (session-rows/item-workers (clone id)))
+         (rows/about-sessions (session-rows/live-review (clone key)))
+         (rows/pull-request-of (clone id))
+         (rows/about-fresh-ids fresh-id-rows/next-ids)
+         (rows/notices-around key))))
 
-(use ledger/sqlite/live-sessions live-review-session-id)
-(use ledger/sqlite/sessions item-worker-sessions)
-(use ledger/failure failure)
+(type decide-criterion-verdict
+  (fn ((ref facts)
+       (ref verify-request)
+       (ref event-stamp))
+    (result (decided criterion-verdict) refusal)))
 
-(export verify-criterion)
-
-(defn verify-criterion (settings request)
-  (in-transaction settings
-    (fn (transaction)
-      (store-verdict transaction (ref request)))))
-
-(type store-verdict
-  (fn ((ref transaction) (ref verify-request))
-    (result criterion-verdict failure)))
-
-(defn store-verdict (transaction request)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              item (existing (ref snapshot)
-                             (ref (:item request)))
-              _ (check-verifiable (ref item))
-              stored (criterion-record-of connection (ref (:criterion request)))
-              _ (check-criterion (ref item)
-                                 (ref (:criterion request))
-                                 (ref stored))
-              manager (manager-of (ref snapshot) (ref item))
-              workers (item-worker-sessions connection (ref (:id item)))
-              live (live-review-session-id connection
-                                           (ref (:id item))
-                                           (ref (:reviewer request)))
-              reviewer (check-verifier (ref (:reviewer request))
-                                       (ref live)
-                                       (ref workers)
-                                       (ref manager))
-              pull-request (pull-request-for connection (ref (:id item)))
-              head (verdict-head (ref item)
-                                 (ref pull-request)
-                                 (ref (:head request)))
-              id (next-criterion-verdict-id connection))
-      (let (verdict (approved-verdict (ref item)
-                                      (ref (:reviewer request))
-                                      request id head
-                                      (now transaction)))
-        (let-try (_ (insert-criterion-verdict connection
-                                              (ref verdict)
-                                              (ref reviewer))
-                  _ (record transaction
-                            (criterion-verified (ref item)
-                                                (ref verdict)
-                                                (ref reviewer))))
-          (ok verdict))))))
+(defn decide-criterion-verdict (facts request stamp)
+  (let-try (item (existing-item facts (ref (:item request)))
+            _ (check-verifiable (ref item))
+            _ (check-criterion (ref item)
+                               (ref (:criterion request))
+                               (ref (map-some (first (:criteria facts)) clone)))
+            home (existing-home facts (ref (:id item)))
+            reviewer (check-verifier
+                       (ref (:reviewer request))
+                       (ref (map-some (live-review-by facts
+                                                      (ref (:reviewer request)))
+                                      (fn (live) (clone (:id live)))))
+                       (ref (:item-workers facts))
+                       (ref (:manager (:roadmap home))))
+            head (verdict-head (ref item)
+                               (ref (pull-request-of (ref (:pull-requests
+                                                            facts))
+                                                     (ref (:id item))))
+                               (ref (:head request))))
+    (let (verdict (approved-verdict (ref item)
+                                    reviewer request
+                                    (clone (:criterion-verdict (:next-ids
+                                                                 facts)))
+                                    head
+                                    (ref (:at stamp))))
+      (ok (->decided :changes (vec (change/insert (stored-record/criterion-verdict
+                                                    (clone verdict))))
+                     :events (vec (criterion-verified (ref item) (ref verdict)))
+                     :reply verdict)))))

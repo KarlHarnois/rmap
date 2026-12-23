@@ -1,19 +1,61 @@
 (module
-  "Declares the `pull_requests` table.")
+  "Declares the `pull_requests` table and turns each of its rows, with the design gate of its roadmap, into a pull request without its reviews, its review sessions and its design waivers.")
 
-(use ledger/core/pull-request-columns placed-pull-request
+(use ledger/core/columns cell)
+
+(use ledger/core/pull-request-columns ->placed-pull-request
+                                      placed-pull-request
                                       pull-request-columns
                                       pull-request-key-column)
 
-(use ledger/sqlite/stored-tables ->stored-table
-                                 stored-table)
+(use ledger/model/item-ids text->item-id text->roadmap-id)
+(use ledger/model/items text->timestamp)
+
+(use ledger/model/pull-requests ->design-terms ->head
+                                ->pull-request
+                                number->pr-number)
+
+(use ledger/names design-gate-names)
+(use ledger/sqlite/connection database-error)
+
+(use ledger/sqlite/named-cells int-named name-named
+                               text-named)
+
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->derived-column ->table table)
 
 (export pull-request-table)
 
 (type pull-request-table
-  (fn () (stored-table placed-pull-request)))
+  (fn () (table placed-pull-request)))
 
 (defn pull-request-table ()
-  (->stored-table :name (str "pull_requests")
-                  :key (vec (pull-request-key-column))
-                  :columns (pull-request-columns)))
+  (->table :stored (->stored-table :name (str "pull_requests")
+                                   :key (vec (pull-request-key-column))
+                                   :columns (pull-request-columns))
+           :derived (vec (->derived-column :name (str "design_review")
+                                           :expression (str "(SELECT roadmaps.design_review FROM roadmaps WHERE roadmaps.id = pull_requests.roadmap_id)")))
+           :order (str "number")
+           :row->record row->pull-request))
+
+(type row->pull-request
+  (fn ((ref (vec (pair string cell))))
+    (result placed-pull-request database-error)))
+
+(defn row->pull-request (cells)
+  (let-try (item (text-named cells "item_id")
+            roadmap (text-named cells "roadmap_id")
+            number (int-named cells "number")
+            head (text-named cells "head_sha")
+            opened-at (text-named cells "opened_at")
+            gate (name-named cells "design_review" design-gate-names))
+    (ok (->placed-pull-request
+          :roadmap-id (text->roadmap-id roadmap)
+          :pull-request (->pull-request :item (text->item-id item)
+                                        :pr-number (number->pr-number number)
+                                        :head (->head :sha head)
+                                        :opened-at (text->timestamp opened-at)
+                                        :reviews (vec)
+                                        :review-sessions (vec)
+                                        :design-terms (->design-terms :gate gate
+                                                                      :waivers (vec)))))))

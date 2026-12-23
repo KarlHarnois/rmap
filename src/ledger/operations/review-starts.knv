@@ -1,90 +1,82 @@
 (module
-  "Starts a reviewer session's live review session on a build's pull request, in one transaction with its event, and hands back the earlier reviews of that pull request with their findings and the dismissed reviews on its head. It never moves the item.")
+  "Declares the rows that starting a review reads, and decides from them whether a reviewer session may start one on a build's pull request. It hands back the earlier reviews of that pull request with their findings and the dismissed reviews on its head. It never moves the item.")
+
+(use ledger/core/decided ->decided change decided
+                         stored-record)
+
+(use ledger/core/facts facts)
+(use ledger/core/found-facts existing-item)
+(use ledger/core/head-dismissals dismissals-of)
+(use ledger/core/item-pull-requests pull-request-of)
+(use ledger/core/live-session-names check-name-free)
+(use ledger/core/read-set item-key rows session-rows)
+
+(use ledger/core/review-starts approved-review-start
+                               review-start-session)
+
+(use ledger/core/started-session-columns ->started-session)
+(use ledger/model/events event-stamp)
 
 (use ledger/model/pull-requests ->started-review
                                 review-start-request
                                 started-review)
 
-(use ledger/core/head-dismissals dismissals-of)
-
-(use ledger/core/review-starts approved-review-start
-                               review-start-session)
-
-(use ledger/core/snapshot existing)
+(use ledger/refusal refusal)
 (use ledger/review-events review-started)
-(use ledger/operations/pull-requests pull-request-for)
-(use ledger/operations/session-names check-stored-name-free)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
+(export decide-review-start review-start-reads)
 
-(use ledger/sqlite/live-sessions live-review-session)
+(type review-start-reads
+  (fn ((ref review-start-request))
+    (vec rows)))
 
-(use ledger/sqlite/sessions item-worker-sessions
-                            start-session)
+(defn review-start-reads (request)
+  (let (id (ref (:item request))
+        key (item-key/named (clone id)))
+    (vec (rows/item (clone key))
+         (rows/about-sessions (session-rows/live-review (clone key)))
+         (rows/about-sessions (session-rows/item-workers (clone id)))
+         (rows/about-sessions (session-rows/live-named (clone (:reviewer
+                                                                request))))
+         (rows/pull-request-of (clone id))
+         (rows/notices-around key))))
 
-(use ledger/sqlite/review-sessions store-review-kind)
-(use ledger/failure failure)
+(type decide-review-start
+  (fn ((ref facts)
+       (ref review-start-request)
+       (ref event-stamp))
+    (result (decided started-review) refusal)))
 
-(export start-review)
+(defn decide-review-start (facts request stamp)
+  (let (reviewer (ref (:reviewer request))
+        pull-request (pull-request-of (ref (:pull-requests facts))
+                                      (ref (:item request))))
+    (let-try (item (existing-item facts (ref (:item request)))
+              _ (approved-review-start
+                  (ref item)
+                  (ref (map-some (first (:review-sessions facts)) clone))
+                  (ref (:item-workers facts))
+                  reviewer
+                  (ref pull-request)
+                  (ref (head-of (ref pull-request))))
+              _ (check-name-free reviewer (ref (:live-sessions facts))))
+      (let (started (->started-session :item (clone (:id item))
+                                       :work (review-start-session reviewer
+                                                                   (ref (:at stamp)))
+                                       :review-kind (:kind request)))
+        (ok
+          (->decided :changes (vec (change/insert (stored-record/session (clone started))))
+                     :events (vec (review-started (ref item) (ref started)))
+                     :reply (->started-review :item item
+                                              :session (clone (:work started))
+                                              :earlier-reviews (reviews-of (ref pull-request))
+                                              :dismissals (dismissals-of (ref pull-request)))))))))
 
-(defn start-review (settings request)
-  (in-transaction settings
-    (fn (transaction)
-      (store-review-start transaction (ref request)))))
+(defn head-of (pull-request)
+  (map-some (clone pull-request)
+    (fn (present) (clone (:head present)))))
 
-(type store-review-start
-  (fn ((ref transaction) (ref review-start-request))
-    (result started-review failure)))
-
-(defn store-review-start (transaction request)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              item (existing (ref snapshot)
-                             (ref (:item request)))
-              live (live-review-session connection (ref (:id item)))
-              workers (item-worker-sessions connection (ref (:id item)))
-              pull-request (pull-request-for connection (ref (:id item)))
-              _ (approved-review-start (ref item)
-                                       (ref live)
-                                       (ref workers)
-                                       (ref (:reviewer request))
-                                       (ref pull-request)
-                                       (ref (pull-request-head pull-request)))
-              _ (check-stored-name-free connection
-                                        (ref (:reviewer request))))
-      (let (session (review-start-session (ref (:reviewer request))
-                                          (now transaction)))
-        (let-try (_ (start-session connection
-                                   (ref (:id item))
-                                   (ref session))
-                  _ (store-declared-kind connection
-                                         (ref (:id item))
-                                         (ref (:reviewer request))
-                                         (:kind request))
-                  _ (record transaction
-                            (review-started (ref item)
-                                            (ref session)
-                                            (:kind request))))
-          (ok (->started-review :item item
-                                :session session
-                                :earlier-reviews (pull-request-reviews (ref pull-request))
-                                :dismissals (dismissals-of (ref pull-request)))))))))
-
-(defn store-declared-kind (connection item reviewer kind)
-  (match kind
-    ((some declared)
-     (let-try (_ (store-review-kind connection item reviewer declared))
-       (ok (do))))
-    (none (ok (do)))))
-
-(defn pull-request-head (pull-request)
-  (match pull-request
-    ((some present) (some (clone (:head present))))
-    (none none)))
-
-(defn pull-request-reviews (pull-request)
+(defn reviews-of (pull-request)
   (match pull-request
     ((some present) (clone (:reviews present)))
     (none (vec))))

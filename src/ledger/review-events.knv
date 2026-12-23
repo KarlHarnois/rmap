@@ -1,27 +1,50 @@
 (module
-  "Describes what a review session adds to an event: the event of a review session starting and the event of the review, its findings, its rebuttals and the dismissals it accepted, recorded when it ends.")
+  "Declares the events of a review: its live session starting, and the review with its findings, its rebuttals, the dismissals it accepted and the stop it raised, recorded when that session ends.")
 
+(use collections/lists option->vec)
 (use json/value array int->json json object text->json)
+(use ledger/core/columns column)
+(use ledger/core/review-columns recorded-review-columns)
+
+(use ledger/core/started-session-columns review-kind-column
+                                         started-session)
+
+(use ledger/event-declaration ->event-additions
+                              ->event-declaration
+                              ->event-subject event-subject
+                              insert-event-with)
+
+(use ledger/item-events in-roadmap-of)
+(use ledger/json-values pr-number->json)
 (use ledger/model item)
-(use ledger/model/sessions session-end)
-
-(use ledger/model/events ->event-draft event-draft
-                         event-type)
-
-(use ledger/model/pull-requests pull-request review)
 (use ledger/model/decisions decision decision-id-of)
-(use ledger/stop-events with-raised-stop)
-(use ledger/names case-name review-kind-names verdict-names)
-
-(use ledger/changes copy-change inserted
-                    payload-with-changes)
-
-(use ledger/json-values head->json id->json pr-number->json)
+(use ledger/model/events event-draft event-type)
+(use ledger/model/findings finding)
+(use ledger/model/pull-requests pull-request review)
+(use ledger/model/sessions session-end)
 
 (use ledger/session-events ended-session-columns
                            started-session-column-changes)
 
+(use ledger/stop-events with-raised-stop)
+
 (export item-reviewed review-started)
+
+(type review-started
+  (fn ((ref item) (ref started-session))
+    event-draft))
+
+(defn review-started (item started)
+  (in-roadmap-of
+    item
+    (insert-event-with
+      (ref (->event-declaration :type event-type/review-started
+                                :subject started-subject
+                                :columns (declared-kind-columns started)
+                                :context (vec)))
+      started
+      (->event-additions :changes (started-session-column-changes (ref (:work started)))
+                         :context (vec)))))
 
 (type item-reviewed
   (fn ((ref item)
@@ -32,55 +55,45 @@
     event-draft))
 
 (defn item-reviewed (item review end pull-request raised)
-  (let (changes (review-columns review))
-    (for-each (ended-session-columns end)
-      (fn (change)
-        (push! changes (copy-change change))))
-    (->event-draft :roadmap-id (some (clone (:roadmap-id item)))
-                   :item-id (some (clone (:id item)))
-                   :decision-id (map-some (clone raised)
-                                  (fn (decision)
-                                    (clone (decision-id-of decision))))
-                   :type event-type/item-reviewed
-                   :payload (payload-with-changes (ref changes)
-                                                  (with-raised-stop (review-context
-                                                                      review
-                                                                      pull-request)
-                                                                    raised)))))
+  (assoc (in-roadmap-of
+           item
+           (insert-event-with
+             (ref (->event-declaration :type event-type/item-reviewed
+                                       :subject reviewed-subject
+                                       :columns (recorded-review-columns)
+                                       :context (vec)))
+             review
+             (->event-additions :changes (ended-session-columns end)
+                                :context (with-raised-stop
+                                           (review-context review pull-request)
+                                           raised))))
+         :decision-id (map-some (clone raised)
+                        (fn (decision)
+                          (clone (decision-id-of decision))))))
 
-(defn review-started (item session kind)
-  (->event-draft :roadmap-id (some (clone (:roadmap-id item)))
-                 :item-id (some (clone (:id item)))
-                 :decision-id none
-                 :type event-type/review-started
-                 :payload (payload-with-changes
-                            (ref (review-start-columns session kind))
-                            (vec))))
+(type started-subject
+  (fn ((ref started-session)) event-subject))
 
-(defn review-start-columns (session kind)
-  (let (changes (started-session-column-changes session))
-    (match kind
-      ((some declared)
-       (push! changes (review-kind-column declared)))
-      (none (do)))
-    changes))
+(defn started-subject (started)
+  (->event-subject :roadmap-id none
+                   :item-id (some (clone (:item started)))
+                   :decision-id none))
 
-(defn review-kind-column (kind)
-  (inserted "review_kind"
-            (text->json (case-name review-kind-names kind))))
+(type declared-kind-columns
+  (fn ((ref started-session))
+    (vec (column started-session))))
 
-(defn review-columns (review)
-  (vec (inserted "item_id"
-                 (id->json (ref (:item review))))
-       (inserted "session_id"
-                 (int->json (:value (:session-id review))))
-       (review-kind-column (:kind review))
-       (inserted "head_sha"
-                 (head->json (ref (:head review))))
-       (inserted "verdict"
-                 (text->json (case-name verdict-names (:verdict review))))
-       (inserted "created_at"
-                 (text->json (as-str (:value (:created-at review)))))))
+(defn declared-kind-columns (started)
+  (option->vec (map-some (:review-kind started)
+                 (fn (_) (review-kind-column)))))
+
+(type reviewed-subject
+  (fn ((ref review)) event-subject))
+
+(defn reviewed-subject (review)
+  (->event-subject :roadmap-id none
+                   :item-id (some (clone (:item review)))
+                   :decision-id none))
 
 (type review-context
   (fn ((ref review) (ref pull-request))
@@ -95,14 +108,18 @@
              (array (collect (map (iter (:findings review))
                                (fn (finding)
                                  (int->json (:value (:id finding))))))))
-       (pair (str "rebuttals") (rebuttals->json review))
+       (pair (str "rebuttals")
+             (rebuttals->json (ref (:findings review))))
        (pair (str "accepted_dismissals")
              (array (collect (map (iter (:accepted-dismissals review))
                                (fn (id) (int->json (:value id)))))))))
 
-(defn rebuttals->json (review)
+(type rebuttals->json
+  (fn ((ref (vec finding))) json))
+
+(defn rebuttals->json (findings)
   (let (rebuttals (vec))
-    (for-each (:findings review)
+    (for-each findings
       (fn (finding)
         (match (:rebuttal finding)
           ((some rebuttal)

@@ -1,0 +1,58 @@
+(module
+  "Declares the `verdict_carries` table, turns each of its rows into a carry of a build's verdicts from one head to the next, and selects them.")
+
+(use ledger/core/carry-columns carry-columns
+                               carry-key-column)
+
+(use ledger/core/columns cell)
+(use ledger/model/carries ->carry carry)
+(use ledger/model/item-ids text->item-id)
+(use ledger/model/items text->timestamp)
+(use ledger/model/pull-requests ->head number->carry-id)
+(use ledger/model/references text->command-actor)
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/named-cells int-named text-named)
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->table select-rows table)
+
+(export all-carries carry-table)
+
+(type all-carries
+  (fn ((ref connection))
+    (result (vec carry) database-error)))
+
+(defn all-carries (connection)
+  (select-rows connection
+               (ref (carry-table))
+               "1 = 1"
+               (ref (vec))))
+
+(type carry-table (fn () (table carry)))
+
+(defn carry-table ()
+  (->table :stored (->stored-table :name (str "verdict_carries")
+                                   :key (vec (carry-key-column))
+                                   :columns (carry-columns))
+           :derived (vec)
+           :order (str "id")
+           :row->record row->carry))
+
+(type row->carry
+  (fn ((ref (vec (pair string cell))))
+    (result carry database-error)))
+
+(defn row->carry (cells)
+  (let-try (id (int-named cells "id")
+            item (text-named cells "item_id")
+            from (text-named cells "from_head")
+            to (text-named cells "to_head")
+            reason (text-named cells "reason")
+            actor (text-named cells "actor")
+            created-at (text-named cells "created_at"))
+    (ok (->carry :id (number->carry-id id)
+                 :item (text->item-id item)
+                 :from (->head :sha from)
+                 :to (->head :sha to)
+                 :reason reason
+                 :actor (text->command-actor actor)
+                 :created-at (text->timestamp created-at)))))

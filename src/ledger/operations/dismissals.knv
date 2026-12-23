@@ -1,80 +1,96 @@
 (module
-  "Records the roadmap manager's dismissal of a review on a build's pull request, in one transaction with its event. It never moves the item.")
+  "Declares the rows that dismissing a review reads, and decides from them whether the roadmap's manager or the user may dismiss it. It never moves the item.")
 
-(use ledger/model/dismissals dismissal-request)
+(use ledger/core/action-names authority-of)
+
+(use ledger/core/decided ->decided ->edit change decided
+                         edited-record)
 
 (use ledger/core/dismissals approved-dismissal
                             check-dismissal-in-review
-                            dismissal-authority dismissal-of
-                            dismissed)
+                            dismissal-of dismissed)
 
-(use ledger/core/item-pull-requests present-pull-request)
-(use ledger/core/snapshot existing)
-(use ledger/core/action-names user-actor?)
-(use ledger/dismissal-events review-dismissed)
-(use ledger/operations/pull-requests pull-request-for)
-(use ledger/operations/managers manager-of)
+(use ledger/core/facts facts)
+(use ledger/core/found-facts existing-home existing-item)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
+(use ledger/core/item-pull-requests present-pull-request
+                                    pull-request-of)
 
-(use ledger/sqlite/reviews reviews-in)
-(use ledger/sqlite/sessions item-worker-sessions)
-(use ledger/sqlite/connection database-failure)
-(use ledger/failure failure)
+(use ledger/core/pull-request-edits with-changed-review)
 (use ledger/core/pull-request-views pull-request-view-of)
+
+(use ledger/core/read-set item-key review-rows rows
+                          session-rows)
+
+(use ledger/dismissal-events review-dismissed)
+(use ledger/model/dismissals dismissal-request)
+(use ledger/model/events event-stamp)
 
 (use ledger/model/pull-request-changes ->changed-review
                                        changed-review)
 
-(use ledger/sqlite/item-filter item-filter)
-(use ledger/sqlite/review-writes dismiss-review)
+(use ledger/model/pull-requests pull-request review)
+(use ledger/refusal refusal)
 
-(export dismiss)
+(export decide-dismissal dismissal-reads)
 
-(defn dismiss (settings request)
-  (in-transaction settings
-    (fn (transaction)
-      (store-dismissal transaction (ref request)))))
+(type dismissal-reads
+  (fn ((ref dismissal-request))
+    (vec rows)))
 
-(type store-dismissal
-  (fn ((ref transaction) (ref dismissal-request))
-    (result changed-review failure)))
+(defn dismissal-reads (request)
+  (let (id (ref (:item request))
+        key (item-key/named (clone id)))
+    (vec (rows/item (clone key))
+         (rows/item-home (clone key))
+         (rows/pull-request-of (clone id))
+         (rows/about-reviews (review-rows/review (clone (:review request))))
+         (rows/about-sessions (session-rows/item-workers (clone id)))
+         (rows/notices-around key))))
 
-(defn store-dismissal (transaction request)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              item (existing (ref snapshot)
-                             (ref (:item request)))
-              before (pull-request-for connection (ref (:id item)))
-              _ (present-pull-request (ref item) (ref before))
-              reviews (reviews-in connection item-filter/every-item)
-              workers (item-worker-sessions connection (ref (:id item)))
-              manager (manager-of (ref snapshot) (ref item))
-              review (approved-dismissal request
-                                         (ref reviews)
-                                         (ref workers)
-                                         (ref manager)
-                                         (authority-of transaction))
-              _ (check-dismissal-in-review (ref item)))
-      (let (dismissal (dismissal-of request (now transaction))
-            after (dismissed review (ref dismissal)))
-        (let-try (_ (dismiss-review connection
-                                    (ref (:id after))
-                                    (ref dismissal))
-                  updated (pull-request-for connection (ref (:id item)))
-                  pull-request (ok-or updated
-                                      (failure/database (database-failure (str "the pull request is gone"))))
-                  _ (record transaction
-                            (review-dismissed (ref item)
-                                              (ref after)
-                                              (ref dismissal)
-                                              (ref pull-request))))
-          (ok (->changed-review :review after
-                                :pull-request (pull-request-view-of (ref pull-request))
-                                :raised-stop none)))))))
+(type decide-dismissal
+  (fn ((ref facts)
+       (ref dismissal-request)
+       (ref event-stamp))
+    (result (decided changed-review) refusal)))
 
-(defn authority-of (transaction)
-  (if (user-actor? (ref (:actor (:stamp transaction))))
-    dismissal-authority/user dismissal-authority/manager))
+(defn decide-dismissal (facts request stamp)
+  (let-try (item (existing-item facts (ref (:item request)))
+            before (present-pull-request (ref item)
+                                         (ref (pull-request-of
+                                                (ref (:pull-requests facts))
+                                                (ref (:id item)))))
+            home (existing-home facts (ref (:id item)))
+            review (approved-dismissal request
+                                       (ref (dismissable-reviews (ref before)
+                                                                 (ref (:reviews facts))))
+                                       (ref (:item-workers facts))
+                                       (ref (:manager (:roadmap home)))
+                                       (authority-of (ref (:actor stamp))))
+            _ (check-dismissal-in-review (ref item)))
+    (let (after (dismissed (clone review)
+                           (ref (dismissal-of request (clone (:at stamp)))))
+          left (with-changed-review before (ref after)))
+      (ok (->decided
+            :changes (vec (change/update (edited-record/review (->edit
+                                                                 :before review
+                                                                 :after (clone after)))))
+            :events (vec (review-dismissed (ref item)
+                                           (ref after)
+                                           (ref left)))
+            :reply (->changed-review :review after
+                                     :pull-request (pull-request-view-of (ref left))
+                                     :raised-stop none))))))
+
+(type dismissable-reviews
+  (fn ((ref pull-request) (ref (vec review)))
+    (vec review)))
+
+(defn dismissable-reviews (pull-request named)
+  (let (reviews (clone (:reviews pull-request)))
+    (for-each named
+      (fn (review)
+        (when (not= (ref (:item review))
+                    (ref (:item pull-request)))
+          (push! reviews (clone review)))))
+    reviews))

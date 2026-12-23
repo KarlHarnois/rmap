@@ -1,0 +1,103 @@
+(module
+  "Declares the `criterion_verdicts` table, turns each of its rows, with the name of the reviewer session that gave it and the item of its criterion, into a verdict, and selects them.")
+
+(use collections/lists joined)
+(use ledger/core/columns cell)
+
+(use ledger/core/criterion-verdict-columns criterion-verdict-columns
+                                           criterion-verdict-key-column)
+
+(use ledger/model/criteria ->criterion-verdict
+                           criterion-verdict
+                           number->criterion-verdict-id)
+
+(use ledger/model/item-criteria number->criterion-id)
+
+(use ledger/model/item-ids item-id text->item-id
+                           text->session)
+
+(use ledger/model/items text->timestamp)
+(use ledger/model/pull-requests ->head)
+(use ledger/model/sessions number->session-id)
+(use ledger/names criterion-result-names)
+
+(use ledger/sqlite/carry-cells carried-verdict-named
+                               carry-derived-columns)
+
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/item-filter item-condition item-filter)
+
+(use ledger/sqlite/named-cells int-named name-named
+                               optional-text-named
+                               text-named)
+
+(use ledger/sqlite/stored-tables ->stored-table)
+
+(use ledger/sqlite/tables ->derived-column ->table
+                          select-rows table)
+
+(export criterion-verdict-table criterion-verdicts-for
+        criterion-verdicts-in)
+
+(type criterion-verdicts-for
+  (fn ((ref connection) (ref item-id))
+    (result (vec criterion-verdict) database-error)))
+
+(defn criterion-verdicts-for (connection id)
+  (criterion-verdicts-in connection
+                         (item-filter/named-items (vec (clone id)))))
+
+(type criterion-verdicts-in
+  (fn ((ref connection) item-filter)
+    (result (vec criterion-verdict) database-error)))
+
+(defn criterion-verdicts-in (connection filter)
+  (select-rows connection
+               (ref (criterion-verdict-table))
+               (as-str (str
+                         "criterion_id IN (SELECT id FROM item_criteria WHERE "
+                         (item-condition (ref filter) "item_id")
+                         ")"))
+               (ref (vec))))
+
+(type criterion-verdict-table
+  (fn () (table criterion-verdict)))
+
+(defn criterion-verdict-table ()
+  (->table :stored (->stored-table :name (str "criterion_verdicts")
+                                   :key (vec (criterion-verdict-key-column))
+                                   :columns (criterion-verdict-columns))
+           :derived (joined (carry-derived-columns "criterion_verdicts")
+                            (vec (->derived-column :name (str "item_id")
+                                                   :expression (str "(SELECT item_criteria.item_id FROM item_criteria WHERE item_criteria.id = criterion_verdicts.criterion_id)"))
+                                 (->derived-column :name (str "reviewer")
+                                                   :expression (str "(SELECT sessions.name FROM sessions WHERE sessions.id = criterion_verdicts.reviewer_session_id)"))))
+           :order (str "id")
+           :row->record row->criterion-verdict))
+
+(type row->criterion-verdict
+  (fn ((ref (vec (pair string cell))))
+    (result criterion-verdict database-error)))
+
+(defn row->criterion-verdict (cells)
+  (let-try (id (int-named cells "id")
+            item (text-named cells "item_id")
+            criterion (int-named cells "criterion_id")
+            verdict (name-named cells "verdict" criterion-result-names)
+            note (optional-text-named cells "note")
+            session-id (int-named cells "reviewer_session_id")
+            reviewer (text-named cells "reviewer")
+            head (optional-text-named cells "head")
+            created-at (text-named cells "created_at")
+            carried (carried-verdict-named cells))
+    (ok (->criterion-verdict :id (number->criterion-verdict-id id)
+                             :item (text->item-id item)
+                             :criterion (number->criterion-id criterion)
+                             :verdict verdict
+                             :note note
+                             :session-id (number->session-id session-id)
+                             :reviewer (text->session reviewer)
+                             :head (map-some head
+                                     (fn (sha) (->head :sha sha)))
+                             :created-at (text->timestamp created-at)
+                             :carried carried))))

@@ -1,7 +1,7 @@
 (module
-  "Builds the SQL filter that keeps the work and fix sessions of the `sessions` table, reads the one of an item that ended last, with its branch and base, and reads when the last one on each item started.")
+  "Builds the SQL filter that keeps the work and fix sessions of the `sessions` table, lists the names of the ones of an item, reads the one that ended last, with its branch and base, and reads when the last one on each item started.")
 
-(use ledger/model item-id session-kind)
+(use ledger/model item-id session session-kind)
 (use ledger/names case-name session-kind-names)
 
 (use ledger/model/sessions ->ended-worker ->worker-start
@@ -22,15 +22,23 @@
 
 (use ledger/sqlite/item-filter item-condition item-filter)
 
-(export last-ended-worker-session last-worker-starts-in
-        worker-kind-filter)
+(export item-worker-sessions last-ended-worker-session
+        last-worker-starts-in worker-kind-filter)
 
-(defn worker-kind-filter (kind-column)
-  (str kind-column " IN ('"
-       (case-name session-kind-names session-kind/work)
-       "', '"
-       (case-name session-kind-names session-kind/fix)
-       "')"))
+(type item-worker-sessions
+  (fn ((ref connection) (ref item-id))
+    (result (vec session) database-error)))
+
+(defn item-worker-sessions (connection item)
+  (let-try (rows (query connection
+                        (as-str (str "SELECT name FROM sessions WHERE item_id = ?1 AND "
+                                     (worker-kind-filter "kind")
+                                     " ORDER BY id"))
+                        (ref (vec (text->sql (as-str (:value item))))))
+            names (rows->values (ref rows)
+                    (fn (row) (text-cell row 0))))
+    (ok (collect (map (iter names)
+                   (fn (name) (text->session (clone name))))))))
 
 (type last-ended-worker-session
   (fn ((ref connection) (ref item-id))
@@ -52,6 +60,13 @@
                         (as-str (last-worker-starts-query filter))
                         (ref (vec))))
     (rows->values (ref rows) row->worker-start)))
+
+(defn worker-kind-filter (kind-column)
+  (str kind-column " IN ('"
+       (case-name session-kind-names session-kind/work)
+       "', '"
+       (case-name session-kind-names session-kind/fix)
+       "')"))
 
 (defn last-ended-worker-query ()
   (str "SELECT name, branch, base FROM sessions WHERE item_id = ?1 AND "

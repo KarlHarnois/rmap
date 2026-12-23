@@ -5,15 +5,17 @@
 (use ledger/core/surrounding-rows surrounding-rows)
 
 (use ledger/core/read-set fresh-id-rows item-key
-                          notified-rows roadmap-rows rows
+                          notified-rows review-rows rows
                           session-rows)
+
+(use ledger/core/roadmap-tables roadmap-tables)
 
 (use ledger/core/table-groups decision-tables
                               fix-request-tables item-tables
                               item-view-tables names
                               notice-tables proposal-tables
                               pull-request-tables
-                              report-tables
+                              report-tables review-tables
                               scoped-session-tables
                               surrounding-item-tables
                               taken-id-tables
@@ -62,10 +64,24 @@
     ((rows/about-notified wanted) (notified-tables wanted))
     ((rows/about-sessions wanted) (session-tables wanted))
     ((rows/about-fresh-ids wanted) (fresh-id-tables wanted))
-    ((rows/criterion-verdicts _) (verdict-tables))
+    ((rows/about-reviews wanted) (review-row-tables wanted))
     ((rows/external-blocker _)
      (names (vec "external_blockers")))
     ((rows/dep-chain _) (names (vec "deps" "items")))))
+
+(type review-row-tables
+  (fn ((ref review-rows)) (vec string)))
+
+(defn review-row-tables (wanted)
+  (match wanted
+    ((review-rows/review _) (review-tables))
+    ((review-rows/criterion _) (names (vec "item_criteria")))
+    ((review-rows/verdicts-on _) (verdict-tables))
+    ((review-rows/pull-request-holding _) (pull-request-tables))
+    ((review-rows/proposals-beside _)
+     (-> (proposal-tables)
+         (joined (item-tables))
+         (joined (review-tables))))))
 
 (type session-tables
   (fn ((ref session-rows)) (vec string)))
@@ -76,7 +92,8 @@
       ((session-rows/live-worker key) (keyed key sessions))
       ((session-rows/live-review key) (keyed key sessions))
       ((session-rows/live-named _) sessions)
-      ((session-rows/last-ended-worker _) sessions))))
+      ((session-rows/last-ended-worker _) sessions)
+      ((session-rows/item-workers _) sessions))))
 
 (type fresh-id-tables
   (fn ((ref fresh-id-rows)) (vec string)))
@@ -86,26 +103,8 @@
     ((fresh-id-rows/for-proposals-of _) (taken-id-tables))
     ((fresh-id-rows/for-options _)
      (names (vec "decision_options")))
-    (fresh-id-rows/next-report (names (vec "sqlite_sequence")))
+    (fresh-id-rows/next-ids (names (vec "sqlite_sequence")))
     (fresh-id-rows/next-criterion (names (vec "sqlite_sequence")))))
-
-(type roadmap-tables
-  (fn ((ref roadmap-rows)) (vec string)))
-
-(defn roadmap-tables (wanted)
-  (joined (names (vec "roadmaps"))
-          (match wanted
-            (roadmap-rows/every-roadmap (vec))
-            ((roadmap-rows/holding _) (vec))
-            ((roadmap-rows/unread-deliveries _)
-             (joined (decision-tables)
-                     (names (vec "rulings" "items"))))
-            ((roadmap-rows/sent-notices _)
-             (names (vec "item_notices" "items"
-                         "decision_notices" "decisions")))
-            ((roadmap-rows/noticed-lines _) (notice-tables))
-            ((roadmap-rows/unfinished-work _)
-             (joined (decision-tables) (surrounding-item-tables))))))
 
 (type notified-tables
   (fn ((ref notified-rows)) (vec string)))
@@ -136,12 +135,11 @@
     (vec string)))
 
 (defn keyed (key tables)
-  (match key
-    ((item-key/named _) tables)
-    ((item-key/of-report _) (joined tables (report-tables)))
-    ((item-key/raising _)
-     (joined tables (names (vec "decisions"))))
-    ((item-key/of-session _)
-     (joined tables (names (vec "sessions"))))
-    ((item-key/of-live-session _)
-     (joined tables (names (vec "sessions"))))))
+  (joined tables
+          (match key
+            ((item-key/named _) (vec))
+            ((item-key/of-report _) (report-tables))
+            ((item-key/raising _) (names (vec "decisions")))
+            ((item-key/of-finding _) (review-tables))
+            ((item-key/of-session _) (names (vec "sessions")))
+            ((item-key/of-live-session _) (names (vec "sessions"))))))
