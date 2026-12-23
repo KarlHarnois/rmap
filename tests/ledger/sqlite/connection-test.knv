@@ -1,6 +1,18 @@
-(use ledger/sqlite/connection open open-existing)
+(use ledger/sqlite/connection open open-existing query
+                              run-batch without-waiting)
+
+(use ledger/sqlite/rows int-cell single-row)
 (use files/presence file-presence file-presence-at)
+(use support/import-ledgers file-bytes)
+(use support/ledger-sql run-sql)
 (use support/scratch scratch-database)
+
+(def synchronous-normal 1)
+
+(defn number-read (connection sql)
+  (let (rows (unwrap-ok (query connection sql (ref (vec))))
+        row (unwrap-ok (single-row (ref rows))))
+    (unwrap-ok (int-cell row 0))))
 
 (deftest opening-a-missing-database-as-existing-fails
   (assert (err? (open-existing (as-str (scratch-database "open-missing"))))))
@@ -15,3 +27,48 @@
   (let (database (scratch-database "open-existing"))
     (assert (ok? (open (as-str database))))
     (assert (ok? (open-existing (as-str database))))))
+
+(deftest an-opened-database-has-synchronous-normal
+  (let (database (scratch-database "open-synchronous")
+        connection (unwrap-ok (open (as-str database))))
+    (assert (= (number-read (ref connection) "PRAGMA synchronous")
+               synchronous-normal))))
+
+(deftest a-database-opened-as-existing-has-synchronous-normal
+  (let (database (scratch-database "open-existing-synchronous"))
+    (assert (ok? (open (as-str database))))
+    (let (connection (unwrap-ok (open-existing (as-str database))))
+      (assert (= (number-read (ref connection) "PRAGMA synchronous")
+                 synchronous-normal)))))
+
+(deftest closing-the-last-connection-keeps-the-changes-in-the-log
+  (let (database (scratch-database "close-keeps-log"))
+    (run-sql (clone database) "CREATE TABLE notes (id INTEGER)")
+    (let (before (file-bytes (as-str database)))
+      (run-sql (clone database) "INSERT INTO notes VALUES (7)")
+      (assert (= (file-bytes (as-str database)) before))
+      (assert (= (number-read (ref (unwrap-ok (open-existing (as-str
+                                                               database))))
+                              "SELECT id FROM notes")
+                 7)))))
+
+(deftest work-without-waiting-has-no-busy-timeout-and-restores-it
+  (let (connection (unwrap-ok (open (as-str (scratch-database "no-wait"))))
+        before (number-read (ref connection) "PRAGMA busy_timeout"))
+    (assert (> before 0))
+    (assert (= (unwrap-ok (without-waiting (ref connection)
+                            (fn (unwaiting)
+                              (ok (number-read unwaiting
+                                               "PRAGMA busy_timeout")))))
+               0))
+    (assert (= (number-read (ref connection) "PRAGMA busy_timeout")
+               before))))
+
+(deftest failed-work-without-waiting-restores-the-busy-timeout
+  (let (connection (unwrap-ok (open (as-str (scratch-database
+                                              "no-wait-failed"))))
+        before (number-read (ref connection) "PRAGMA busy_timeout"))
+    (assert (err? (without-waiting (ref connection)
+                    (fn (unwaiting) (run-batch unwaiting "NOT SQL")))))
+    (assert (= (number-read (ref connection) "PRAGMA busy_timeout")
+               before))))

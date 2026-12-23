@@ -1,0 +1,34 @@
+(use ledger/sqlite/connection open run-batch)
+
+(use ledger/sqlite/transactions begin-read finish
+                                in-write-transaction)
+
+(use support/ledger-logs log-size long-write notes-database)
+
+(def lone-writes 300)
+
+(def bounded-log-bytes 5000000)
+
+(defn write-alone (database)
+  (let (connection (unwrap-ok (open (as-str database))))
+    (unwrap-ok (in-write-transaction (ref connection)
+                 (fn (locked)
+                   (run-batch locked
+                              "INSERT INTO notes VALUES (zeroblob(40000))"))))))
+
+(deftest the-log-stays-bounded-over-many-lone-writes
+  (let (database (notes-database "lone-writes"))
+    (for-each (range 0 lone-writes)
+      (fn (_)
+        (write-alone (ref database))
+        (assert (< (log-size (ref database)) bounded-log-bytes))))))
+
+(deftest a-read-leaves-a-long-log-as-it-is
+  (let (database (notes-database "read-keeps-log")
+        connection (unwrap-ok (open (as-str database))))
+    (unwrap-ok (run-batch (ref connection) long-write))
+    (let (before (log-size (ref database)))
+      (unwrap-ok (begin-read (ref connection)))
+      (let (outcome (run-batch (ref connection) "SELECT count(*) FROM notes"))
+        (assert (ok? (finish (ref connection) outcome))))
+      (assert (= (log-size (ref database)) before)))))
