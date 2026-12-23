@@ -1,9 +1,10 @@
 (module
-  "Runs a write on a ledger whose snapshot was loaded before it, brings that snapshot up to date after it, and shares both to record each started item the write newly holds and to clear the notices whose lines in rmap next the write changed.")
+  "Runs a write on a ledger whose snapshot was loaded before it, brings that snapshot up to date after it, and shares both to record each started item the write newly holds. Clears the notices whose lines in rmap next the write changed, looking only at the notices its scope names.")
 
-(use ledger/model snapshot timestamp)
-(use ledger/sqlite/connection connection)
+(use ledger/core/next next-entry)
+(use ledger/core/notice-lines notice-line notice-subject)
 (use ledger/failure failure)
+(use ledger/model item-id snapshot timestamp)
 
 (use ledger/operations/notice-resets clear-moved-notices
                                      noticed-lines)
@@ -12,22 +13,63 @@
 (use ledger/operations/held-start-records record-held-starts)
 (use ledger/operations/snapshot-refresh refreshed-snapshot)
 
-(export with-write-effects)
+(use ledger/shell/noticed-lines entries-about
+                                noticed-lines-around)
+
+(use ledger/sqlite/connection connection)
+
+(export ->write-frame notice-scope with-write-effects)
+
+(defenum notice-scope
+  every-notice
+  (around-items (vec item-id)))
+
+(defstruct write-frame
+  :at timestamp
+  :noticed notice-scope)
 
 (type with-write-effects
   (where (a)
     (fn ((ref connection)
          (ref snapshot)
-         (ref timestamp)
+         (ref write-frame)
          (fn () (result a failure)))
       (result a failure))))
 
-(defn with-write-effects (connection before at work)
-  (let-try (noticed (noticed-lines connection before at)
+(defn with-write-effects (connection before frame work)
+  (let-try (noticed (lines-before connection before frame)
             outcome (work)
             after (refreshed-snapshot connection before)
-            _ (record-held-starts connection before (ref after) at)
+            _ (record-held-starts connection before
+                                  (ref after)
+                                  (ref (:at frame)))
             _ (clear-moved-notices connection (ref noticed)
-                (fn (_)
-                  (every-next-entry connection (ref after) at))))
+                (fn (subjects)
+                  (entries-after connection (ref after) frame subjects))))
     (ok outcome)))
+
+(type lines-before
+  (fn ((ref connection)
+       (ref snapshot)
+       (ref write-frame))
+    (result (vec notice-line) failure)))
+
+(defn lines-before (connection before frame)
+  (let (at (ref (:at frame)))
+    (match (:noticed frame)
+      (every-notice (noticed-lines connection before at))
+      ((around-items items)
+       (noticed-lines-around connection items (ref (vec)) at)))))
+
+(type entries-after
+  (fn ((ref connection)
+       (ref snapshot)
+       (ref write-frame)
+       (ref (vec notice-subject)))
+    (result (vec next-entry) failure)))
+
+(defn entries-after (connection after frame subjects)
+  (let (at (ref (:at frame)))
+    (match (:noticed frame)
+      (every-notice (every-next-entry connection after at))
+      ((around-items _) (entries-about connection subjects at)))))

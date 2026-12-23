@@ -1,5 +1,5 @@
 (module
-  "Edits an item and records the change in one transaction.")
+  "Edits an item and records the change in one transaction. Only a new epic or new criteria can change a line of rmap next, so every other edit leaves each notice as it stands.")
 
 (use ledger/model item item-id)
 
@@ -13,11 +13,13 @@
 (use ledger/operations/criteria with-written-criteria)
 (use ledger/operations/parent-moves check-parent-move)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction record
-                                   resolved-settings
-                                   transaction)
+(use ledger/operations/transaction begun current-snapshot
+                                   record resolved-settings
+                                   run-whole transaction)
 
+(use ledger/operations/write-effects notice-scope)
+(use ledger/model/field-changes field-change)
+(use ledger/sqlite/connection begin)
 (use ledger/core/snapshot existing)
 (use ledger/events edit-changes item-edited)
 (use ledger/failure failure)
@@ -31,11 +33,33 @@
 (defn edit-item (settings id edit)
   (let (description (description-edit-of (ref (:description edit)))
         criteria (criteria-edit-of (ref (:criteria edit))))
-    (in-transaction settings
-      (fn (transaction)
-        (apply-edit-in transaction
-                       (ref id)
-                       edit description criteria)))))
+    (let-try (connection (begun settings begin))
+      (run-whole settings connection (changed-notices (ref id) (ref edit))
+        (fn (transaction)
+          (apply-edit-in transaction
+                         (ref id)
+                         edit description criteria))))))
+
+(type changed-notices
+  (fn ((ref item-id) (ref item-edit))
+    notice-scope))
+
+(defn changed-notices (id edit)
+  (notice-scope/around-items
+    (match (:parent edit)
+      ((field-change/set-to epic) (vec (clone id) (clone epic)))
+      (field-change/clear (vec (clone id)))
+      (field-change/keep (with-new-criteria id (ref (:criteria edit)))))))
+
+(type with-new-criteria
+  (fn ((ref item-id)
+       (ref (option (vec string))))
+    (vec item-id)))
+
+(defn with-new-criteria (id criteria)
+  (match criteria
+    ((some _) (vec (clone id)))
+    (none (vec))))
 
 (defn description-edit-of (description)
   (match description
