@@ -1,11 +1,12 @@
-(use json/value copy-of field json->entries json->text
-                null?)
+(use json/value copy-of field json->entries json->source
+                json->text null?)
 
 (use ledger/model ->timestamp kind status)
-(use ledger/model/events event-type)
+(use ledger/model/events event-draft event-type)
 
 (use ledger/external-blocker-events external-blocker-added
-                                    external-blocker-cleared)
+                                    external-blocker-cleared
+                                    external-blocker-rechecked)
 
 (use support/items external-blocker-on work-item)
 (use support/references actor-of)
@@ -32,6 +33,14 @@
       unwrap
       (field which)
       unwrap))
+
+(type source-of (fn (event-draft) string))
+
+(defn source-of (draft)
+  (json->source (ref (:payload draft))))
+
+(defn noon ()
+  (->timestamp :value (str "2026-01-02T00:00:00Z")))
 
 (deftest an-added-blocker-records-every-column
   (let (draft (external-blocker-added (ref (owner))
@@ -85,3 +94,35 @@
         payload (copy-of (ref (:payload draft))))
     (assert (= (columns payload)
                (vec (str "cleared_at") (str "cleared_by"))))))
+
+(deftest an-added-blocker-records-the-payload-the-ledger-holds
+  (assert (= (source-of (external-blocker-added (ref (owner))
+                                                (ref (blocker))))
+             "{\"changes\":{\"check_after\":{\"new\":\"2026-01-01T00:00:00Z\",\"old\":null},\"checked_by\":{\"new\":\"manager\",\"old\":null},\"clear_note\":{\"new\":null,\"old\":null},\"cleared_at\":{\"new\":null,\"old\":null},\"cleared_by\":{\"new\":null,\"old\":null},\"created_at\":{\"new\":\"2026-01-01T00:00:00Z\",\"old\":null},\"created_by\":{\"new\":\"manager\",\"old\":null},\"id\":{\"new\":\"rm-x1\",\"old\":null},\"item_id\":{\"new\":\"rm-0001\",\"old\":null},\"text\":{\"new\":\"the release\",\"old\":null}}}")))
+
+(deftest a-cleared-blocker-records-the-payload-the-ledger-holds
+  (let (after (assoc (blocker)
+                     :cleared-at (some (noon))
+                     :cleared-by (some (actor-of "manager"))
+                     :clear-note (some (str "shipped"))))
+    (assert (= (source-of (external-blocker-cleared (ref (owner))
+                                                    (ref (blocker))
+                                                    (ref after)))
+               "{\"changes\":{\"clear_note\":{\"new\":\"shipped\",\"old\":null},\"cleared_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null},\"cleared_by\":{\"new\":\"manager\",\"old\":null}}}"))))
+
+(deftest a-rechecked-blocker-records-its-old-and-new-check-time
+  (let (draft (external-blocker-rechecked (ref (owner))
+                                          (ref (blocker))
+                                          (ref (assoc (blocker)
+                                                      :check-after (noon)))))
+    (assert (= (:type draft) event-type/external-blocker-rechecked))
+    (assert (= (:item-id draft)
+               (some (clone (:item (blocker))))))
+    (assert (= (source-of draft)
+               "{\"changes\":{\"check_after\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":\"2026-01-01T00:00:00Z\"}}}"))))
+
+(deftest a-recheck-to-the-same-time-still-records-it
+  (assert (= (source-of (external-blocker-rechecked (ref (owner))
+                                                    (ref (blocker))
+                                                    (ref (blocker))))
+             "{\"changes\":{\"check_after\":{\"new\":\"2026-01-01T00:00:00Z\",\"old\":\"2026-01-01T00:00:00Z\"}}}")))

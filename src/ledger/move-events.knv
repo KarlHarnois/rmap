@@ -1,64 +1,62 @@
 (module
-  "Describes the event a move records: the item's changed columns and its session's.")
+  "Declares the event a move of an item records: the item's changed columns and its session's.")
 
-(use json/value copy-of json text->json)
-
-(use ledger/model/events ->event-draft event-draft
-                         event-type)
-
-(use ledger/model/sessions session-end)
+(use json/value text->json)
+(use ledger/model item)
+(use ledger/model/events event-draft event-type)
 (use ledger/core/move move)
-
-(use ledger/session-events optional-ended-session-columns
-                           session-changes)
-
-(use ledger/changes column-change copy-change
-                    payload-with-changes)
-
+(use ledger/session-events session-changes)
+(use ledger/changes column-change)
+(use ledger/follow-up-events item-subject)
 (use ledger/core/applied-moves applied-move)
 (use collections/lists joined)
 (use ledger/core/item-columns moved-item-columns)
-(use ledger/event-declaration record-changes)
 
-(export item-moved item-moved-with-context move-changes)
+(use ledger/event-declaration ->event-additions
+                              ->event-declaration
+                              change-event-with
+                              event-additions
+                              event-declaration
+                              record-changes)
 
-(defn item-moved (applied review-end)
-  (item-moved-with-context applied review-end (vec)))
+(export item-moved move-column-changes)
 
-(type item-moved-with-context
-  (fn ((ref applied-move)
-       (ref (option session-end))
-       (ref (vec (pair string json))))
-    event-draft))
+(type item-moved
+  (fn ((ref applied-move) event-additions) event-draft))
 
-(defn item-moved-with-context (applied review-end context)
-  (let (changes (move-changes applied))
-    (for-each (optional-ended-session-columns review-end)
-      (fn (change)
-        (push! changes (copy-change change))))
-    (let (all-context (move-context (ref (:move applied))))
-      (for-each context
-        (fn (entry)
-          (push! all-context
-                 (pair (clone (first entry))
-                       (copy-of (second entry))))))
-      (->event-draft :roadmap-id (some (clone (:roadmap-id (:after applied))))
-                     :item-id (some (clone (:id (:after applied))))
-                     :decision-id none
-                     :type (event-type-of (ref (:move applied)))
-                     :payload (payload-with-changes (ref changes)
-                                                    all-context)))))
+(defn item-moved (applied additions)
+  (let-match ((event-additions :changes changes :context context) additions)
+    (change-event-with (ref (move-event (ref (:move applied))))
+                       (ref (:before applied))
+                       (ref (:after applied))
+                       (->event-additions
+                         :changes (joined (session-changes
+                                            (ref (:before applied))
+                                            (ref (:session-change applied)))
+                                          changes)
+                         :context (joined (move-context (ref (:move applied)))
+                                          context)))))
 
-(type move-changes
+(type move-column-changes
   (fn ((ref applied-move))
     (vec column-change)))
 
-(defn move-changes (applied)
+(defn move-column-changes (applied)
   (joined (record-changes (ref (moved-item-columns))
                           (ref (:before applied))
                           (ref (:after applied)))
           (session-changes (ref (:before applied))
                            (ref (:session-change applied)))))
+
+(type move-event
+  (fn ((ref move))
+    (event-declaration item)))
+
+(defn move-event (move)
+  (->event-declaration :type (event-type-of move)
+                       :subject item-subject
+                       :columns (moved-item-columns)
+                       :context (vec)))
 
 (defn event-type-of (move)
   (match move

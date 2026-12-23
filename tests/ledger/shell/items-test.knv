@@ -1,0 +1,620 @@
+(use ledger/model ->item-id ->session ->timestamp item kind
+                  origin)
+
+(use ledger/shell/items add-item edit-item)
+(use ledger/operations/items show-item)
+(use support/item-drafts added-id kind-item-draft research)
+
+(use support/ledger ledger-with-two-roadmaps
+                    other-roadmap-name roadmap-name
+                    scratch-ledger session-named
+                    settings-copy)
+
+(use support/ledger-reads all-events refusal-code-of)
+(use support/references roadmap-name-of)
+(use ledger/model/events event-type)
+(use support/item-moves claimed reported-research)
+(use support/payloads columns side side-text)
+(use support/item-edits unchanged-edit)
+(use support/follow-ups draft)
+(use support/proposal-tables without-proposal-tables)
+(use json/value null?)
+(use ledger/model/field-changes field-change)
+(use ledger/commands/proposals add-proposals)
+(use ledger/shell/moves close-item drop-item)
+(use ledger/core/read-tables tables-of)
+
+(use support/hidden-tables hide-tables-outside
+                           make-unreadable)
+
+(use ledger/operations/new-items ->item-order
+                                 new-item-reads)
+
+(use ledger/operations/item-edits item-edit-reads)
+(use ledger/shell/deps add-dep)
+(use ledger/operations/transaction connect)
+(use ledger/operations/clocks clock)
+(use ledger/sqlite/held-starts all-held-starts)
+(use ledger/shell/notices notify-item)
+(use support/notice-kinds notice-kind-named)
+(use support/blocker-drafts blocker-draft)
+(use ledger/shell/external-blockers add-external-blocker)
+(use ledger/sqlite/item-notices all-item-notices)
+
+(defn added (settings draft)
+  (add-item settings (roadmap-name-of "road") draft))
+
+(defn added-epic (settings)
+  (added-id (ref settings) (kind-item-draft kind/epic)))
+
+(defn shown (settings id)
+  (clone (:item (unwrap-ok (show-item (ref settings) id)))))
+
+(type criterion-texts
+  (fn ((ref item)) (vec string)))
+
+(defn criterion-texts (item)
+  (collect (map (iter (:criteria item))
+             (fn (criterion)
+               (clone (:text criterion))))))
+
+(defn events (settings)
+  (unwrap-ok (all-events (ref settings))))
+
+(defn hide-others (settings read-set)
+  (hide-tables-outside settings (ref (tables-of read-set))))
+
+(defn hide-title (settings id)
+  (make-unreadable settings "items" "title"
+                   (as-str (:value id))))
+
+(defn order-of (draft)
+  (->item-order :roadmap (roadmap-name-of roadmap-name)
+                :draft draft))
+
+(defn moved-under (epic)
+  (assoc (unchanged-edit) :parent (field-change/set-to epic)))
+
+(defn finished-epic (settings)
+  (let (epic (epic-in settings)
+        child (added-id settings (child-of (clone epic))))
+    (unwrap-ok (drop-item settings child (str "not needed")))
+    epic))
+
+(defn epic-in (settings)
+  (added-id settings (kind-item-draft kind/epic)))
+
+(defn child-of (epic)
+  (assoc (kind-item-draft kind/research) :parent (some epic)))
+
+(defn started-behind (settings epic)
+  (let (item (claimed settings (research settings)))
+    (unwrap-ok (add-dep settings (clone item) (clone epic)))
+    item))
+
+(defn later (settings)
+  (assoc (settings-copy settings)
+         :clock (clock/fixed (->timestamp :value (str
+                                                   "2026-03-04T00:00:00Z")))))
+
+(defn held-items (settings)
+  (let (connection (unwrap-ok (connect settings)))
+    (collect (map (iter (unwrap-ok (all-held-starts (ref connection))))
+               (fn (held) (clone (:item held)))))))
+
+(defn notice-count (settings)
+  (let (connection (unwrap-ok (connect settings)))
+    (len (unwrap-ok (all-item-notices (ref connection))))))
+
+(deftest an-added-item-keeps-its-description
+  (let (settings (scratch-ledger "added-description")
+        draft (assoc (kind-item-draft kind/research)
+                     :description (some (str "a spec")))
+        id (added-id (ref settings) draft))
+    (assert (= (:description (:item (unwrap-ok (show-item (ref settings) id))))
+               (some (str "a spec"))))))
+
+(deftest adding-an-item-without-a-description-is-refused
+  (let (settings (scratch-ledger "added-without-description")
+        draft (assoc (kind-item-draft kind/research) :description none))
+    (assert (= (refusal-code-of (added (ref settings) draft))
+               (some (str "description-required"))))))
+
+(deftest adding-an-item-with-an-empty-description-is-refused
+  (let (settings (scratch-ledger "added-empty-description")
+        draft (assoc (kind-item-draft kind/research)
+                     :description (some (str ""))))
+    (assert (= (refusal-code-of (added (ref settings) draft))
+               (some (str "description-required"))))))
+
+(deftest repeated-blockers-are-stored-once
+  (let (settings (scratch-ledger "repeated-blockers")
+        blocker (research (ref settings))
+        draft (assoc (kind-item-draft kind/research)
+                     :blocked-by (vec (clone blocker) (clone blocker)))
+        blocked (added-id (ref settings) draft))
+    (assert (= (len (:deps (unwrap-ok (show-item (ref settings) blocked))))
+               1))))
+
+(deftest an-epic-with-a-parent-is-refused
+  (let (settings (scratch-ledger "epic-with-parent")
+        epic (added-id (ref settings) (kind-item-draft kind/epic)))
+    (assert (= (refusal-code-of (added (ref settings)
+                                       (assoc (kind-item-draft kind/epic)
+                                              :parent (some epic))))
+               (some (str "epic-has-parent"))))))
+
+(deftest a-parent-that-is-not-an-epic-is-refused
+  (let (settings (scratch-ledger "parent-not-epic")
+        research (research (ref settings)))
+    (assert (= (refusal-code-of (added (ref settings)
+                                       (assoc (kind-item-draft kind/design)
+                                              :parent (some research))))
+               (some (str "parent-not-epic"))))))
+
+(deftest a-parent-in-another-roadmap-is-refused
+  (let (settings (ledger-with-two-roadmaps "parent-in-other-roadmap")
+        epic (added-id (ref settings) (kind-item-draft kind/epic)))
+    (assert (= (refusal-code-of (add-item (ref settings)
+                                          (roadmap-name-of other-roadmap-name)
+                                          (assoc (kind-item-draft kind/design)
+                                                 :parent (some epic))))
+               (some (str "parent-in-other-roadmap"))))))
+
+(deftest an-unknown-blocker-is-refused
+  (let (settings (scratch-ledger "unknown-blocker"))
+    (assert (= (refusal-code-of (added (ref settings)
+                                       (assoc (kind-item-draft kind/design)
+                                              :blocked-by (vec (->item-id
+                                                                 :value (str "rm-ffff"))))))
+               (some (str "item-not-found"))))))
+
+(deftest an-unknown-discovered-from-item-is-refused
+  (let (settings (scratch-ledger "unknown-discovered-from"))
+    (assert (= (refusal-code-of
+                 (added (ref settings)
+                        (assoc (kind-item-draft kind/design)
+                               :discovered-from (some (->item-id :value (str "rm-ffff"))))))
+               (some (str "item-not-found"))))))
+
+(deftest an-added-item-carries-the-name-of-its-roadmap
+  (let (settings (ledger-with-two-roadmaps "added-roadmap-name")
+        item (unwrap-ok (add-item (ref settings)
+                                  (roadmap-name-of other-roadmap-name)
+                                  (kind-item-draft kind/research))))
+    (assert (= (:roadmap-name item)
+               (roadmap-name-of other-roadmap-name)))))
+
+(deftest an-added-item-keeps-its-criteria-in-order
+  (let (settings (scratch-ledger "added-criteria")
+        draft (assoc (kind-item-draft kind/research)
+                     :criteria (some (vec (str "first") (str "second"))))
+        id (added-id (ref settings) draft))
+    (assert (= (collect (map (iter (:criteria (:item (unwrap-ok (show-item
+                                                                  (ref settings)
+                                                                  id)))))
+                             (fn (criterion)
+                               (clone (:text criterion)))))
+               (vec (str "first") (str "second"))))))
+
+(deftest an-added-item-keeps-its-criteria-without-surrounding-space
+  (let (settings (scratch-ledger "added-spaced-criteria")
+        draft (assoc (kind-item-draft kind/research)
+                     :criteria (some (vec (str "  first "))))
+        item (unwrap-ok (added (ref settings) draft)))
+    (assert (= (:text (unwrap (first (:criteria item))))
+               (str "first")))))
+
+(deftest adding-an-item-without-a-criterion-is-refused
+  (let (settings (scratch-ledger "added-without-criteria")
+        draft (assoc (kind-item-draft kind/research) :criteria none))
+    (assert (= (refusal-code-of (added (ref settings) draft))
+               (some (str "criteria-required"))))))
+
+(deftest adding-an-item-with-a-blank-criterion-is-refused
+  (let (settings (scratch-ledger "added-blank-criterion")
+        draft (assoc (kind-item-draft kind/research)
+                     :criteria (some (vec (str " ")))))
+    (assert (= (refusal-code-of (added (ref settings) draft))
+               (some (str "blank-criterion"))))))
+
+(deftest adding-an-item-refuses-a-criterion-that-is-only-whitespace
+  (let (settings (scratch-ledger "added-whitespace-criterion")
+        draft (assoc (kind-item-draft kind/research)
+                     :criteria (some (vec (str "\n\t ")))))
+    (assert (= (refusal-code-of (added (ref settings) draft))
+               (some (str "blank-criterion"))))))
+
+(deftest an-item-without-an-origin-is-planned
+  (let (settings (scratch-ledger "added-without-origin")
+        draft (assoc (kind-item-draft kind/research) :origin none)
+        id (added-id (ref settings) draft))
+    (assert (= (:origin (:item (unwrap-ok (show-item (ref settings) id))))
+               origin/planned))))
+
+(deftest an-edit-changes-title-priority-and-description
+  (let (settings (scratch-ledger "edit-fields")
+        id (added-id (ref settings) (kind-item-draft kind/research))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (assoc (unchanged-edit)
+                                       :title (some (str "new title"))
+                                       :priority (some 4)
+                                       :description (some (str "new spec")))))
+        item (shown (ref settings) id))
+    (assert (= (:title item) (str "new title")))
+    (assert (= (:priority item) 4))
+    (assert (= (:description item)
+               (some (str "new spec"))))))
+
+(deftest an-edit-without-a-parent-reads-no-proposal
+  (let (settings (scratch-ledger "edit-no-proposals")
+        id (added-id (ref settings) (kind-item-draft kind/research))
+        settings (without-proposal-tables settings))
+    (assert (ok? (edit-item (ref settings)
+                            (clone id)
+                            (assoc (unchanged-edit)
+                                   :title (some (str "new title"))))))))
+
+(deftest an-edit-cannot-clear-the-description
+  (let (settings (scratch-ledger "edit-empty-description")
+        id (added-id (ref settings)
+                     (assoc (kind-item-draft kind/research)
+                            :description (some (str "old spec"))))
+        before (events (ref settings))
+        outcome (edit-item (ref settings)
+                           (clone id)
+                           (assoc (unchanged-edit)
+                                  :description (some (str "")))))
+    (assert (= (refusal-code-of outcome)
+               (some (str "description-required"))))
+    (assert (= (:description (shown (ref settings) id))
+               (some (str "old spec"))))
+    (assert (= (len (events (ref settings)))
+               (len before)))))
+
+(deftest a-finished-item-cannot-clear-its-description
+  (let (settings (scratch-ledger "edit-empty-description-file")
+        id (reported-research (ref settings))
+        _ (unwrap-ok (close-item (ref settings) (clone id)))
+        before (events (ref settings))
+        outcome (edit-item (ref settings)
+                           (clone id)
+                           (assoc (unchanged-edit)
+                                  :description (some (str " \n")))))
+    (assert (= (refusal-code-of outcome)
+               (some (str "description-required"))))
+    (assert (= (:description (shown (ref settings) id))
+               (some (str "a spec"))))
+    (assert (= (len (events (ref settings)))
+               (len before)))))
+
+(deftest an-edit-records-one-edited-event
+  (let (settings (scratch-ledger "edit-event")
+        id (added-id (ref settings) (kind-item-draft kind/research))
+        before (len (events (ref settings)))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (assoc (unchanged-edit)
+                                       :title (some (str "renamed")))))
+        after (events (ref settings))
+        last (unwrap (get after (- (len after) 1))))
+    (assert (= (len after) (+ before 1)))
+    (assert (= (:type last) event-type/edited))))
+
+(deftest an-edit-that-changes-nothing-writes-no-event
+  (let (settings (scratch-ledger "edit-noop")
+        id (added-id (ref settings) (kind-item-draft kind/research))
+        before (events (ref settings))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (unchanged-edit)))
+        after (events (ref settings)))
+    (assert (= (len after) (len before)))))
+
+(deftest editing-a-closed-item-title-is-refused
+  (let (settings (scratch-ledger "edit-closed")
+        id (reported-research (ref settings))
+        _ (unwrap-ok (close-item (ref settings) (clone id))))
+    (assert (= (refusal-code-of (edit-item (ref settings)
+                                           id
+                                           (assoc (unchanged-edit)
+                                                  :title (some (str "again")))))
+               (some (str "item-closed"))))))
+
+(deftest a-closed-item-takes-a-description-edit
+  (let (settings (scratch-ledger "edit-closed-description")
+        id (reported-research (ref settings))
+        _ (unwrap-ok (close-item (ref settings) (clone id)))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (assoc (unchanged-edit)
+                                       :description (some (str "new spec")))))
+        latest (unwrap (last (events (ref settings)))))
+    (assert (= (:description (shown (ref settings) id))
+               (some (str "new spec"))))
+    (assert (= (:type latest) event-type/edited))))
+
+(deftest a-priority-outside-the-range-is-refused
+  (let (settings (scratch-ledger "edit-priority-range")
+        id (added-id (ref settings) (kind-item-draft kind/research)))
+    (assert (= (refusal-code-of (edit-item (ref settings)
+                                           id
+                                           (assoc (unchanged-edit)
+                                                  :priority (some 5))))
+               (some (str "priority-out-of-range"))))))
+
+(deftest an-edit-replaces-the-whole-criteria-list
+  (let (settings (scratch-ledger "edit-criteria")
+        id (added-id (ref settings)
+                     (assoc (kind-item-draft kind/research)
+                            :criteria (some (vec (str "first")
+                                                 (str "second")))))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (assoc (unchanged-edit)
+                                       :criteria (some (vec (str "third")
+                                                            (str "fourth"))))))
+        item (shown (ref settings) id))
+    (assert (= (criterion-texts (ref item))
+               (vec (str "third") (str "fourth"))))))
+
+(deftest an-edit-cannot-clear-the-criteria
+  (let (settings (scratch-ledger "edit-empty-criteria")
+        id (added-id (ref settings) (kind-item-draft kind/research))
+        before (events (ref settings))
+        outcome (edit-item (ref settings)
+                           (clone id)
+                           (assoc (unchanged-edit)
+                                  :criteria (some (vec)))))
+    (assert (= (refusal-code-of outcome)
+               (some (str "criteria-required"))))
+    (assert (= (criterion-texts (ref (shown (ref settings) id)))
+               (vec (str "a criterion"))))
+    (assert (= (len (events (ref settings)))
+               (len before)))))
+
+(deftest a-finished-item-takes-a-criteria-edit
+  (let (settings (scratch-ledger "edit-closed-criteria")
+        id (reported-research (ref settings))
+        _ (unwrap-ok (close-item (ref settings) (clone id)))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (assoc (unchanged-edit)
+                                       :criteria (some (vec (str "new criterion")))))))
+    (assert (= (criterion-texts (ref (shown (ref settings) id)))
+               (vec (str "new criterion"))))))
+
+(deftest a-parent-edit-moves-an-item-under-an-epic-in-one-event
+  (let (settings (scratch-ledger "edit-parent-move")
+        epic (added-epic (ref settings))
+        id (added-id (ref settings) (kind-item-draft kind/build))
+        before (len (events (ref settings)))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (assoc (unchanged-edit)
+                                       :parent (field-change/set-to (clone
+                                                                      epic)))))
+        latest (unwrap (last (events (ref settings)))))
+    (assert (= (:parent (shown (ref settings) id))
+               (some (clone epic))))
+    (assert (= (len (events (ref settings)))
+               (+ before 1)))
+    (assert (= (:type latest) event-type/edited))
+    (assert (= (columns (:payload latest))
+               (vec (str "parent_id"))))
+    (assert (null? (ref (side (:payload latest) "parent_id" "old"))))
+    (assert (= (side-text (:payload latest) "parent_id" "new")
+               (some (clone (:value epic)))))))
+
+(deftest a-leave-epic-edit-clears-the-parent-in-one-event
+  (let (settings (scratch-ledger "edit-parent-leave")
+        epic (added-epic (ref settings))
+        id (added-id (ref settings)
+                     (assoc (kind-item-draft kind/build)
+                            :parent (some (clone epic))))
+        _ (unwrap-ok (edit-item (ref settings)
+                                (clone id)
+                                (assoc (unchanged-edit)
+                                       :parent field-change/clear)))
+        latest (unwrap (last (events (ref settings)))))
+    (assert (= (:parent (shown (ref settings) id))
+               none))
+    (assert (= (side-text (:payload latest) "parent_id" "old")
+               (some (clone (:value epic)))))
+    (assert (null? (ref (side (:payload latest) "parent_id" "new"))))))
+
+(deftest a-parent-that-is-not-an-epic-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "edit-parent-not-epic")
+        other (added-id (ref settings) (kind-item-draft kind/build))
+        id (added-id (ref settings) (kind-item-draft kind/build))
+        before (len (events (ref settings)))
+        outcome (edit-item (ref settings)
+                           (clone id)
+                           (assoc (unchanged-edit)
+                                  :parent (field-change/set-to other))))
+    (assert (= (refusal-code-of outcome)
+               (some (str "parent-not-epic"))))
+    (assert (= (:parent (shown (ref settings) id))
+               none))
+    (assert (= (len (events (ref settings))) before))))
+
+(deftest a-move-under-an-epic-of-an-item-with-an-epic-proposal-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "edit-parent-epic-proposal")
+        epic (added-epic (ref settings))
+        id (reported-research (ref settings))
+        _ (unwrap-ok (add-proposals (ref settings)
+                                    (clone id)
+                                    (->session :name (str "manager"))
+                                    (vec (assoc (draft "rm-next")
+                                                :kind kind/epic))))
+        before (len (events (ref settings)))
+        outcome (edit-item (ref settings)
+                           (clone id)
+                           (assoc (unchanged-edit)
+                                  :parent (field-change/set-to epic))))
+    (assert (= (refusal-code-of outcome)
+               (some (str "epic-proposal-under-epic"))))
+    (assert (= (:parent (shown (ref settings) id))
+               none))
+    (assert (= (len (events (ref settings))) before))))
+
+(deftest an-add-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "add-reads")
+        epic (epic-in (ref settings))
+        blocker (research (ref settings))
+        source (research (ref settings))
+        draft (assoc (child-of epic)
+                     :blocked-by (vec blocker)
+                     :discovered-from (some source)))
+    (hide-others (ref settings)
+                 (ref (new-item-reads (ref (order-of (clone draft))))))
+    (assert (ok? (add-item (ref settings)
+                           (roadmap-name-of roadmap-name)
+                           draft)))))
+
+(deftest an-add-without-a-parent-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "add-reads-alone"))
+    (hide-others (ref settings)
+                 (ref (new-item-reads (ref (order-of (kind-item-draft
+                                                       kind/research))))))
+    (assert (ok? (add-item (ref settings)
+                           (roadmap-name-of roadmap-name)
+                           (kind-item-draft kind/research))))))
+
+(deftest hiding-the-items-fails-an-add-under-an-epic
+  (let (settings (scratch-ledger "add-reads-hidden")
+        epic (epic-in (ref settings)))
+    (hide-tables-outside (ref settings)
+                         (ref (vec (str "roadmaps") (str "item_criteria"))))
+    (assert (err? (add-item (ref settings)
+                            (roadmap-name-of roadmap-name)
+                            (child-of epic))))))
+
+(deftest an-add-reads-no-unrelated-item
+  (let (settings (scratch-ledger "add-rows")
+        epic (epic-in (ref settings))
+        unrelated (research (ref settings)))
+    (hide-title (ref settings) (ref unrelated))
+    (assert (ok? (add-item (ref settings)
+                           (roadmap-name-of roadmap-name)
+                           (child-of epic))))))
+
+(deftest an-edit-of-every-field-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "edit-reads")
+        epic (epic-in (ref settings))
+        id (research (ref settings))
+        edit (assoc (moved-under epic)
+                    :title (some (str "renamed"))
+                    :criteria (some (vec (str "another")))))
+    (hide-others (ref settings)
+                 (ref (item-edit-reads (ref id) (ref edit))))
+    (assert (ok? (edit-item (ref settings) id edit)))))
+
+(deftest a-title-edit-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "edit-reads-title")
+        id (research (ref settings))
+        edit (assoc (unchanged-edit)
+                    :title (some (str "renamed"))))
+    (hide-others (ref settings)
+                 (ref (item-edit-reads (ref id) (ref edit))))
+    (assert (ok? (edit-item (ref settings) id edit)))))
+
+(deftest leaving-an-epic-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "edit-reads-leave")
+        epic (epic-in (ref settings))
+        id (added-id (ref settings) (child-of epic))
+        edit (assoc (unchanged-edit) :parent field-change/clear))
+    (hide-others (ref settings)
+                 (ref (item-edit-reads (ref id) (ref edit))))
+    (assert (ok? (edit-item (ref settings) id edit)))))
+
+(deftest hiding-the-proposals-fails-a-move-under-an-epic
+  (let (settings (scratch-ledger "edit-reads-hidden")
+        epic (epic-in (ref settings))
+        id (research (ref settings))
+        settings (without-proposal-tables settings))
+    (assert (err? (edit-item (ref settings) id (moved-under epic))))))
+
+(deftest an-edit-reads-no-unrelated-item
+  (let (settings (scratch-ledger "edit-rows")
+        epic (epic-in (ref settings))
+        id (research (ref settings))
+        unrelated (research (ref settings)))
+    (hide-title (ref settings) (ref unrelated))
+    (assert (ok? (edit-item (ref settings) id (moved-under epic))))))
+
+(deftest an-item-added-under-a-finished-epic-records-a-held-start-of-what-waits-on-it
+  (let (settings (scratch-ledger "add-holds")
+        epic (finished-epic (ref settings))
+        waiting (started-behind (ref settings) (ref epic)))
+    (assert (empty? (held-items (ref settings))))
+    (added-id (ref settings) (child-of epic))
+    (assert (= (held-items (ref settings))
+               (vec waiting)))))
+
+(deftest an-item-moved-under-a-finished-epic-records-a-held-start-of-what-waits-on-it
+  (let (settings (scratch-ledger "edit-holds")
+        epic (finished-epic (ref settings))
+        waiting (started-behind (ref settings) (ref epic))
+        id (research (ref settings)))
+    (unwrap-ok (edit-item (ref settings) id (moved-under epic)))
+    (assert (= (held-items (ref settings))
+               (vec waiting)))))
+
+(deftest a-started-item-moved-under-a-blocked-epic-records-its-held-start
+  (let (settings (scratch-ledger "edit-holds-itself")
+        epic (epic-in (ref settings))
+        id (claimed (ref settings)
+                    (research (ref settings))))
+    (unwrap-ok (add-external-blocker (ref settings)
+                                     (clone epic)
+                                     (blocker-draft "the release")))
+    (unwrap-ok (edit-item (ref settings)
+                          (clone id)
+                          (moved-under epic)))
+    (assert (= (held-items (ref settings)) (vec id)))))
+
+(deftest a-title-edit-records-no-held-start
+  (let (settings (scratch-ledger "edit-holds-nothing")
+        id (claimed (ref settings)
+                    (research (ref settings))))
+    (unwrap-ok (add-external-blocker (ref settings)
+                                     (clone id)
+                                     (blocker-draft "the release")))
+    (unwrap-ok (edit-item (ref settings)
+                          id
+                          (assoc (unchanged-edit)
+                                 :title (some (str "renamed")))))
+    (assert (= (len (held-items (ref settings))) 1))))
+
+(deftest an-item-added-under-a-finished-epic-clears-the-notice-of-what-waits-on-it
+  (let (settings (scratch-ledger "add-notices")
+        epic (finished-epic (ref settings))
+        waiting (started-behind (ref settings) (ref epic)))
+    (unwrap-ok (notify-item (ref settings)
+                            waiting
+                            (session-named "manager")
+                            (notice-kind-named "check-worker")))
+    (assert (= (notice-count (ref settings)) 1))
+    (added-id (ref settings) (child-of epic))
+    (assert (= (notice-count (ref settings)) 0))))
+
+(deftest a-parent-edit-records-the-items-it-newly-holds-oldest-first
+  (let (settings (scratch-ledger "edit-holds-in-order")
+        epic (epic-in (ref settings))
+        child (added-id (ref settings)
+                        (child-of (clone epic)))
+        moved (claimed (ref settings)
+                       (research (ref settings))))
+    (unwrap-ok (add-external-blocker (ref settings)
+                                     (clone epic)
+                                     (blocker-draft "the release")))
+    (unwrap-ok (drop-item (ref settings) child (str "not needed")))
+    (let (waiting (started-behind (ref (later (ref settings)))
+                                  (ref epic)))
+      (unwrap-ok (edit-item (ref settings)
+                            (clone moved)
+                            (moved-under epic)))
+      (assert (= (held-items (ref settings))
+                 (vec moved waiting))))))

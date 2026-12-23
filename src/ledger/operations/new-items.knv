@@ -1,127 +1,106 @@
 (module
-  "Adds an item with its dependencies.")
+  "Declares the rows that adding an item reads, and decides from them whether the item may be added and what that changes.")
 
-(use ledger/model ->dep ->item dep-type item item-id origin
-                  roadmap-id status timestamp)
+(use collections/lists concatenated joined option->vec)
+
+(use ledger/core/added-items ->item-stamp added-dep-changes
+                             added-item added-item-changes
+                             draft-deps)
 
 (use ledger/core/criteria check-criteria normalized-criteria
                           numbered-criteria)
 
+(use ledger/core/decided ->decided change decided)
+(use ledger/core/facts facts)
+(use ledger/core/held-start-changes item-hold-changes)
+
 (use ledger/core/new-items check-description check-new-item
-                           item-draft normalized)
+                           item-draft)
 
-(use ledger/sqlite/items insert-item)
+(use ledger/core/read-set fresh-id-rows item-key rows)
+(use ledger/core/snapshot roadmap-named)
 
-(use ledger/sqlite/criteria insert-criteria
-                            next-criterion-id)
+(use ledger/core/surrounding-rows scope-with-waiting
+                                  surrounding-rows)
 
-(use ledger/sqlite/deps insert-deps)
-(use ledger/sqlite/generated fresh-id)
-
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   resolved-settings
-                                   transaction)
-
-(use ledger/failure failure)
-(use ledger/operations/lookups roadmap-id-named)
-(use ledger/events item-added)
+(use ledger/item-events item-added)
+(use ledger/model item item-id)
+(use ledger/model/events event-stamp)
 (use ledger/model/references roadmap-name)
-(use ledger/model/items text->item-id)
+(use ledger/refusal refusal)
 
-(export add-item)
+(export ->item-order decide-new-item item-order
+        new-item-reads)
 
-(defstruct item-stamp
-  :id item-id
-  :roadmap-id roadmap-id
-  :roadmap-name roadmap-name
-  :created-at timestamp)
+(defstruct item-order
+  :roadmap roadmap-name
+  :draft item-draft)
 
-(type add-item
-  (fn ((ref resolved-settings) roadmap-name item-draft)
-    (result item failure)))
+(type new-item-reads
+  (fn ((ref item-order)) (vec rows)))
 
-(defn add-item (settings roadmap request)
-  (in-transaction settings
-    (fn (transaction)
-      (let (draft (normalized request)
-            criteria (criteria-asked-for (ref draft)))
-        (insert-new-item transaction roadmap draft criteria)))))
+(defn new-item-reads (order)
+  (let (draft (ref (:draft order))
+        parent (option->vec (clone (:parent draft)))
+        named (-> (clone parent)
+                  (joined (clone (:blocked-by draft)))
+                  (joined (option->vec (clone (:discovered-from draft)))))
+        scope (scope-with-waiting named (clone parent)))
+    (joined (vec (rows/roadmap (clone (:roadmap order)))
+                 (rows/about-fresh-ids fresh-id-rows/next-criterion)
+                 (rows/surrounding (surrounding-rows/items (clone scope))))
+            (concatenated (ref (collect (map (iter parent)
+                                          (fn (epic)
+                                            (vec (rows/surrounding (surrounding-rows/workers
+                                                                     (clone
+                                                                       scope)))
+                                                 (rows/notices-around (item-key/named
+                                                                        (clone epic))))))))))))
 
-(defn criteria-asked-for (request)
-  (match (:criteria request)
+(type decide-new-item
+  (fn ((ref facts)
+       (ref item-order)
+       item-id
+       (ref event-stamp))
+    (result (decided item) refusal)))
+
+(defn decide-new-item (facts order id stamp)
+  (let (draft (ref (:draft order))
+        texts (asked-criteria draft))
+    (let-try (roadmap (roadmap-named (ref (:roadmaps facts))
+                                     (ref (:roadmap order)))
+              _ (check-new-item (ref (:surroundings facts))
+                                (ref (:id roadmap))
+                                draft)
+              _ (check-description (ref (:description draft)))
+              _ (check-criteria (ref texts)))
+      (let (item (added-item draft
+                             (ref (->item-stamp :id id
+                                                :roadmap roadmap
+                                                :created-at (clone (:at
+                                                                     stamp))))
+                             (numbered-criteria (ref texts)
+                                                (ref (:first-criterion (:fresh-ids
+                                                                         facts))))))
+        (ok (->decided :changes (added-changes facts draft (ref item))
+                       :events (vec (item-added (ref item) draft))
+                       :reply item))))))
+
+(type asked-criteria
+  (fn ((ref item-draft)) (vec string)))
+
+(defn asked-criteria (draft)
+  (match (:criteria draft)
     ((some criteria) (normalized-criteria criteria))
     (none (vec))))
 
-(defn insert-new-item (transaction roadmap request criteria)
-  (let-try (roadmap-id (roadmap-id-named (ref (:connection transaction))
-                                         (ref roadmap))
-            snapshot (current-snapshot transaction)
-            _ (check-new-item (ref snapshot)
-                              (ref roadmap-id)
-                              (ref request))
-            _ (check-description (ref (:description request)))
-            _ (check-criteria (ref criteria))
-            id (fresh-id (ref (:connection transaction)))
-            first-criterion (next-criterion-id (ref (:connection transaction))))
-    (store-item transaction
-                (request->item (ref request)
-                               (->item-stamp :id (text->item-id id)
-                                             :roadmap-id roadmap-id
-                                             :roadmap-name (clone roadmap)
-                                             :created-at (now transaction))
-                               (numbered-criteria (ref criteria)
-                                                  (ref first-criterion)))
-                (ref request))))
+(type added-changes
+  (fn ((ref facts)
+       (ref item-draft)
+       (ref item))
+    (vec change)))
 
-(type store-item
-  (fn ((ref transaction) item (ref item-draft))
-    (result item failure)))
-
-(defn store-item (transaction item request)
-  (let-try (_ (insert-item (ref (:connection transaction))
-                           (ref item))
-            _ (insert-criteria (ref (:connection transaction))
-                               (ref (:id item))
-                               (ref (:criteria item)))
-            _ (insert-deps (ref (:connection transaction))
-                           (ref (draft-deps (ref item) request)))
-            _ (record transaction (item-added (ref item) request)))
-    (ok item)))
-
-(defn request->item (request stamp criteria)
-  (let-match ((item-stamp :id id
-                          :roadmap-id roadmap-id
-                          :roadmap-name roadmap-name
-                          :created-at created-at) stamp)
-    (->item :id id
-            :roadmap-id roadmap-id
-            :roadmap-name roadmap-name
-            :parent (clone (:parent request))
-            :title (clone (:title request))
-            :description (clone (:description request))
-            :criteria criteria
-            :kind (:kind request)
-            :status status/open
-            :origin (unwrap-or (:origin request) origin/planned)
-            :priority (:priority request)
-            :exclusive (:exclusive request)
-            :claim none
-            :parking none
-            :created-at created-at
-            :closed-at none)))
-
-(defn draft-deps (item request)
-  (let (deps (collect (map (iter (:blocked-by request))
-                        (fn (on)
-                          (->dep :item (clone (:id item))
-                                 :on (clone on)
-                                 :type dep-type/blocks)))))
-    (match (ref (:discovered-from request))
-      ((some from)
-       (push! deps
-              (->dep :item (clone (:id item))
-                     :on (clone from)
-                     :type dep-type/discovered-from)))
-      (none (do)))
-    deps))
+(defn added-changes (facts draft item)
+  (-> (added-item-changes item)
+      (joined (added-dep-changes (ref (draft-deps (ref (:id item)) draft))))
+      (joined (item-hold-changes facts item (ref (:created-at item))))))

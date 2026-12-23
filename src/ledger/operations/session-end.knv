@@ -1,60 +1,55 @@
 (module
-  "Ends a live session by name with a reason, in one transaction with its event. It never moves the item.")
+  "Declares the rows that ending a named live session reads, and decides from them whether it may end and what that changes. It never moves the item.")
 
-(use ledger/model item item-id session)
+(use ledger/core/decided ->decided decided)
+(use ledger/core/facts facts)
+(use ledger/core/found-facts existing-item)
+(use ledger/core/read-set item-key rows session-rows)
+(use ledger/core/session-endings session-ended-change)
+(use ledger/core/live-session-names approved-session-end)
+(use ledger/model item session session-kind)
+(use ledger/model/events event-stamp)
 
 (use ledger/model/sessions ->ended-session ->session-end
                            end-reason ended-session)
 
-(use ledger/core/session-ends approved-session-end)
-(use ledger/core/snapshot existing)
+(use ledger/refusal refusal)
 (use ledger/session-events session-ended)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
+(export decide-session-end session-end-reads)
 
-(use ledger/sqlite/live-sessions live-session-named)
-(use ledger/sqlite/sessions end-session-named)
-(use ledger/sqlite/connection database-failure)
-(use ledger/failure failure)
+(type session-end-reads
+  (fn ((ref session)) (vec rows)))
 
-(export end-session)
+(defn session-end-reads (name)
+  (let (key (item-key/of-live-session (clone name)))
+    (vec (rows/about-sessions (session-rows/live-named (clone name)))
+         (rows/item (clone key))
+         (rows/notices-around key))))
 
-(defn end-session (settings name reason)
-  (in-transaction settings
-    (fn (transaction) (store-end transaction name reason))))
+(type decide-session-end
+  (fn ((ref facts)
+       (ref session)
+       end-reason
+       (ref event-stamp))
+    (result (decided ended-session) refusal)))
 
-(type store-end
-  (fn ((ref transaction) (ref session) end-reason)
-    (result ended-session failure)))
+(defn decide-session-end (facts name reason stamp)
+  (let-try (live (approved-session-end name (ref (:live-sessions facts)))
+            item (existing-item facts (ref (:item live))))
+    (let (end (->session-end :reason reason :at (clone (:at stamp)))
+          ended (->ended-session :item (item-after-end item (:kind live))
+                                 :session (clone (:session live))
+                                 :kind (:kind live)
+                                 :session-end (clone end)))
+      (ok (->decided :changes (vec (session-ended-change (ref (:id live))
+                                                         (ref end)))
+                     :events (vec (session-ended (ref ended)))
+                     :reply ended)))))
 
-(defn store-end (transaction name reason)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              live (live-session-named connection name)
-              _ (approved-session-end name (ref live))
-              present (ok-or (clone live)
-                             (failure/database (database-failure (str "the live session is gone"))))
-              item (existing (ref snapshot)
-                             (ref (:item present))))
-      (let (end (->session-end :reason reason :at (now transaction)))
-        (let-try (_ (end-session-named connection name (ref end))
-                  _ (record transaction
-                            (session-ended (ref item)
-                                           (ref present)
-                                           (ref end)))
-                  ended (stored-item transaction (ref (:id item))))
-          (ok (->ended-session :item ended
-                               :session (clone (:session present))
-                               :kind (:kind present)
-                               :session-end end)))))))
+(type item-after-end (fn (item session-kind) item))
 
-(type stored-item
-  (fn ((ref transaction) (ref item-id))
-    (result item failure)))
-
-(defn stored-item (transaction id)
-  (let-try (snapshot (current-snapshot transaction)
-            stored (existing (ref snapshot) id))
-    (ok stored)))
+(defn item-after-end (item kind)
+  (match kind
+    (session-kind/review item)
+    (_ (assoc item :claim none))))

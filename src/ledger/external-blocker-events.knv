@@ -1,80 +1,83 @@
 (module
-  "Describes each change to an item's external blockers as an event to record.")
+  "Declares the events that record a new, a cleared and a rechecked external blocker of an item.")
 
-(use json/value json text->json)
-(use ledger/model external-blocker)
-(use ledger/names blocker-checker-names case-name)
-(use ledger/model/events ->event-draft event-type)
+(use ledger/core/external-blocker-columns check-time-column
+                                          clearing-columns
+                                          external-blocker-columns)
 
-(use ledger/json-values optional-text->json
-                        optional-timestamp->json)
+(use ledger/core/columns column)
 
-(use ledger/changes inserted-columns only-changed
-                    payload-with-changes updated-columns)
+(use ledger/event-declaration ->event-additions
+                              ->event-declaration
+                              ->event-subject change-event
+                              change-event-with
+                              event-declaration
+                              event-subject
+                              every-column-change
+                              insert-event)
 
-(use ledger/model/references optional-actor-text)
+(use ledger/item-events in-roadmap-of)
+(use ledger/model external-blocker item)
+(use ledger/model/events event-draft event-type)
 
 (export external-blocker-added external-blocker-cleared
         external-blocker-rechecked)
 
+(type external-blocker-added
+  (fn ((ref item) (ref external-blocker))
+    event-draft))
+
 (defn external-blocker-added (owner blocker)
-  (event owner blocker event-type/external-blocker-added
-         (inserted-columns (ref (blocker-columns blocker)))))
+  (in-roadmap-of owner
+                 (insert-event (ref (blocker-change
+                                      event-type/external-blocker-added
+                                      (external-blocker-columns)))
+                               blocker)))
+
+(type external-blocker-cleared
+  (fn ((ref item)
+       (ref external-blocker)
+       (ref external-blocker))
+    event-draft))
 
 (defn external-blocker-cleared (owner before after)
-  (event owner after event-type/external-blocker-cleared
-         (only-changed (updated-columns (ref (clear-columns before))
-                                        (ref (clear-columns after))))))
+  (in-roadmap-of owner
+                 (change-event (ref (blocker-change
+                                      event-type/external-blocker-cleared
+                                      (clearing-columns)))
+                               before after)))
+
+(type external-blocker-rechecked
+  (fn ((ref item)
+       (ref external-blocker)
+       (ref external-blocker))
+    event-draft))
 
 (defn external-blocker-rechecked (owner before after)
-  (event owner after event-type/external-blocker-rechecked
-         (updated-columns (ref (check-columns before))
-                          (ref (check-columns after)))))
+  (in-roadmap-of owner
+                 (change-event-with
+                   (ref (blocker-change event-type/external-blocker-rechecked
+                                        (vec)))
+                   before after
+                   (->event-additions :changes (every-column-change (ref (vec (check-time-column)))
+                                                                    before
+                                                                    after)
+                                      :context (vec)))))
 
-(defn event (owner blocker type changes)
-  (->event-draft :roadmap-id (some (clone (:roadmap-id owner)))
-                 :item-id (some (clone (:item blocker)))
-                 :decision-id none
-                 :type type
-                 :payload (payload-with-changes changes (vec))))
+(type blocker-change
+  (fn (event-type (vec (column external-blocker)))
+    (event-declaration external-blocker)))
 
-(type blocker-columns
-  (fn ((ref external-blocker))
-    (vec (pair string json))))
+(defn blocker-change (type columns)
+  (->event-declaration :type type
+                       :subject blocker-subject
+                       :columns columns
+                       :context (vec)))
 
-(defn blocker-columns (blocker)
-  (vec (pair (str "id")
-             (text->json (as-str (:value (:id blocker)))))
-       (pair (str "item_id")
-             (text->json (as-str (:value (:item blocker)))))
-       (pair (str "text")
-             (text->json (as-str (:text blocker))))
-       (pair (str "created_at")
-             (text->json (as-str (:value (:created-at blocker)))))
-       (pair (str "created_by")
-             (text->json (as-str (:name (:created-by blocker)))))
-       (pair (str "cleared_at")
-             (optional-timestamp->json (ref (:cleared-at blocker))))
-       (pair (str "cleared_by")
-             (optional-text->json (ref (optional-actor-text (ref (:cleared-by
-                                                                   blocker))))))
-       (pair (str "clear_note")
-             (optional-text->json (ref (:clear-note blocker))))
-       (pair (str "checked_by")
-             (text->json (case-name blocker-checker-names
-                                    (:checked-by blocker))))
-       (pair (str "check_after")
-             (text->json (as-str (:value (:check-after blocker)))))))
+(type blocker-subject
+  (fn ((ref external-blocker)) event-subject))
 
-(defn check-columns (blocker)
-  (vec (pair (str "check_after")
-             (text->json (as-str (:value (:check-after blocker)))))))
-
-(defn clear-columns (blocker)
-  (vec (pair (str "cleared_at")
-             (optional-timestamp->json (ref (:cleared-at blocker))))
-       (pair (str "cleared_by")
-             (optional-text->json (ref (optional-actor-text (ref (:cleared-by
-                                                                   blocker))))))
-       (pair (str "clear_note")
-             (optional-text->json (ref (:clear-note blocker))))))
+(defn blocker-subject (blocker)
+  (->event-subject :roadmap-id none
+                   :item-id (some (clone (:item blocker)))
+                   :decision-id none))

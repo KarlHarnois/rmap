@@ -1,119 +1,125 @@
 (module
-  "Edits an item and records the change in one transaction. Only a new epic or new criteria can change a line of rmap next, so every other edit leaves each notice as it stands.")
+  "Declares the rows that editing an item reads, and decides from them whether the edit may be made and what that changes. Only a new epic or new criteria can change a line of rmap next, so every other edit reads no notice.")
 
-(use ledger/model item item-id)
+(use collections/lists joined)
+(use ledger/core/criteria-changes revision-changes)
+
+(use ledger/core/decided ->decided ->edit change decided
+                         edited-record)
+
+(use ledger/core/facts facts)
+(use ledger/core/found-facts existing-item)
+(use ledger/core/held-start-changes item-hold-changes)
+
+(use ledger/core/item-changes criteria-edit-of
+                              description-edit-of)
 
 (use ledger/core/item-edits apply-edit check-criteria-edit
                             check-description-edit
-                            check-edit criteria-edit
-                            description-edit item-edit)
+                            check-edit criteria-revision-by
+                            item-edit)
 
-(use ledger/sqlite/items update-item)
-(use ledger/core/criteria normalized-criteria)
-(use ledger/operations/criteria with-written-criteria)
-(use ledger/operations/parent-moves check-parent-move)
+(use ledger/core/parent-moves check-parent-change)
+(use ledger/core/read-set fresh-id-rows item-key rows)
 
-(use ledger/operations/transaction begun current-snapshot
-                                   record resolved-settings
-                                   run-whole transaction)
+(use ledger/core/surrounding-rows scope-with-waiting
+                                  surrounding-rows)
 
-(use ledger/operations/write-effects notice-scope)
+(use ledger/item-events item-edited)
+(use ledger/model item item-id)
+(use ledger/model/events event-draft event-stamp)
 (use ledger/model/field-changes field-change)
-(use ledger/sqlite/connection begin)
-(use ledger/core/snapshot existing)
-(use ledger/events edit-changes item-edited)
-(use ledger/failure failure)
+(use ledger/refusal refusal)
 
-(export edit-item)
+(export decide-item-edit item-edit-reads)
 
-(type edit-item
-  (fn ((ref resolved-settings) item-id item-edit)
-    (result item failure)))
+(type item-edit-reads
+  (fn ((ref item-id) (ref item-edit))
+    (vec rows)))
 
-(defn edit-item (settings id edit)
+(defn item-edit-reads (id edit)
+  (-> (vec (rows/item (item-key/named (clone id))))
+      (joined (parent-reads id (ref (:parent edit))))
+      (joined (criteria-reads id edit))))
+
+(type decide-item-edit
+  (fn ((ref facts)
+       (ref item-id)
+       (ref item-edit)
+       (ref event-stamp))
+    (result (decided item) refusal)))
+
+(defn decide-item-edit (facts id edit stamp)
   (let (description (description-edit-of (ref (:description edit)))
         criteria (criteria-edit-of (ref (:criteria edit))))
-    (let-try (connection (begun settings begin))
-      (run-whole settings connection (changed-notices (ref id) (ref edit))
-        (fn (transaction)
-          (apply-edit-in transaction
-                         (ref id)
-                         edit description criteria))))))
+    (let-try (before (existing-item facts id)
+              _ (check-edit (ref before) edit)
+              _ (check-parent-change (ref (:surroundings facts))
+                                     (ref before)
+                                     (ref (:follow-ups facts))
+                                     (ref (:parent edit)))
+              _ (check-description-edit (ref description))
+              _ (check-criteria-edit (ref criteria)))
+      (let (revision (criteria-revision-by (ref criteria)
+                                           (ref (:criteria before))
+                                           (ref (:first-criterion (:fresh-ids
+                                                                    facts))))
+            after (assoc (apply-edit (ref before) edit description)
+                         :criteria (clone (:criteria revision)))
+            at (ref (:at stamp)))
+        (ok (->decided
+              :changes (-> (vec (edited-item (ref before) (ref after)))
+                           (joined (revision-changes id (ref revision) at))
+                           (joined (item-hold-changes facts (ref after) at)))
+              :events (edit-events (ref before) (ref after))
+              :reply after))))))
 
-(type changed-notices
-  (fn ((ref item-id) (ref item-edit))
-    notice-scope))
-
-(defn changed-notices (id edit)
-  (match (:parent edit)
-    ((field-change/set-to epic)
-     (notice-scope/around-items (vec (clone id) (clone epic))))
-    (field-change/clear (notice-scope/around-items (vec (clone id))))
-    (field-change/keep (criteria-notices id (ref (:criteria edit))))))
-
-(type criteria-notices
+(type parent-reads
   (fn ((ref item-id)
-       (ref (option (vec string))))
-    notice-scope))
+       (ref (field-change item-id)))
+    (vec rows)))
 
-(defn criteria-notices (id criteria)
-  (match criteria
-    ((some _) (notice-scope/item-alone (clone id)))
-    (none (notice-scope/around-items (vec)))))
+(defn parent-reads (id parent)
+  (match parent
+    (field-change/keep (vec))
+    (field-change/clear (vec (rows/notices-around (item-key/named (clone id)))))
+    ((field-change/set-to epic) (new-parent-reads id epic))))
 
-(defn description-edit-of (description)
-  (match description
-    ((some text) (description-edit/set (cleared text)))
-    (none description-edit/keep)))
+(type new-parent-reads
+  (fn ((ref item-id) (ref item-id))
+    (vec rows)))
 
-(defn criteria-edit-of (criteria)
-  (match criteria
-    ((some texts)
-     (criteria-edit/set (normalized-criteria texts)))
-    (none criteria-edit/keep)))
+(defn new-parent-reads (id epic)
+  (let (scope (scope-with-waiting (vec (clone id) (clone epic))
+                                  (vec (clone epic))))
+    (vec (rows/proposals-of (clone id))
+         (rows/surrounding (surrounding-rows/items (clone scope)))
+         (rows/surrounding (surrounding-rows/workers (clone scope)))
+         (rows/surrounding (surrounding-rows/notices scope)))))
 
-(defn cleared (text)
-  (if (empty? text)
-    none
-    (some (clone text))))
+(type criteria-reads
+  (fn ((ref item-id) (ref item-edit))
+    (vec rows)))
 
-(type apply-edit-in
-  (fn ((ref transaction)
-       (ref item-id)
-       item-edit description-edit criteria-edit)
-    (result item failure)))
+(defn criteria-reads (id edit)
+  (match (:criteria edit)
+    ((some _)
+     (vec (rows/about-fresh-ids fresh-id-rows/next-criterion)
+          (rows/own-line (clone id))))
+    (none (vec))))
 
-(defn apply-edit-in (transaction id edit description criteria)
-  (let-try (snapshot (current-snapshot transaction)
-            item (existing (ref snapshot) id)
-            _ (check-edit (ref item) (ref edit))
-            _ (check-parent-move transaction
-                                 (ref snapshot)
-                                 (ref item)
-                                 (ref (:parent edit)))
-            _ (check-description-edit (ref description))
-            _ (check-criteria-edit (ref criteria)))
-    (store-edit transaction
-                (ref item)
-                (apply-edit (ref item) (ref edit) description)
-                (ref criteria))))
+(type edited-item
+  (fn ((ref item) (ref item)) change))
 
-(type store-edit
-  (fn ((ref transaction)
-       (ref item)
-       item
-       (ref criteria-edit))
-    (result item failure)))
+(defn edited-item (before after)
+  (change/update (edited-record/item (->edit :before (clone before)
+                                             :after (clone after)))))
 
-(defn store-edit (transaction before edited criteria)
-  (let-try (after (with-written-criteria transaction edited criteria)
-            _ (update-item (ref (:connection transaction))
-                           (ref after))
-            _ (record-edit transaction before (ref after)))
-    (ok after)))
+(type edit-events
+  (fn ((ref item) (ref item))
+    (vec event-draft)))
 
-(defn record-edit (transaction before after)
-  (let (changes (edit-changes before after))
-    (if (empty? changes)
-      (ok (do))
-      (record transaction (item-edited after (ref changes))))))
+(defn edit-events (before after)
+  (if (= before after)
+    (vec)
+    (vec (item-edited before after))))

@@ -2,15 +2,12 @@
                 null?)
 
 (use ledger/core/new-items ->item-draft)
-
-(use ledger/events dep-added dep-removed edit-changes
-                   item-added item-edited)
-
 (use ledger/model ->roadmap-id exclusivity item kind status)
 (use ledger/model/events event-type)
 (use support/factories/criteria criteria-from)
-(use support/items blocks-dep id-of work-item)
+(use support/items id-of work-item)
 (use support/payloads columns side side-int side-text)
+(use ledger/item-events item-added item-edited)
 
 (defn new-research ()
   (->item-draft :parent none
@@ -40,11 +37,6 @@
              (fn (value)
                (unwrap (json->text (copy-of value)))))))
 
-(defn depending-item ()
-  (work-item "rm-0001" kind/build status/open))
-
-(defn awaited () (blocks-dep "rm-0001" "rm-0002"))
-
 (deftest an-added-item-records-every-column-it-sets
   (let (payload (copy-of (ref (:payload (item-added (ref (described (research status/open)))
                                                     (ref (new-research)))))))
@@ -70,9 +62,8 @@
 (deftest an-edit-records-only-the-fields-that-changed
   (let (before (described (research status/open))
         after (assoc (clone before) :title (str "new") :priority 3)
-        payload (copy-of (ref (:payload (item-edited (ref after)
-                                                     (ref (edit-changes (ref before)
-                                                                        (ref after))))))))
+        payload (copy-of (ref (:payload (item-edited (ref before)
+                                                     (ref after))))))
     (assert (= (columns payload)
                (vec (str "priority") (str "title"))))
     (assert (= (side-text payload "title" "old")
@@ -97,31 +88,38 @@
                       :criteria (criteria-from (vec (str "old"))))
         after (assoc (clone before)
                      :criteria (criteria-from (vec (str "new"))))
-        payload (copy-of (ref (:payload (item-edited (ref after)
-                                                     (ref (edit-changes (ref before)
-                                                                        (ref after))))))))
+        payload (copy-of (ref (:payload (item-edited (ref before)
+                                                     (ref after))))))
     (assert (= (side-texts payload "criteria" "old")
                (vec (str "old"))))
     (assert (= (side-texts payload "criteria" "new")
                (vec (str "new"))))))
 
-(deftest an-added-dep-records-its-row-as-new
-  (let (draft (dep-added (ref (depending-item))
-                         (ref (awaited))))
-    (assert (= (:type draft) event-type/dep-added))
+(deftest an-added-item-records-the-payload-the-ledger-holds
+  (let (item (assoc (described (research status/open))
+                    :criteria (criteria-from (vec (str "first")))
+                    :exclusive exclusivity/exclusive)
+        draft (item-added (ref item)
+                          (ref (assoc (new-research)
+                                      :discovered-from (some (id-of
+                                                               "rm-0003"))))))
+    (assert (= (:type draft) event-type/item-added))
     (assert (= (:roadmap-id draft)
                (some (->roadmap-id :value (str "rm-road")))))
     (assert (= (:item-id draft)
                (some (id-of "rm-0001"))))
-    (assert (= (:decision-id draft) none))
     (assert (= (json->source (ref (:payload draft)))
-               "{\"changes\":{\"on_id\":{\"new\":\"rm-0002\",\"old\":null},\"type\":{\"new\":\"blocks\",\"old\":null}}}"))))
+               "{\"changes\":{\"blocked_by\":{\"new\":[\"rm-0002\"],\"old\":null},\"closed_at\":{\"new\":null,\"old\":null},\"criteria\":{\"new\":[\"first\"],\"old\":null},\"description\":{\"new\":\"the spec\",\"old\":null},\"discovered_from\":{\"new\":[\"rm-0003\"],\"old\":null},\"exclusive\":{\"new\":true,\"old\":null},\"kind\":{\"new\":\"research\",\"old\":null},\"origin\":{\"new\":\"planned\",\"old\":null},\"parent_id\":{\"new\":null,\"old\":null},\"priority\":{\"new\":0,\"old\":null},\"status\":{\"new\":\"open\",\"old\":null},\"title\":{\"new\":\"work\",\"old\":null}}}"))))
 
-(deftest a-removed-dep-records-its-row-as-old
-  (let (draft (dep-removed (ref (depending-item))
-                           (ref (awaited))))
-    (assert (= (:type draft) event-type/dep-removed))
+(deftest an-edited-item-records-the-payload-the-ledger-holds
+  (let (before (described (research status/open))
+        after (assoc (clone before)
+                     :title (str "new")
+                     :exclusive exclusivity/exclusive
+                     :parent (some (id-of "rm-0009")))
+        draft (item-edited (ref before) (ref after)))
+    (assert (= (:type draft) event-type/edited))
     (assert (= (:item-id draft)
                (some (id-of "rm-0001"))))
     (assert (= (json->source (ref (:payload draft)))
-               "{\"changes\":{\"on_id\":{\"new\":null,\"old\":\"rm-0002\"},\"type\":{\"new\":null,\"old\":\"blocks\"}}}"))))
+               "{\"changes\":{\"exclusive\":{\"new\":true,\"old\":false},\"parent_id\":{\"new\":\"rm-0009\",\"old\":null},\"title\":{\"new\":\"new\",\"old\":\"work\"}}}"))))

@@ -1,0 +1,88 @@
+(module
+  "Declares the events of a new and of an edited item: its columns as the ledger stores them, and beside them its exclusive hold as a flag, its criteria as a list and the items a new one waits on. Puts the event of what an item owns in the roadmap of that item.")
+
+(use collections/lists joined)
+(use json/value bool->json json)
+
+(use ledger/changes column-change inserted inserted-columns
+                    only-changed updated-columns)
+
+(use ledger/core/item-columns recorded-item-columns)
+(use ledger/core/new-items item-draft)
+
+(use ledger/event-declaration ->event-additions
+                              ->event-declaration
+                              change-event-with
+                              event-declaration
+                              insert-event-with)
+
+(use ledger/follow-up-events item-subject)
+
+(use ledger/json-values criteria->json ids->json
+                        optional-ids->json)
+
+(use ledger/model exclusivity item)
+(use ledger/model/events event-draft event-type)
+
+(export in-roadmap-of item-added item-edited)
+
+(type item-added
+  (fn ((ref item) (ref item-draft))
+    event-draft))
+
+(defn item-added (item draft)
+  (insert-event-with (ref (item-change event-type/item-added))
+                     item
+                     (->event-additions :changes (joined (inserted-columns (ref
+                                                                             (listed-columns
+                                                                               item)))
+                                                         (awaited-items draft))
+                                        :context (vec))))
+
+(type item-edited
+  (fn ((ref item) (ref item)) event-draft))
+
+(defn item-edited (before after)
+  (change-event-with (ref (item-change event-type/edited))
+                     before after
+                     (->event-additions
+                       :changes (only-changed (updated-columns
+                                                (ref (listed-columns before))
+                                                (ref (listed-columns after))))
+                       :context (vec))))
+
+(type in-roadmap-of
+  (fn ((ref item) event-draft) event-draft))
+
+(defn in-roadmap-of (owner draft)
+  (assoc draft
+         :roadmap-id (some (clone (:roadmap-id owner)))))
+
+(type item-change
+  (fn (event-type) (event-declaration item)))
+
+(defn item-change (type)
+  (->event-declaration :type type
+                       :subject item-subject
+                       :columns (recorded-item-columns)
+                       :context (vec)))
+
+(type awaited-items
+  (fn ((ref item-draft))
+    (vec column-change)))
+
+(defn awaited-items (draft)
+  (vec (inserted "blocked_by"
+                 (ids->json (ref (:blocked-by draft))))
+       (inserted "discovered_from"
+                 (optional-ids->json (ref (:discovered-from draft))))))
+
+(type listed-columns
+  (fn ((ref item))
+    (vec (pair string json))))
+
+(defn listed-columns (item)
+  (vec (pair (str "exclusive")
+             (bool->json (= (:exclusive item) exclusivity/exclusive)))
+       (pair (str "criteria")
+             (criteria->json (ref (:criteria item))))))
