@@ -11,12 +11,12 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
 
-        knaveVersion = "0.23.0";
+        knaveVersion = "0.24.0";
 
         knaveSource = pkgs.fetchCrate {
           pname = "knave";
           version = knaveVersion;
-          hash = "sha256-9FdBvurC2Dj90vye7lvl+C1ner4z78dauoHbRWFzX40=";
+          hash = "sha256-rZ2Fd+MYK61vkatEKCCovsdUuZS8/ax0w4y0LxksQ8w=";
         };
 
         knave = pkgs.rustPlatform.buildRustPackage {
