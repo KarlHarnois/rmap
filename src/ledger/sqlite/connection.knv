@@ -10,17 +10,27 @@
 
 (rust-type connection "rusqlite::Connection")
 
+(rust-type sqlite-failure "rusqlite::Error")
+
+(def locked?
+  (rust "matches!({0}.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked))"
+    (fn ((ref sqlite-failure)) bool)))
+
+(def failure-text
+  (rust "{0}.to_string()"
+    (fn ((ref sqlite-failure)) string)))
+
 (def busy-timeout-milliseconds 5000)
 
 (def open-raw
-  (rust "rusqlite::Connection::open({0}).map_err(|failure| (matches!(failure.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)), failure.to_string()))"
+  (rust "rusqlite::Connection::open({0})"
     (fn ((ref str))
-      (result connection (pair bool string)))))
+      (result connection sqlite-failure))))
 
 (def open-existing-raw
-  (rust "rusqlite::Connection::open_with_flags({0}, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_URI | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|failure| (matches!(failure.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)), failure.to_string()))"
+  (rust "rusqlite::Connection::open_with_flags({0}, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_URI | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)"
     (fn ((ref str))
-      (result connection (pair bool string)))))
+      (result connection sqlite-failure))))
 
 (def wal-switch-attempts 100)
 
@@ -31,29 +41,28 @@
     (fn (u64) unit)))
 
 (def keep-log-on-close-raw
-  (rust "{0}.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).map(drop).map_err(|failure| (matches!(failure.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)), failure.to_string()))"
+  (rust "{0}.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).map(drop)"
     (fn ((ref connection))
-      (result unit (pair bool string)))))
+      (result unit sqlite-failure))))
 
 (def run-batch-raw
-  (rust "{0}.execute_batch({1}).map_err(|failure| (matches!(failure.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)), failure.to_string()))"
+  (rust "{0}.execute_batch({1})"
     (fn ((ref connection) (ref str))
-      (result unit (pair bool string)))))
+      (result unit sqlite-failure))))
 
 (def execute-raw
-  (rust "{0}.execute({1}, rusqlite::params_from_iter({2}.iter())).map(|changed| changed as i64).map_err(|failure| (matches!(failure.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)), failure.to_string()))"
+  (rust "{0}.execute({1}, rusqlite::params_from_iter({2}.iter())).map(|changed| changed as i64)"
     (fn ((ref connection)
          (ref str)
          (ref (vec sql-value)))
-      (result int (pair bool string)))))
+      (result int sqlite-failure))))
 
 (def query-raw
-  (rust "(|| -> Result<Vec<Vec<rusqlite::types::Value>>, (bool, String)> {{ let mut statement = {0}.prepare({1}).map_err(|failure| (matches!(failure.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)), failure.to_string()))?; let width = statement.column_count(); let rows = statement.query_map(rusqlite::params_from_iter({2}.iter()), |row| (0..width).map(|index| row.get::<_, rusqlite::types::Value>(index)).collect::<Result<Vec<_>, _>>()).map_err(|failure| (matches!(failure.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)), failure.to_string()))?; rows.collect::<Result<Vec<_>, _>>().map_err(|failure| (matches!(failure.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)), failure.to_string())) }})()"
+  (rust "(|| -> Result<Vec<Vec<rusqlite::types::Value>>, rusqlite::Error> {{ let mut statement = {0}.prepare({1})?; let width = statement.column_count(); let rows = statement.query_map(rusqlite::params_from_iter({2}.iter()), |row| (0..width).map(|index| row.get::<_, rusqlite::types::Value>(index)).collect::<Result<Vec<_>, _>>())?; rows.collect() }})()"
     (fn ((ref connection)
          (ref str)
          (ref (vec sql-value)))
-      (result (vec (vec sql-value))
-              (pair bool string)))))
+      (result (vec (vec sql-value)) sqlite-failure))))
 
 (defstruct database-error
   :problem database-problem
@@ -123,10 +132,10 @@
          (recur (inc attempt)))
         (else (map-ok outcome (fn (_) (do))))))))
 
-(defn raw->error (raw)
-  (let-match ((pair locked message) raw)
-    (->database-error :problem (problem-of locked)
-                      :message message)))
+(defn raw->error (failure)
+  (->database-error :problem (problem-of (ref failure))
+                    :message (failure-text (ref failure))))
 
-(defn problem-of (locked)
-  (if locked database-problem/busy database-problem/failed))
+(defn problem-of (failure)
+  (if (locked? failure)
+    database-problem/busy database-problem/failed))
