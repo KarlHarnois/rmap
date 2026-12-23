@@ -4,13 +4,12 @@
 
 (use ledger/refusal item-refusal refusal)
 (use ledger/roadmap-events roadmap-created)
-(use ledger/sqlite/connection query run-batch)
+(use ledger/sqlite/connection begin query)
 (use ledger/sqlite/roadmaps roadmap-table)
 (use ledger/sqlite/stored-tables insert-row)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-read-transaction
-                                   in-transaction record
+(use ledger/operations/transaction in-read-transaction
+                                   record run-transaction
                                    transaction)
 
 (use ledger/operations/resolved-settings connect)
@@ -18,10 +17,9 @@
 (use files/presence file-presence file-presence-at)
 
 (use support/ledger initialized-settings
-                    machine-wide-settings scratch-ledger)
+                    machine-wide-settings)
 
 (use support/references roadmap-name-of)
-(use support/item-drafts research)
 
 (type write-then-refuse
   (fn ((ref transaction))
@@ -67,19 +65,19 @@
                            (as-str (str "SELECT * FROM " table))
                            (ref (vec)))))))
 
-(type priorities-after
-  (fn ((ref transaction) (ref str))
-    (result (vec int) failure)))
+(type roadmap-count
+  (fn ((ref transaction))
+    (result int failure)))
 
-(defn priorities-after (transaction sql)
-  (let-try (_ (run-batch (ref (:connection transaction)) sql)
-            snapshot (current-snapshot transaction))
-    (ok (collect (map (iter (:items snapshot))
-                   (fn (item) (:priority item)))))))
+(defn roadmap-count (transaction)
+  (let-try (rows (query (ref (:connection transaction))
+                        "SELECT * FROM roadmaps"
+                        (ref (vec))))
+    (ok (len rows))))
 
 (deftest a-write-that-succeeds-keeps-its-row-and-its-event
   (let (settings (initialized-settings "transaction-commit"))
-    (assert (ok? (in-transaction (ref settings)
+    (assert (ok? (run-transaction (ref settings) begin
                    (fn (transaction)
                      (write-roadmap transaction (ref (sample-roadmap)))))))
     (assert (= (kept-roadmaps-and-events (ref settings))
@@ -87,37 +85,18 @@
 
 (deftest a-refused-write-keeps-neither-its-row-nor-its-event
   (let (settings (initialized-settings "transaction-refusal"))
-    (assert (err? (in-transaction (ref settings) write-then-refuse)))
+    (assert (err? (run-transaction (ref settings) begin write-then-refuse)))
     (assert (= (kept-roadmaps-and-events (ref settings))
                (pair 0 0)))))
 
 (deftest a-failed-write-undoes-the-writes-before-it
   (let (settings (initialized-settings "transaction-failure"))
-    (assert (err? (in-transaction (ref settings) write-twice)))
+    (assert (err? (run-transaction (ref settings) begin write-twice)))
     (assert (= (kept-roadmaps-and-events (ref settings))
                (pair 0 0)))))
 
 (deftest a-read-creates-a-missing-machine-wide-ledger
   (let (settings (machine-wide-settings "connect-machine-wide"))
-    (assert (ok? (in-read-transaction (ref settings) current-snapshot)))
+    (assert (ok? (in-read-transaction (ref settings) roadmap-count)))
     (assert (= (file-presence-at (as-str (:value (:path (:ledger settings)))))
                (ok file-presence/present)))))
-
-(deftest the-current-snapshot-shows-what-the-write-changed
-  (let (settings (scratch-ledger "transaction-current")
-        _ (research (ref settings)))
-    (assert (= (unwrap-ok (in-transaction (ref settings)
-                            (fn (transaction)
-                              (priorities-after
-                                transaction
-                                "UPDATE items SET priority = 3"))))
-               (vec 3)))))
-
-(deftest a-write-loads-the-whole-snapshot-only-once
-  (let (settings (scratch-ledger "transaction-one-load")
-        _ (research (ref settings)))
-    (assert (= (unwrap-ok (in-transaction (ref settings)
-                            (fn (transaction)
-                              (priorities-after transaction
-                                                "UPDATE items SET priority = 3; DELETE FROM touched_rows"))))
-               (vec 0)))))

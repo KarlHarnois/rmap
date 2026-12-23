@@ -1,44 +1,27 @@
 (module
-  "Opens the ledger and runs each write in one transaction that also records its event and the effects of the write on held starts and notices.")
+  "Opens the ledger and runs each command in one transaction, stamped with its time and actor, that also records its events.")
 
-(use ledger/model snapshot)
 (use ledger/failure failure)
 
 (use ledger/model/events ->event-stamp event-draft
                          event-stamp)
 
-(use ledger/sqlite/connection begin begin-read connection
+(use ledger/sqlite/connection begin-read connection
                               database-error finish)
 
 (use ledger/sqlite/events append-event)
-(use ledger/operations/write-effects with-write-effects)
 
 (use ledger/operations/resolved-settings connect
                                          resolved-settings)
 
-(use ledger/operations/snapshot load-snapshot)
-(use ledger/operations/snapshot-refresh refreshed-snapshot)
-(use ledger/sqlite/touched-rows track-touched-rows)
 (use ledger/operations/clocks moment)
 
-(export current-snapshot in-read-transaction in-transaction
-        now record run-transaction transaction)
+(export in-read-transaction record run-transaction
+        transaction)
 
 (defstruct transaction
   :connection connection
-  :stamp event-stamp
-  :loaded-snapshot (option snapshot))
-
-(defn in-transaction (settings work)
-  (let-try (connection (begun settings begin)
-            before (load-snapshot (ref connection))
-            _ (track-touched-rows (ref connection)))
-    (run-begun settings connection (some (clone before))
-      (fn (transaction)
-        (with-write-effects (ref (:connection transaction))
-                            (ref before)
-                            (ref (now transaction))
-                            (fn () (work transaction)))))))
+  :stamp event-stamp)
 
 (defn in-read-transaction (settings work)
   (run-transaction settings begin-read work))
@@ -54,20 +37,7 @@
 
 (defn run-transaction (settings start work)
   (let-try (connection (begun settings start))
-    (run-begun settings connection none work)))
-
-(type current-snapshot
-  (fn ((ref transaction))
-    (result snapshot failure)))
-
-(defn current-snapshot (transaction)
-  (let (connection (ref (:connection transaction)))
-    (ok (try (match (:loaded-snapshot transaction)
-               ((some loaded) (refreshed-snapshot connection loaded))
-               (none (load-snapshot connection)))))))
-
-(defn now (transaction)
-  (clone (:at (:stamp transaction))))
+    (run-begun settings connection work)))
 
 (type record
   (fn ((ref transaction) event-draft)
@@ -94,19 +64,17 @@
   (where (a)
     (fn ((ref resolved-settings)
          connection
-         (option snapshot)
          (fn ((ref transaction))
            (result a failure)))
       (result a failure))))
 
-(defn run-begun (settings connection loaded work)
+(defn run-begun (settings connection work)
   (let-try (at (moment (ref connection)
                        (ref (:clock settings))))
     (let (transaction (->transaction :connection connection
                                      :stamp (->event-stamp :at at
                                                            :actor (clone (:actor
-                                                                           settings)))
-                                     :loaded-snapshot loaded))
+                                                                           settings)))))
       (let-try (outcome (finish (ref (:connection transaction))
                                 (work (ref transaction))))
         outcome))))
