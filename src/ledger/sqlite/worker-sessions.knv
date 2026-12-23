@@ -1,26 +1,19 @@
 (module
   "Builds the SQL filter that keeps the work and fix sessions of the `sessions` table, lists the names of the ones of an item, reads the one that ended last, with its branch and base, and reads when the last one on each item started.")
 
+(use collections/lists appended)
+(use ledger/core/started-session-columns started-session)
 (use ledger/model item-id session session-kind)
-(use ledger/names case-name session-kind-names)
 
 (use ledger/model/sessions ->ended-worker ->worker-start
                            ended-worker worker-start)
 
-(use ledger/sqlite/values text->sql)
-
-(use ledger/sqlite/connection connection database-error
-                              query)
-
-(use ledger/sqlite/rows optional-text-cell rows->values
-                        text-cell)
-
-(use ledger/model/references text->branch-name)
-
-(use ledger/model/items text->item-id text->session
-                        text->timestamp)
-
+(use ledger/names case-name session-kind-names)
+(use ledger/sqlite/connection connection database-error)
 (use ledger/sqlite/item-filter item-condition item-filter)
+(use ledger/sqlite/session-table started-session-rows)
+(use ledger/sqlite/tables select-rows)
+(use ledger/sqlite/values text->sql)
 
 (export item-worker-sessions last-ended-worker-session
         last-worker-starts-in worker-kind-filter)
@@ -30,36 +23,43 @@
     (result (vec session) database-error)))
 
 (defn item-worker-sessions (connection item)
-  (let-try (rows (query connection
-                        (as-str (str "SELECT name FROM sessions WHERE item_id = ?1 AND "
-                                     (worker-kind-filter "kind")
-                                     " ORDER BY id"))
-                        (ref (vec (text->sql (as-str (:value item))))))
-            names (rows->values (ref rows)
-                    (fn (row) (text-cell row 0))))
-    (ok (collect (map (iter names)
-                   (fn (name) (text->session (clone name))))))))
+  (let-try (workers (select-rows connection
+                                 (ref (started-session-rows "id"))
+                                 (as-str (str "item_id = ?1 AND "
+                                              (worker-kind-filter "kind")))
+                                 (ref (vec (text->sql (as-str (:value
+                                                                item)))))))
+    (ok (collect (map (iter workers)
+                   (fn (worker)
+                     (clone (:session (:work worker)))))))))
 
 (type last-ended-worker-session
   (fn ((ref connection) (ref item-id))
     (result (option ended-worker) database-error)))
 
 (defn last-ended-worker-session (connection item)
-  (let-try (rows (query connection
-                        (as-str (last-ended-worker-query))
-                        (ref (vec (text->sql (as-str (:value item))))))
-            workers (rows->values (ref rows) row->ended-worker))
-    (ok (map-some (first workers) clone))))
+  (let-try (workers (select-rows
+                      connection
+                      (ref (started-session-rows "ended_at DESC, id DESC"))
+                      (as-str (str "item_id = ?1 AND ended_at IS NOT NULL AND "
+                                   (worker-kind-filter "kind")))
+                      (ref (vec (text->sql (as-str (:value item)))))))
+    (ok (map-some (first workers) started->ended-worker))))
 
 (type last-worker-starts-in
   (fn ((ref connection) (ref item-filter))
     (result (vec worker-start) database-error)))
 
 (defn last-worker-starts-in (connection filter)
-  (let-try (rows (query connection
-                        (as-str (last-worker-starts-query filter))
-                        (ref (vec))))
-    (rows->values (ref rows) row->worker-start)))
+  (let-try (workers (select-rows
+                      connection
+                      (ref (started-session-rows "item_id, started_at DESC"))
+                      (as-str (str "item_id IS NOT NULL AND "
+                                   (worker-kind-filter "kind")
+                                   " AND "
+                                   (item-condition filter "item_id")))
+                      (ref (vec))))
+    (ok (first-start-of-each-item (ref workers)))))
 
 (defn worker-kind-filter (kind-column)
   (str kind-column " IN ('"
@@ -68,31 +68,43 @@
        (case-name session-kind-names session-kind/fix)
        "')"))
 
-(defn last-ended-worker-query ()
-  (str "SELECT name, branch, base FROM sessions WHERE item_id = ?1 AND "
-       (worker-kind-filter "kind")
-       " AND ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT 1"))
+(type started->ended-worker
+  (fn ((ref started-session)) ended-worker))
 
-(defn row->ended-worker (row)
-  (let-try (name (text-cell row 0)
-            branch (optional-text-cell row 1)
-            base (optional-text-cell row 2))
-    (ok (->ended-worker :session (text->session name)
-                        :branch (map-some branch text->branch-name)
-                        :base (map-some base text->branch-name)))))
+(defn started->ended-worker (started)
+  (->ended-worker :session (clone (:session (:work started)))
+                  :branch (clone (:branch (:work started)))
+                  :base (clone (:base (:work started)))))
 
-(type last-worker-starts-query
-  (fn ((ref item-filter)) string))
+(type first-start-of-each-item
+  (fn ((ref (vec started-session)))
+    (vec worker-start)))
 
-(defn last-worker-starts-query (filter)
-  (str "SELECT item_id, MAX(started_at) FROM sessions WHERE item_id IS NOT NULL AND "
-       (worker-kind-filter "kind")
-       " AND "
-       (item-condition filter "item_id")
-       " GROUP BY item_id ORDER BY item_id"))
+(defn first-start-of-each-item (workers)
+  (reduce (iter workers) (vec) with-start-of-new-item))
 
-(defn row->worker-start (row)
-  (let-try (item (text-cell row 0)
-            started-at (text-cell row 1))
-    (ok (->worker-start :item (text->item-id item)
-                        :started-at (text->timestamp started-at)))))
+(type with-start-of-new-item
+  (fn ((vec worker-start) (ref started-session))
+    (vec worker-start)))
+
+(defn with-start-of-new-item (starts worker)
+  (if (last-start-on? (ref starts)
+                      (ref (:item worker)))
+    starts
+    (appended starts (started->worker-start worker))))
+
+(type last-start-on?
+  (fn ((ref (vec worker-start)) (ref item-id))
+    bool))
+
+(defn last-start-on? (starts item)
+  (match (last starts)
+    ((some start) (= (ref (:item start)) item))
+    (none false)))
+
+(type started->worker-start
+  (fn ((ref started-session)) worker-start))
+
+(defn started->worker-start (started)
+  (->worker-start :item (clone (:item started))
+                  :started-at (clone (:started-at (:work started)))))
