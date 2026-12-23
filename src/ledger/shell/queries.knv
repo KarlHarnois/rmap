@@ -1,0 +1,115 @@
+(module
+  "Runs the commands that only list what the ledger holds, next, ready, stats, export and log: gives the kernel the rows each reads and its decide function. Locates the repository that chooses the roadmaps when the caller names none, and the time zone of the stats.")
+
+(use ledger/core/actions actor)
+(use ledger/core/batch batch batch-size)
+(use ledger/core/next next-entry)
+(use ledger/core/ready readiness)
+(use ledger/export-document ledger-export)
+(use ledger/failure failure)
+(use ledger/model session)
+(use ledger/model/events event event-filter)
+(use ledger/model/references roadmap-name)
+(use ledger/model/stats roadmap-stats)
+(use ledger/operations/export decide-export export-reads)
+(use ledger/operations/log log-reads logged-events)
+
+(use ledger/operations/next ->next-request decide-next
+                            next-reads)
+
+(use ledger/operations/readiness decide-batch
+                                 decide-readiness
+                                 readiness-reads)
+
+(use ledger/operations/roadmap-scopes roadmaps-asked-for)
+
+(use ledger/operations/stats computed-stats decide-stats
+                             stats-reads stats-request)
+
+(use ledger/operations/time-zones time-zone-for)
+(use ledger/operations/resolved-settings resolved-settings)
+(use ledger/shell/runs run-read)
+
+(export export-ledger next-actions read-log read-stats
+        ready-batch ready-items)
+
+(type next-actions
+  (fn ((ref resolved-settings)
+       (option roadmap-name)
+       (option session)
+       (option actor))
+    (result (vec next-entry) failure)))
+
+(defn next-actions (settings roadmap manager taker)
+  (let (request (->next-request :roadmaps (roadmaps-asked-for settings
+                                                              (ref roadmap))
+                                :manager manager
+                                :taken-by taker))
+    (run-read settings (next-reads (ref request))
+      (fn (facts _)
+        (decide-next facts (ref request))))))
+
+(type ready-items
+  (fn ((ref resolved-settings) (option roadmap-name))
+    (result readiness failure)))
+
+(defn ready-items (settings roadmap)
+  (let (requested (roadmaps-asked-for settings (ref roadmap)))
+    (run-read settings (readiness-reads (ref requested))
+      (fn (facts _)
+        (decide-readiness facts (ref requested))))))
+
+(type ready-batch
+  (fn ((ref resolved-settings) (option roadmap-name) batch-size)
+    (result batch failure)))
+
+(defn ready-batch (settings roadmap size)
+  (let (requested (roadmaps-asked-for settings (ref roadmap)))
+    (run-read settings (readiness-reads (ref requested))
+      (fn (facts _)
+        (decide-batch facts (ref requested) (clone size))))))
+
+(type read-log
+  (fn ((ref resolved-settings) (ref event-filter))
+    (result (vec event) failure)))
+
+(defn read-log (settings filter)
+  (run-read settings (log-reads filter)
+    (fn (facts _)
+      (ok (logged-events facts)))))
+
+(type read-stats
+  (fn ((ref resolved-settings) (ref stats-request))
+    (result (vec roadmap-stats) failure)))
+
+(defn read-stats (settings request)
+  (let-try (zone (time-zone-for (ref (:zone-name request))
+                                (ref (:system-zone settings))))
+    (let (requested (roadmaps-asked-for settings (ref (:roadmap request))))
+      (let-try (outcome (run-read settings (stats-reads (ref requested))
+                          (fn (facts stamp)
+                            (decide-stats facts
+                                          (ref requested)
+                                          (ref zone)
+                                          stamp))))
+        (readable outcome)))))
+
+(type export-ledger
+  (fn ((ref resolved-settings) (option roadmap-name))
+    (result ledger-export failure)))
+
+(defn export-ledger (settings roadmap)
+  (let (requested (roadmaps-asked-for settings (ref roadmap)))
+    (run-read settings (export-reads (ref requested))
+      (fn (facts stamp)
+        (decide-export facts (ref requested) stamp)))))
+
+(type readable
+  (fn (computed-stats)
+    (result (vec roadmap-stats) failure)))
+
+(defn readable (outcome)
+  (match outcome
+    ((computed-stats/computed stats) (ok stats))
+    ((computed-stats/clock-unreadable at)
+     (err (failure/clock-unreadable (clone (:value at)))))))

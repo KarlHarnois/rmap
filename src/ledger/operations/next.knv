@@ -1,20 +1,59 @@
 (module
-  "Reads the next actions for each started item and decision. It changes nothing.")
+  "Declares the rows that `rmap next` lists from and gives the next entries of the roadmaps asked for, those of one manager and those one actor takes.")
 
-(use ledger/operations/next-listing next-within)
-(use ledger/operations/transaction in-read-transaction now)
-(use ledger/operations/roadmap-scopes requested-scope)
+(use ledger/core/actions actor)
+(use ledger/core/decided decided nothing-changed)
+(use ledger/core/facts facts)
+(use ledger/core/next next-entry next-of)
 
-(export next-actions)
+(use ledger/core/read-set query-rows requested-roadmaps
+                          rows)
 
-(defn next-actions (settings roadmap manager actor-filter)
-  (in-read-transaction settings
-    (fn (transaction)
-      (let-try (scope (requested-scope (ref (:connection transaction))
-                                       settings
-                                       (ref roadmap)))
-        (next-within (ref (:connection transaction))
-                     (ref scope)
-                     (ref manager)
-                     actor-filter
-                     (ref (now transaction)))))))
+(use ledger/core/selection requested-scope
+                           selected-roadmaps)
+
+(use ledger/core/snapshot scope)
+(use ledger/core/taken-by taken-by)
+(use ledger/model session)
+(use ledger/refusal refusal)
+
+(export ->next-request decide-next next-reads next-request)
+
+(defstruct next-request
+  :roadmaps requested-roadmaps
+  :manager (option session)
+  :taken-by (option actor))
+
+(type next-reads
+  (fn ((ref next-request)) (vec rows)))
+
+(defn next-reads (request)
+  (vec (rows/about-queries (query-rows/next-lines (clone (:roadmaps
+                                                           request))))))
+
+(type decide-next
+  (fn ((ref facts) (ref next-request))
+    (result (decided (vec next-entry)) refusal)))
+
+(defn decide-next (facts request)
+  (let-try (scope (requested-scope (ref (:roadmaps facts))
+                                   (ref (:roadmaps request))))
+    (ok (nothing-changed (taken-by (ref (entries-in facts
+                                                    (ref scope)
+                                                    (ref (:manager request))))
+                                   (:taken-by request))))))
+
+(type entries-in
+  (fn ((ref facts)
+       (ref scope)
+       (ref (option session)))
+    (vec next-entry)))
+
+(defn entries-in (facts scope manager)
+  (match (:deliveries facts)
+    ((some deliveries)
+     (next-of (ref (:surroundings facts))
+              (ref (selected-roadmaps (ref (:roadmaps facts)) scope manager))
+              deliveries
+              (ref (:decisions facts))))
+    (none (vec))))

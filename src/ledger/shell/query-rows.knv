@@ -1,0 +1,107 @@
+(module
+  "Loads the rows that a query of whole roadmaps is computed from: the lines of rmap next, the items that can start, the stats, the export and the log.")
+
+(use ledger/core/facts facts)
+(use ledger/core/gathered-facts with-roadmaps)
+(use ledger/core/read-set query-rows requested-roadmaps)
+(use ledger/core/selection requested-scope)
+(use ledger/core/snapshot scope)
+(use ledger/failure failure)
+(use ledger/model timestamp)
+(use ledger/model/stats ->stats-ledger)
+(use ledger/operations/roadmap-scopes covered-roadmaps)
+(use ledger/operations/snapshot items-within)
+(use ledger/shell/export-rows with-every-record)
+(use ledger/shell/next-rows with-next-lines)
+(use ledger/shell/scoped-items items-in roadmap-of-scope)
+(use ledger/shell/surrounding-rows with-items-behind)
+(use ledger/sqlite/connection connection)
+
+(use ledger/sqlite/decision-filter ->decision-filter
+                                   decisions-matching)
+
+(use ledger/sqlite/events events-matching)
+(use ledger/sqlite/item-filter item-filter item-ids-in)
+(use ledger/sqlite/review-sessions review-sessions-in)
+(use ledger/sqlite/reviews reviews-in)
+(use ledger/sqlite/status-changes status-changes-in)
+
+(export with-query-rows)
+
+(type with-query-rows
+  (fn ((ref connection)
+       facts
+       (ref query-rows)
+       (ref timestamp))
+    (result facts failure)))
+
+(defn with-query-rows (connection loaded wanted at)
+  (match wanted
+    ((query-rows/next-lines requested)
+     (within-scope connection loaded requested
+       (fn (covered scope)
+         (with-next-lines connection covered scope at))))
+    ((query-rows/startable-items requested)
+     (within-scope connection loaded requested
+       (fn (covered _) (with-startable-items connection covered))))
+    ((query-rows/stats-records requested)
+     (within-scope connection loaded requested
+       (fn (covered scope)
+         (with-stats-records connection covered scope))))
+    ((query-rows/every-record requested)
+     (within-scope connection loaded requested
+       (fn (covered scope)
+         (with-every-record connection covered scope))))
+    ((query-rows/events filter)
+     (let-try (found (events-matching connection filter))
+       (ok (assoc loaded :events found))))))
+
+(type within-scope
+  (fn ((ref connection)
+       facts
+       (ref requested-roadmaps)
+       (fn (facts (ref scope))
+         (result facts failure)))
+    (result facts failure)))
+
+(defn within-scope (connection loaded requested with-rows)
+  (let-try (roadmaps (covered-roadmaps connection requested))
+    (match (requested-scope (ref roadmaps) requested)
+      ((ok scope)
+       (with-rows (with-roadmaps loaded roadmaps) (ref scope)))
+      ((err _) (ok loaded)))))
+
+(type with-startable-items
+  (fn ((ref connection) facts)
+    (result facts failure)))
+
+(defn with-startable-items (connection loaded)
+  (let-try (unfinished (item-ids-in connection
+                                    (ref item-filter/unfinished-work)))
+    (with-items-behind connection loaded
+                       (ref unfinished)
+                       (ref (vec)))))
+
+(type with-stats-records
+  (fn ((ref connection) facts (ref scope))
+    (result facts failure)))
+
+(defn with-stats-records (connection loaded scope)
+  (let (covered (items-in scope))
+    (let-try (items (items-within connection (ref covered))
+              changes (status-changes-in connection (ref covered))
+              review-sessions (review-sessions-in connection (clone covered))
+              reviews (reviews-in connection (clone covered))
+              decisions (decisions-matching connection
+                                            (ref (->decision-filter
+                                                   :roadmap-id (roadmap-of-scope
+                                                                 scope)
+                                                   :status none
+                                                   :item none))))
+      (ok (assoc loaded
+                 :stats-records (->stats-ledger
+                                  :source-items items
+                                  :source-changes changes
+                                  :source-review-sessions review-sessions
+                                  :source-reviews reviews
+                                  :source-decisions decisions))))))

@@ -1,4 +1,4 @@
-(use ledger/model ->session kind status)
+(use ledger/model ->session item-id kind status)
 (use ledger/model/decisions decision-id-of)
 (use json/value copy-of field null?)
 (use ledger/model/reports report-kind)
@@ -7,10 +7,11 @@
 (use ledger/shell/deps add-dep)
 (use ledger/shell/roadmaps change-roadmap)
 (use ledger/shell/moves drop-item)
-(use ledger/operations/export export-ledger)
+(use ledger/shell/queries export-ledger)
 (use ledger/shell/external-blockers add-external-blocker)
 (use support/blocker-drafts blocker-draft)
 (use ledger/model/pull-requests verdict)
+(use ledger/operations/resolved-settings resolved-settings)
 (use ledger/sqlite/connection open run-batch)
 (use support/decisions follow-up-after proposal-with-skips)
 
@@ -37,6 +38,11 @@
 (use support/references roadmap-name-of)
 (use ledger/model/field-changes field-change)
 (use ledger/commands/proposals add-proposals)
+
+(defstruct shared-work
+  :settings resolved-settings
+  :here item-id
+  :elsewhere item-id)
 
 (defn export-fixture (name)
   (let (settings (scratch-ledger name)
@@ -149,6 +155,24 @@
   (collect (map (iter (:export-roadmaps document))
              (fn (roadmap)
                (clone (:value (:name roadmap)))))))
+
+(defn both-roadmaps-at-work (name)
+  (let (settings (ledger-in-road-repository name)
+        here (claimed (ref settings)
+                      (research (ref settings)))
+        elsewhere (claimed (ref settings)
+                           (research-in (ref settings) other-roadmap-name)))
+    (unwrap-ok (add-dep settings (clone here) (clone elsewhere)))
+    (unwrap-ok (add-dep settings
+                        (research-in (ref settings) other-roadmap-name)
+                        (research (ref settings))))
+    (->shared-work :settings settings
+                   :here here
+                   :elsewhere elsewhere)))
+
+(defn road-export (work)
+  (unwrap-ok (export-ledger (ref (:settings work))
+                            (some (roadmap-name-of roadmap-name)))))
 
 (deftest the-snapshot-holds-every-record-kind
   (let (settings (export-fixture "export-kinds")
@@ -394,3 +418,20 @@
                (vec (str other-roadmap-name))))
     (assert (= (exported-item-ids (ref document))
                (vec elsewhere)))))
+
+(deftest one-roadmap-exports-only-the-sessions-of-its-items
+  (let (work (both-roadmaps-at-work "export-scoped-sessions")
+        document (road-export (ref work)))
+    (assert (= (collect (map (iter (:export-sessions document))
+                          (fn (session) (clone (:item session)))))
+               (vec (some (clone (:here work))))))))
+
+(deftest one-roadmap-exports-each-dep-of-its-items-on-another-roadmap
+  (let (work (both-roadmaps-at-work "export-scoped-deps")
+        document (road-export (ref work)))
+    (assert (= (collect (map (iter (:export-deps document))
+                          (fn (dep)
+                            (vec (clone (:item dep))
+                                 (clone (:on dep))))))
+               (vec (vec (clone (:here work))
+                         (clone (:elsewhere work))))))))

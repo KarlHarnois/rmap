@@ -1,87 +1,84 @@
 (module
-  "Chooses the time zone, reads what `rmap stats` needs in one read transaction and computes each roadmap's progress and pace from it in that zone, recording nothing.")
+  "Declares the rows that `rmap stats` reads, and computes from them the progress and pace of each roadmap asked for in a time zone.")
 
-(use ledger/model roadmap timestamp->instant)
+(use ledger/core/decided decided nothing-changed)
+(use ledger/core/facts facts)
 
-(use ledger/model/stats ->roadmap-stats ->stats-ledger
-                        stats-ledger)
+(use ledger/core/read-set query-rows requested-roadmaps
+                          rows)
 
-(use ledger/model/zones ->zoned-instant time-zone-copy
-                        zone-name)
-
-(use ledger/core/stats/roadmap-stats stats-of)
-(use ledger/failure failure)
-
-(use ledger/sqlite/decision-filter ->decision-filter
-                                   decisions-matching)
-
-(use ledger/operations/snapshot load-items)
-(use ledger/sqlite/review-sessions review-sessions-in)
-(use ledger/sqlite/reviews reviews-in)
-(use ledger/sqlite/roadmaps all-roadmaps)
-(use ledger/sqlite/status-changes all-status-changes)
-(use ledger/operations/roadmap-scopes requested-scope)
+(use ledger/core/selection requested-scope)
 (use ledger/core/snapshot scope)
-(use ledger/operations/time-zones time-zone-for)
-(use ledger/operations/transaction in-read-transaction now)
+(use ledger/core/stats/roadmap-stats stats-of)
+(use ledger/model timestamp timestamp->instant)
+(use ledger/model/events event-stamp)
 (use ledger/model/references roadmap-name)
-(use ledger/sqlite/item-filter item-filter)
 
-(export ->stats-request read-stats stats-request)
+(use ledger/model/stats ->roadmap-stats roadmap-figures
+                        roadmap-stats)
 
-(def any-decision
-  (->decision-filter :roadmap-id none :status none :item none))
+(use ledger/model/zones ->zoned-instant time-zone
+                        time-zone-copy zone-name)
+
+(use ledger/refusal refusal)
+
+(export ->stats-request computed-stats decide-stats
+        stats-reads stats-request)
 
 (defstruct stats-request
   :roadmap (option roadmap-name)
   :zone-name (option zone-name))
 
-(defstruct stats-reading
-  :sources stats-ledger
-  :roadmaps (vec roadmap)
-  :scope scope)
+(defenum computed-stats
+  (computed (vec roadmap-stats))
+  (clock-unreadable timestamp))
 
-(defn read-stats (settings request)
-  (let-try (zone (time-zone-for (ref (:zone-name request))
-                                (ref (:system-zone settings))))
-    (in-read-transaction settings
-      (fn (transaction)
-        (let-try (reading (stats-reading-of (ref (:connection transaction))
-                                            settings
-                                            (ref (:roadmap request))))
-          (stats-at (ref reading)
-                    (now transaction)
-                    (ref zone)))))))
+(type stats-reads
+  (fn ((ref requested-roadmaps))
+    (vec rows)))
 
-(defn stats-reading-of (connection settings name)
-  (let-try (scope (requested-scope connection settings name)
-            roadmaps (all-roadmaps connection)
-            items (load-items connection)
-            status-changes (all-status-changes connection)
-            review-sessions (review-sessions-in connection
-                                                item-filter/every-item)
-            reviews (reviews-in connection item-filter/every-item)
-            decisions (decisions-matching connection any-decision))
-    (ok (->stats-reading :sources (->stats-ledger
-                                    :source-items items
-                                    :source-changes status-changes
-                                    :source-review-sessions review-sessions
-                                    :source-reviews reviews
-                                    :source-decisions decisions)
-                         :roadmaps roadmaps
-                         :scope scope))))
+(defn stats-reads (requested)
+  (vec (rows/about-queries (query-rows/stats-records (clone requested)))))
 
-(defn stats-at (reading at zone)
-  (match (timestamp->instant (ref at))
-    ((some now)
-     (ok (stamped (stats-of (ref (:sources reading))
-                            (ref (:roadmaps reading))
-                            (ref (:scope reading))
-                            (ref (->zoned-instant :instant now
-                                                  :zone (time-zone-copy zone))))
-                  (ref at)
-                  (ref (:zone-name zone)))))
-    (none (err (failure/clock-unreadable (clone (:value at)))))))
+(type decide-stats
+  (fn ((ref facts)
+       (ref requested-roadmaps)
+       (ref time-zone)
+       (ref event-stamp))
+    (result (decided computed-stats) refusal)))
+
+(defn decide-stats (facts requested zone stamp)
+  (let-try (scope (requested-scope (ref (:roadmaps facts)) requested))
+    (ok (nothing-changed (stats-at facts
+                                   (ref scope)
+                                   (ref (:at stamp))
+                                   zone)))))
+
+(type stats-at
+  (fn ((ref facts)
+       (ref scope)
+       (ref timestamp)
+       (ref time-zone))
+    computed-stats))
+
+(defn stats-at (facts scope at zone)
+  (match (timestamp->instant at)
+    ((some instant)
+     (computed-stats/computed
+       (stamped (stats-of (ref (:stats-records facts))
+                          (ref (:roadmaps facts))
+                          scope
+                          (ref (->zoned-instant :instant instant
+                                                :zone (time-zone-copy zone))))
+                at
+                (ref (:zone-name zone)))))
+    (none (computed-stats/clock-unreadable (clone at)))))
+
+(type stamped
+  (fn ((vec roadmap-figures)
+       (ref timestamp)
+       (ref string))
+    (vec roadmap-stats)))
 
 (defn stamped (figures at zone-name)
   (collect (map (iter figures)

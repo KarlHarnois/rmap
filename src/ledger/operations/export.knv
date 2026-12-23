@@ -1,15 +1,33 @@
 (module
-  "Reads the records of the roadmaps an export covers in one read transaction, ordered by id, for `rmap export`.")
+  "Declares the records that `rmap export` reads, every one of the roadmaps it covers, and builds the export document from them, ordered by id.")
+
+(use ledger/core/decided decided nothing-changed)
+(use ledger/core/facts facts)
+
+(use ledger/core/read-set query-rows requested-roadmaps
+                          rows)
 
 (use ledger/core/ready readiness-of)
+(use ledger/core/selection requested-scope)
 (use ledger/core/snapshot scope)
-(use ledger/core/export-reach reach-of)
-(use ledger/core/export-scoping scoped-sources)
+(use ledger/export-document ->ledger-export ledger-export)
 (use ledger/model snapshot timestamp)
+(use ledger/model/decisions reaches-of)
+(use ledger/model/events event event-stamp events-copy)
 (use ledger/model/export-sources export-sources)
 
 (use ledger/operations/export-facts export-items
                                     export-pull-requests)
+
+(use ledger/operations/export-order decision-key item-key
+                                    option-records ordered
+                                    pull-request-key
+                                    roadmap-key ruling-key)
+
+(use ledger/operations/export-proposal-records item-proposal-records
+                                               option-skip-records
+                                               proposal-criterion-records
+                                               proposal-dep-records)
 
 (use ledger/operations/export-records block-records
                                       criterion-records
@@ -17,74 +35,29 @@
                                       option-point-records
                                       ruling-records)
 
-(use ledger/model/decisions reaches-of)
+(use ledger/refusal refusal)
 
-(use ledger/operations/export-order decision-key item-key
-                                    option-records ordered
-                                    pull-request-key
-                                    roadmap-key ruling-key)
+(export decide-export export-reads)
 
-(use ledger/operations/transaction in-read-transaction now)
-(use ledger/operations/roadmap-scopes requested-scope)
-(use ledger/operations/export-sources load-sources)
+(type export-reads
+  (fn ((ref requested-roadmaps))
+    (vec rows)))
 
-(use ledger/sqlite/events ->event-filter event-filter
-                          events-matching)
+(defn export-reads (requested)
+  (vec (rows/about-queries (query-rows/every-record (clone requested)))))
 
-(use ledger/model/events event)
-(use ledger/failure failure)
-(use ledger/sqlite/connection connection)
+(type decide-export
+  (fn ((ref facts)
+       (ref requested-roadmaps)
+       (ref event-stamp))
+    (result (decided ledger-export) refusal)))
 
-(use ledger/operations/export-proposal-records item-proposal-records
-                                               option-skip-records
-                                               proposal-criterion-records
-                                               proposal-dep-records)
-
-(use ledger/operations/snapshot load-snapshot)
-(use ledger/export-document ->ledger-export ledger-export)
-
-(export export-ledger)
-
-(defn export-ledger (settings roadmap)
-  (in-read-transaction settings
-    (fn (transaction)
-      (let-try (scope (requested-scope (ref (:connection transaction))
-                                       settings
-                                       (ref roadmap)))
-        (export-within (ref (:connection transaction))
-                       (ref scope)
-                       (now transaction))))))
-
-(type export-within
-  (fn ((ref connection)
-       (ref scope)
-       (ref timestamp))
-    (result ledger-export failure)))
-
-(defn export-within (connection scope at)
-  (let-try (sources (load-sources connection)
-            events (events-matching connection (ref (events-in scope)))
-            whole (load-snapshot connection))
-    (let (reach (reach-of scope
-                          (ref (:stored-items sources))
-                          (ref (:stored-decisions sources))))
-      (ok (export-of (ref (scoped-sources (ref sources) (ref reach)))
-                     (ref whole)
-                     events at)))))
-
-(type events-in
-  (fn ((ref scope)) event-filter))
-
-(defn events-in (scope)
-  (->event-filter :roadmap-id (roadmap-of-scope scope)
-                  :item-id none
-                  :decision-id none
-                  :after-id 0))
-
-(defn roadmap-of-scope (scope)
-  (match scope
-    (every-roadmap none)
-    ((one-roadmap id) (some (clone id)))))
+(defn decide-export (facts requested stamp)
+  (let-try (_ (requested-scope (ref (:roadmaps facts)) requested))
+    (ok (nothing-changed (export-of (ref (:export-sources facts))
+                                    (ref (:surroundings facts))
+                                    (events-copy (ref (:events facts)))
+                                    (ref (:at stamp)))))))
 
 (type export-of
   (fn ((ref export-sources)

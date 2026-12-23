@@ -1,17 +1,41 @@
 (module
-  "Narrows a query to the rows of every item, of the started items or of the items named.")
+  "Narrows a query to the rows of every item, of the started or unfinished ones, of the items of one roadmap or of the items named, and reads the ids of the items a filter keeps.")
 
-(use ledger/names status-names)
-(use ledger/core/phases active?)
+(use ledger/core/phases active? finished?)
+(use ledger/model kind roadmap-id)
+(use ledger/names case-name kind-names status-names)
+
+(use ledger/sqlite/connection connection database-error
+                              query)
+
+(use ledger/sqlite/rows rows->values text-cell)
 (use ledger/sqlite/name-lists matching-names quoted-names)
-(use ledger/model/item-ids item-id item-id->text)
 
-(export item-condition item-filter)
+(use ledger/model/item-ids item-id item-id->text
+                           text->item-id)
+
+(export item-condition item-filter item-ids-in)
 
 (defenum item-filter
   every-item
   started-items
+  unfinished-work
+  (items-of roadmap-id)
+  (started-items-of roadmap-id)
   (named-items (vec item-id)))
+
+(type item-ids-in
+  (fn ((ref connection) (ref item-filter))
+    (result (vec item-id) database-error)))
+
+(defn item-ids-in (connection filter)
+  (let-try (rows (query connection
+                        (as-str (str "SELECT id FROM items WHERE "
+                                     (item-condition filter "id")))
+                        (ref (vec))))
+    (rows->values (ref rows)
+      (fn (row)
+        (map-ok (text-cell row 0) text->item-id)))))
 
 (type item-condition
   (fn ((ref item-filter) (ref str))
@@ -20,10 +44,36 @@
 (defn item-condition (filter column)
   (match filter
     (every-item (str "1 = 1"))
-    (started-items (str column
-                        " IN (SELECT id FROM items WHERE status IN "
-                        (matching-names status-names active?)
-                        ")"))
+    (started-items (among column (as-str (started))))
+    (unfinished-work (among column (as-str (unfinished))))
+    ((items-of roadmap)
+     (among column (as-str (in-roadmap roadmap))))
+    ((started-items-of roadmap)
+     (among column
+            (as-str (str (started) " AND " (in-roadmap roadmap)))))
     ((named-items ids)
      (str column " IN "
           (quoted-names (ref (collect (map (iter ids) item-id->text))))))))
+
+(type among
+  (fn ((ref str) (ref str)) string))
+
+(defn among (column condition)
+  (str column " IN (SELECT id FROM items WHERE " condition
+       ")"))
+
+(defn started ()
+  (str "status IN " (matching-names status-names active?)))
+
+(defn unfinished ()
+  (str "kind <> '"
+       (case-name kind-names kind/epic)
+       "' AND status NOT IN "
+       (matching-names status-names finished?)))
+
+(type in-roadmap
+  (fn ((ref roadmap-id)) string))
+
+(defn in-roadmap (id)
+  (str "roadmap_id IN "
+       (quoted-names (ref (vec (clone (:value id)))))))

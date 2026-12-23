@@ -1,0 +1,140 @@
+(module
+  "Loads every stored record of the roadmaps an export covers, ordered by id, and the items that decide which of its items can start.")
+
+(use collections/lists joined)
+(use ledger/core/facts facts)
+(use ledger/core/snapshot scope)
+(use ledger/failure failure)
+(use ledger/model/events ->event-filter)
+(use ledger/shell/scoped-items items-in roadmap-of-scope)
+(use ledger/shell/surrounding-rows with-items-behind)
+(use ledger/sqlite/events events-matching)
+(use ledger/model roadmap roadmap-id)
+
+(use ledger/model/export-sources ->export-sources
+                                 export-sources)
+
+(use ledger/operations/snapshot items-within
+                                snapshot-within)
+
+(use ledger/sqlite/carry-table carries-in)
+(use ledger/sqlite/connection connection)
+(use ledger/sqlite/criteria criterion-records-in)
+(use ledger/sqlite/criterion-verdict-table criterion-verdicts-in)
+
+(use ledger/sqlite/decision-filter ->decision-filter
+                                   decisions-matching)
+
+(use ledger/sqlite/decision-notices decision-notices-in)
+(use ledger/sqlite/deps deps-in)
+(use ledger/sqlite/external-blockers external-blockers-in)
+(use ledger/sqlite/fix-requests fix-requests-in)
+(use ledger/sqlite/held-starts held-start-rows-in)
+(use ledger/sqlite/item-filter item-filter item-ids-in)
+(use ledger/sqlite/item-notices item-notices-in)
+
+(use ledger/sqlite/option-details option-points-in
+                                  option-skips-in)
+
+(use ledger/sqlite/proposals proposal-rows-in)
+(use ledger/sqlite/pull-requests pull-requests-in)
+(use ledger/sqlite/report-queries reports-in)
+(use ledger/sqlite/reviews reviews-in)
+(use ledger/sqlite/ruling-table rulings-in)
+(use ledger/sqlite/session-notices session-notices-in)
+(use ledger/sqlite/session-rows sessions-in)
+
+(export with-every-record)
+
+(type with-every-record
+  (fn ((ref connection) facts (ref scope))
+    (result facts failure)))
+
+(defn with-every-record (connection loaded scope)
+  (let (roadmap (roadmap-of-scope scope))
+    (let-try (sources (export-sources-in connection
+                                         (clone (:roadmaps loaded))
+                                         (ref roadmap)
+                                         (ref (items-in scope)))
+              events (events-matching connection
+                                      (ref (->event-filter :roadmap-id (clone roadmap)
+                                                           :item-id none
+                                                           :decision-id none
+                                                           :after-id 0)))
+              surrounded (with-export-surroundings connection loaded scope))
+      (ok (assoc surrounded :export-sources sources :events events)))))
+
+(type with-export-surroundings
+  (fn ((ref connection) facts (ref scope))
+    (result facts failure)))
+
+(defn with-export-surroundings (connection loaded scope)
+  (match scope
+    (scope/every-roadmap (let-try (whole (snapshot-within connection
+                                                          (ref item-filter/every-item)))
+                           (ok (assoc loaded :surroundings whole))))
+    ((scope/one-roadmap id)
+     (let-try (exported (item-ids-in connection
+                                     (ref (item-filter/items-of (clone id))))
+               unfinished (item-ids-in connection
+                                       (ref item-filter/unfinished-work)))
+       (with-items-behind connection loaded
+                          (ref (joined exported unfinished))
+                          (ref (vec)))))))
+
+(type export-sources-in
+  (fn ((ref connection)
+       (vec roadmap)
+       (ref (option roadmap-id))
+       (ref item-filter))
+    (result export-sources failure)))
+
+(defn export-sources-in (connection roadmaps roadmap items)
+  (let-try (stored-items (items-within connection items)
+            criteria (criterion-records-in connection items)
+            criterion-verdicts (criterion-verdicts-in connection (clone items))
+            deps (deps-in connection items)
+            sessions (sessions-in connection items)
+            reports (reports-in connection items)
+            fix-requests (fix-requests-in connection items)
+            pull-requests (pull-requests-in connection (clone items))
+            reviews (reviews-in connection (clone items))
+            carries (carries-in connection items)
+            decisions (decisions-matching connection
+                                          (ref (->decision-filter :roadmap-id (clone
+                                                                                roadmap)
+                                                                  :status none
+                                                                  :item none)))
+            option-points (option-points-in connection roadmap)
+            external-blockers (external-blockers-in connection items)
+            item-notices (item-notices-in connection items)
+            decision-notices (decision-notices-in connection roadmap)
+            session-notices (session-notices-in connection items)
+            rulings (rulings-in connection items)
+            proposals (proposal-rows-in connection items)
+            option-skips (option-skips-in connection roadmap)
+            held-starts (held-start-rows-in connection items))
+    (ok (->export-sources :stored-roadmaps roadmaps
+                          :stored-items stored-items
+                          :stored-criteria criteria
+                          :stored-criterion-verdicts criterion-verdicts
+                          :stored-deps deps
+                          :stored-sessions sessions
+                          :stored-reports reports
+                          :stored-fix-requests fix-requests
+                          :stored-pull-requests pull-requests
+                          :stored-reviews reviews
+                          :stored-carries carries
+                          :stored-decisions decisions
+                          :stored-option-points option-points
+                          :stored-external-blockers external-blockers
+                          :stored-item-notices item-notices
+                          :stored-decision-notices decision-notices
+                          :stored-session-notices session-notices
+                          :stored-rulings rulings
+                          :stored-item-proposals (clone (:proposals proposals))
+                          :stored-proposal-criteria (clone (:criteria
+                                                             proposals))
+                          :stored-proposal-deps (clone (:deps proposals))
+                          :stored-option-skips option-skips
+                          :stored-held-starts held-starts))))

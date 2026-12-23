@@ -1,7 +1,7 @@
 (module
   "Loads the rows around some items and decisions.")
 
-(use collections/lists option->vec)
+(use collections/lists joined option->vec)
 (use ledger/core/surrounding-rows surrounding-rows)
 (use ledger/core/facts facts)
 
@@ -10,22 +10,22 @@
                                 with-roadmaps)
 
 (use ledger/failure failure)
-(use ledger/model item-id timestamp)
+(use ledger/model decision-id item-id timestamp)
 (use ledger/operations/snapshot snapshot-within)
 (use ledger/operations/noticed-lines noticed-lines-around)
 (use ledger/sqlite/connection connection)
-(use ledger/sqlite/contenders contenders-of)
+(use ledger/sqlite/deps deps-awaited-from)
 
 (use ledger/sqlite/surrounding-scopes items-reached
                                       linked-decisions)
 
 (use ledger/sqlite/roadmaps roadmaps-of-decisions)
 (use ledger/sqlite/decisions decision-superseded-by)
-(use ledger/sqlite/item-filter item-filter)
+(use ledger/sqlite/item-filter item-filter item-ids-in)
 (use ledger/sqlite/live-sessions live-worker-sessions-in)
 (use ledger/sqlite/notice-scopes items-behind)
 
-(export with-surroundings)
+(export with-items-behind with-surroundings)
 
 (type with-surroundings
   (fn ((ref connection)
@@ -45,10 +45,15 @@
        (ok (with-roadmaps loaded found))))
     ((items scope)
      (let-try (reached (items-reached connection scope))
-       (with-items-behind connection loaded (ref reached))))
+       (with-items-behind connection loaded
+                          (ref reached)
+                          (ref (vec)))))
     ((contenders id)
-     (let-try (competing (contenders-of connection id))
-       (with-items-behind connection loaded (ref competing))))
+     (let-try (competing (item-ids-in connection
+                                      (ref item-filter/unfinished-work)))
+       (with-items-behind connection loaded
+                          (ref (joined (vec (clone id)) competing))
+                          (ref (vec)))))
     ((workers scope)
      (let-try (reached (items-reached connection scope)
                found (live-worker-sessions-in connection
@@ -62,16 +67,20 @@
                                            (ref reached)
                                            (ref linked)
                                            at))
-       (ok (with-noticed-lines loaded found))))))
+       (ok (with-noticed-lines loaded found))))
+    ((dep-chain id)
+     (let-try (found (deps-awaited-from connection id))
+       (ok (assoc loaded :dep-chain found))))))
 
 (type with-items-behind
   (fn ((ref connection)
        facts
-       (ref (vec item-id)))
+       (ref (vec item-id))
+       (ref (vec decision-id)))
     (result facts failure)))
 
-(defn with-items-behind (connection loaded items)
-  (let-try (behind (items-behind connection items (ref (vec)))
+(defn with-items-behind (connection loaded items decisions)
+  (let-try (behind (items-behind connection items decisions)
             found (snapshot-within connection
                                    (ref (item-filter/named-items behind))))
     (ok (assoc loaded :surroundings found))))

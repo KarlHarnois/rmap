@@ -1,0 +1,66 @@
+(module
+  "Loads the rows that the lines of rmap next in a scope come from: its started items, the decisions and the rulings it can list, and the items behind them.")
+
+(use collections/lists joined)
+(use ledger/core/facts facts)
+(use ledger/core/gathered-facts with-decisions)
+(use ledger/core/snapshot scope)
+(use ledger/core/surrounding-rows scope-of-items)
+(use ledger/failure failure)
+(use ledger/model decision-id item-id timestamp)
+(use ledger/model/rulings ruling)
+(use ledger/model/decisions decision decision-id-of)
+
+(use ledger/shell/scoped-items items-in roadmap-of-scope
+                               started-items-in)
+
+(use ledger/shell/surrounding-rows with-items-behind)
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/item-filter item-ids-in)
+(use ledger/sqlite/listable-decisions listable-decisions-in)
+(use ledger/sqlite/next-deliveries deliveries-in)
+(use ledger/sqlite/ruling-table unread-rulings-in)
+(use ledger/sqlite/surrounding-scopes items-reached)
+
+(export with-next-lines)
+
+(type with-next-lines
+  (fn ((ref connection)
+       facts
+       (ref scope)
+       (ref timestamp))
+    (result facts failure)))
+
+(defn with-next-lines (connection loaded scope at)
+  (let (started (started-items-in scope))
+    (let-try (decisions (listable-decisions-in connection
+                                               (ref (roadmap-of-scope scope)))
+              rulings (unread-rulings-in connection (ref (items-in scope)))
+              listed (item-ids-in connection (ref started))
+              ruled (items-ruled-on connection (ref rulings))
+              deliveries (deliveries-in connection (ref started) rulings at)
+              surrounded (with-items-behind connection
+                                            loaded
+                                            (ref (joined listed ruled))
+                                            (ref (ids-of (ref decisions)))))
+      (ok (assoc (with-decisions surrounded decisions)
+                 :deliveries (some deliveries))))))
+
+(type items-ruled-on
+  (fn ((ref connection) (ref (vec ruling)))
+    (result (vec item-id) database-error)))
+
+(defn items-ruled-on (connection rulings)
+  (items-reached connection
+                 (ref (scope-of-items (collect (map (iter rulings)
+                                                 (fn (ruling)
+                                                   (clone (:item ruling)))))))))
+
+(type ids-of
+  (fn ((ref (vec decision)))
+    (vec decision-id)))
+
+(defn ids-of (decisions)
+  (collect (map (iter decisions)
+             (fn (decision)
+               (clone (decision-id-of decision))))))

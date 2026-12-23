@@ -1,36 +1,47 @@
 (module
-  "Reads which items can start, what blocks the others, and which of them can start together.")
+  "Declares the rows that `rmap ready` reads, and decides which items can start, what blocks the others, and which of them can start together.")
 
-(use ledger/core/ready readiness-of)
-(use ledger/core/batch batch-of)
-(use ledger/operations/snapshot load-snapshot)
-(use ledger/operations/transaction in-read-transaction)
-(use ledger/operations/roadmap-scopes requested-scope)
+(use ledger/core/batch batch batch-of batch-size)
+(use ledger/core/decided decided nothing-changed)
+(use ledger/core/facts facts)
 
-(export ready-batch ready-items)
+(use ledger/core/read-set query-rows requested-roadmaps
+                          rows)
 
-(defn ready-items (settings roadmap)
-  (in-read-transaction settings
-    (fn (transaction)
-      (readiness-within (ref (:connection transaction))
-                        settings
-                        (ref roadmap)))))
+(use ledger/core/ready readiness readiness-of)
+(use ledger/core/selection requested-scope)
+(use ledger/refusal refusal)
 
-(defn ready-batch (settings roadmap size)
-  (in-read-transaction settings
-    (fn (transaction)
-      (batch-within (ref (:connection transaction))
-                    settings
-                    (ref roadmap)
-                    (clone size)))))
+(export decide-batch decide-readiness readiness-reads)
 
-(defn readiness-within (connection settings roadmap)
-  (let-try (scope (requested-scope connection settings roadmap)
-            snapshot (load-snapshot connection))
-    (ok (readiness-of (ref snapshot) (ref scope)))))
+(type readiness-reads
+  (fn ((ref requested-roadmaps))
+    (vec rows)))
 
-(defn batch-within (connection settings roadmap size)
-  (let-try (scope (requested-scope connection settings roadmap)
-            snapshot (load-snapshot connection))
-    (ok (batch-of (ref (readiness-of (ref snapshot) (ref scope)))
-                  size))))
+(defn readiness-reads (requested)
+  (vec (rows/about-queries (query-rows/startable-items (clone requested)))))
+
+(type decide-readiness
+  (fn ((ref facts) (ref requested-roadmaps))
+    (result (decided readiness) refusal)))
+
+(defn decide-readiness (facts requested)
+  (map-ok (readiness-in facts requested) nothing-changed))
+
+(type decide-batch
+  (fn ((ref facts) (ref requested-roadmaps) batch-size)
+    (result (decided batch) refusal)))
+
+(defn decide-batch (facts requested size)
+  (map-ok (readiness-in facts requested)
+    (fn (readiness)
+      (nothing-changed (batch-of (ref readiness) size)))))
+
+(type readiness-in
+  (fn ((ref facts) (ref requested-roadmaps))
+    (result readiness refusal)))
+
+(defn readiness-in (facts requested)
+  (let-try (scope (requested-scope (ref (:roadmaps facts)) requested))
+    (ok (readiness-of (ref (:surroundings facts))
+                      (ref scope)))))
