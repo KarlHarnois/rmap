@@ -1,5 +1,5 @@
 (module
-  "Reads what belongs to one roadmap: the ids of its items, its decisions, its decisions and rulings that wait for the manager to read them, and the items and decisions a notice was sent about.")
+  "Reads what belongs to one roadmap: the ids of its items, its decisions, its decisions and rulings that wait for the manager to read them, the notices sent about its items and decisions, and the items and decisions a notice was sent about.")
 
 (use ledger/core/notice-lines notice-subject
                               noticed-subjects)
@@ -11,28 +11,37 @@
 (use ledger/sqlite/connection connection database-error
                               query)
 
-(use ledger/sqlite/decision-notices decision-notices-of-roadmap)
-(use ledger/sqlite/item-notices item-notices-of-roadmap)
+(use ledger/sqlite/decision-notice-table decision-notice-table)
+(use ledger/sqlite/item-notices item-notice-table)
+(use ledger/model/notices decision-notice item-notice)
 (use ledger/sqlite/rows rows->values text-cell)
-(use ledger/sqlite/values text->sql)
+(use ledger/sqlite/values sql-value text->sql)
 (use ledger/model/decisions decision)
 (use ledger/model/rulings ruling)
 (use ledger/sqlite/decisions decisions-where)
 (use ledger/sqlite/ruling-table ruling-table)
 (use ledger/sqlite/tables select-rows)
 
-(export decisions-of-roadmap items-of-roadmap
+(export decision-notices-of-roadmap decisions-of-roadmap
+        item-notices-of-roadmap items-of-roadmap
         noticed-in-roadmap unread-decisions-of-roadmap
         unread-rulings-of-roadmap)
+
+(def item-ids
+  "SELECT items.id FROM items JOIN roadmaps ON roadmaps.id = items.roadmap_id WHERE roadmaps.name = ?1")
+
+(def decision-ids
+  "SELECT decisions.id FROM decisions JOIN roadmaps ON roadmaps.id = decisions.roadmap_id WHERE roadmaps.name = ?1")
+
+(def unread
+  " AND deliver_to IS NOT NULL AND read_at IS NULL")
 
 (type items-of-roadmap
   (fn ((ref connection) (ref roadmap-name))
     (result (vec item-id) database-error)))
 
 (defn items-of-roadmap (connection roadmap)
-  (let-try (rows (query connection
-                        "SELECT items.id FROM items JOIN roadmaps ON roadmaps.id = items.roadmap_id WHERE roadmaps.name = ?1"
-                        (ref (vec (text->sql (as-str (:value roadmap)))))))
+  (let-try (rows (query connection item-ids (ref (named roadmap))))
     (rows->values (ref rows)
       (fn (row)
         (map-ok (text-cell row 0) text->item-id)))))
@@ -46,14 +55,34 @@
             decisions (decision-notices-of-roadmap connection roadmap))
     (ok (noticed-subjects (ref items) (ref decisions)))))
 
+(type item-notices-of-roadmap
+  (fn ((ref connection) (ref roadmap-name))
+    (result (vec item-notice) database-error)))
+
+(defn item-notices-of-roadmap (connection roadmap)
+  (select-rows connection
+               (ref (item-notice-table))
+               (as-str (among "item_id" item-ids))
+               (ref (named roadmap))))
+
+(type decision-notices-of-roadmap
+  (fn ((ref connection) (ref roadmap-name))
+    (result (vec decision-notice) database-error)))
+
+(defn decision-notices-of-roadmap (connection roadmap)
+  (select-rows connection
+               (ref (decision-notice-table))
+               (as-str (among "decision_id" decision-ids))
+               (ref (named roadmap))))
+
 (type decisions-of-roadmap
   (fn ((ref connection) (ref roadmap-name))
     (result (vec decision) database-error)))
 
 (defn decisions-of-roadmap (connection roadmap)
   (decisions-where connection
-                   "roadmap_id = (SELECT id FROM roadmaps WHERE name = ?1)"
-                   (ref (vec (text->sql (as-str (:value roadmap)))))))
+                   (as-str (among "id" decision-ids))
+                   (ref (named roadmap))))
 
 (type unread-decisions-of-roadmap
   (fn ((ref connection) (ref roadmap-name))
@@ -61,8 +90,8 @@
 
 (defn unread-decisions-of-roadmap (connection roadmap)
   (decisions-where connection
-                   "roadmap_id = (SELECT id FROM roadmaps WHERE name = ?1) AND deliver_to IS NOT NULL AND read_at IS NULL"
-                   (ref (vec (text->sql (as-str (:value roadmap)))))))
+                   (as-str (str (among "id" decision-ids) unread))
+                   (ref (named roadmap))))
 
 (type unread-rulings-of-roadmap
   (fn ((ref connection) (ref roadmap-name))
@@ -71,5 +100,17 @@
 (defn unread-rulings-of-roadmap (connection roadmap)
   (select-rows connection
                (ref (ruling-table))
-               "deliver_to IS NOT NULL AND read_at IS NULL AND item_id IN (SELECT items.id FROM items JOIN roadmaps ON roadmaps.id = items.roadmap_id WHERE roadmaps.name = ?1)"
-               (ref (vec (text->sql (as-str (:value roadmap)))))))
+               (as-str (str (among "item_id" item-ids) unread))
+               (ref (named roadmap))))
+
+(type among
+  (fn ((ref str) (ref str)) string))
+
+(defn among (column ids) (str column " IN (" ids ")"))
+
+(type named
+  (fn ((ref roadmap-name))
+    (vec sql-value)))
+
+(defn named (roadmap)
+  (vec (text->sql (as-str (:value roadmap)))))
