@@ -1,5 +1,5 @@
 (module
-  "Gives the changes that record each started item a decision or a dependency newly holds, with its live session and status, so rmap next can list a resume once the hold clears.")
+  "Gives the changes that record each started item a decision, a dependency, an external blocker or a change to an item newly holds, with its live session and status, so rmap next can list a resume once the hold clears.")
 
 (use collections/lists appended)
 (use ledger/core/decided change stored-record)
@@ -7,12 +7,13 @@
 (use ledger/core/found-facts live-worker-on)
 (use ledger/core/started-holds newly-held-starts)
 
-(use ledger/model decision-reach dep item snapshot
-                  timestamp)
+(use ledger/model decision-reach dep external-blocker item
+                  snapshot timestamp)
 
 (use ledger/model/held-starts ->new-held-start)
 
-(export decision-hold-changes dep-hold-changes)
+(export blocker-hold-changes decision-hold-changes
+        dep-hold-changes item-hold-changes)
 
 (type decision-hold-changes
   (fn ((ref facts)
@@ -32,6 +33,26 @@
 (defn dep-hold-changes (facts added at)
   (changes-between facts
                    (ref (depending (ref (:surroundings facts)) added))
+                   at))
+
+(type blocker-hold-changes
+  (fn ((ref facts)
+       (ref external-blocker)
+       (ref timestamp))
+    (vec change)))
+
+(defn blocker-hold-changes (facts added at)
+  (changes-between facts
+                   (ref (blocked (ref (:surroundings facts)) added))
+                   at))
+
+(type item-hold-changes
+  (fn ((ref facts) (ref item) (ref timestamp))
+    (vec change)))
+
+(defn item-hold-changes (facts changed at)
+  (changes-between facts
+                   (ref (holding (ref (:surroundings facts)) changed))
                    at))
 
 (type changes-between
@@ -66,6 +87,27 @@
   (assoc (clone snapshot)
          :deps (appended (clone (:deps snapshot))
                          (clone added))))
+
+(type blocked
+  (fn ((ref snapshot) (ref external-blocker))
+    snapshot))
+
+(defn blocked (snapshot added)
+  (assoc (clone snapshot)
+         :external-blockers (appended (clone (:external-blockers snapshot))
+                                      (clone added))))
+
+(type holding
+  (fn ((ref snapshot) (ref item))
+    snapshot))
+
+(defn holding (snapshot changed)
+  (let (others (collect (map (filter (iter (:items snapshot))
+                               (fn (known)
+                                 (not= (:id known) (:id changed))))
+                             clone)))
+    (assoc (clone snapshot)
+           :items (appended others (clone changed)))))
 
 (type held-start-of
   (fn ((ref facts) (ref item) (ref timestamp))

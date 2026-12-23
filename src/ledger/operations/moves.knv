@@ -1,55 +1,85 @@
 (module
-  "Advances, closes and drops items, each in one transaction.")
+  "Declares the rows that advancing and dropping an item read, and decides from them whether the item may move and what that changes.")
 
-(use ledger/model item item-id)
-(use ledger/core/move advancement->move move)
-(use ledger/operations/move-checks checked-move load-item)
-(use ledger/operations/move-extras move-extra-of)
-(use ledger/operations/move-writes store-move)
-
-(use ledger/operations/transaction in-transaction now
-                                   transaction)
-
-(use ledger/failure failure)
+(use collections/lists joined)
+(use ledger/close-events item-ended)
 (use ledger/core/applied-moves applied)
+(use ledger/core/decided ->decided decided)
+(use ledger/core/facts facts)
 
-(export advance-item close-in drop-item)
+(use ledger/core/found-evidence evidence-reads
+                                found-evidence)
 
-(defn advance-item (settings id advancement)
-  (match (advancement->move advancement)
-    ((ok move) (perform-move settings id move))
-    ((err refused) (err (failure/refused refused)))))
+(use ledger/core/found-facts existing-item live-worker-on)
+(use ledger/core/item-closings closing-changes)
+(use ledger/core/item-drops dropped-item)
+(use ledger/core/move move)
+(use ledger/core/move-changes move-changes)
+(use ledger/core/read-set item-key rows)
+(use ledger/core/requirements check-requirements)
 
-(type close-in
-  (fn ((ref transaction) (ref item-id))
-    (result item failure)))
+(use ledger/core/surrounding-rows scope-of-items
+                                  surrounding-rows)
 
-(defn close-in (transaction id)
-  (apply-move transaction id move/close))
+(use ledger/core/transitions approved-by-item-alone)
+(use ledger/event-declaration no-additions)
+(use ledger/model item item-id)
+(use ledger/model/events event-stamp)
+(use ledger/move-events item-moved)
+(use ledger/refusal refusal)
 
-(defn drop-item (settings id reason)
-  (perform-move settings id (move/drop reason)))
+(export advance-reads decide-advance decide-drop drop-reads)
 
-(defn perform-move (settings id move)
-  (in-transaction settings
-    (fn (transaction)
-      (apply-move transaction (ref id) move))))
+(type advance-reads
+  (fn ((ref item-id)) (vec rows)))
 
-(type apply-move
-  (fn ((ref transaction) (ref item-id) move)
-    (result item failure)))
+(defn advance-reads (id)
+  (let (key (item-key/named (clone id)))
+    (joined (evidence-reads id)
+            (vec (rows/item (clone key))
+                 (rows/worker-session (clone key))
+                 (rows/notices-around key)))))
 
-(defn apply-move (transaction id requested)
-  (let-try (loaded (load-item transaction id)
-            move (checked-move transaction
-                               (ref (:snapshot loaded))
-                               (ref (:item loaded))
-                               requested)
-            extra (move-extra-of transaction
-                                 (ref (:item loaded))
-                                 (ref move)))
-    (store-move transaction
-                (applied (ref (:item loaded))
+(type drop-reads
+  (fn ((ref item-id)) (vec rows)))
+
+(defn drop-reads (id)
+  (let (key (item-key/named (clone id)))
+    (vec (rows/surrounding (surrounding-rows/items (scope-of-items (vec (clone id)))))
+         (rows/worker-session (clone key))
+         (rows/review-session (clone key))
+         (rows/notices-around key))))
+
+(type decide-advance
+  (fn ((ref facts)
+       (ref item-id)
+       move
+       (ref event-stamp))
+    (result (decided item) refusal)))
+
+(defn decide-advance (facts id requested stamp)
+  (let-try (item (existing-item facts id)
+            move (approved-by-item-alone (ref item) requested)
+            _ (check-requirements (ref item)
+                                  (ref move)
+                                  (ref (found-evidence facts id))))
+    (let (moved (applied (ref item)
                          move
-                         (ref (now transaction)))
-                extra)))
+                         (ref (:at stamp))))
+      (ok (->decided :changes (move-changes (ref moved)
+                                            (ref (live-worker-on facts id)))
+                     :events (vec (item-moved (ref moved) (no-additions)))
+                     :reply (clone (:after moved)))))))
+
+(type decide-drop
+  (fn ((ref facts)
+       (ref item-id)
+       string
+       (ref event-stamp))
+    (result (decided item) refusal)))
+
+(defn decide-drop (facts id reason stamp)
+  (let-try (closing (dropped-item facts id reason (ref (:at stamp))))
+    (ok (->decided :changes (closing-changes (ref closing))
+                   :events (vec (item-ended (ref closing)))
+                   :reply (clone (:after (:applied closing)))))))

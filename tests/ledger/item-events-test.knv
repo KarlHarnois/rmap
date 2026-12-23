@@ -1,0 +1,125 @@
+(use json/value copy-of json->items json->source json->text
+                null?)
+
+(use ledger/core/new-items ->item-draft)
+(use ledger/model ->roadmap-id exclusivity item kind status)
+(use ledger/model/events event-type)
+(use support/factories/criteria criteria-from)
+(use support/items id-of work-item)
+(use support/payloads columns side side-int side-text)
+(use ledger/item-events item-added item-edited)
+
+(defn new-research ()
+  (->item-draft :parent none
+                :title (str "work")
+                :description none
+                :criteria (some (vec (str "a criterion")))
+                :kind kind/research
+                :origin (some (work-origin))
+                :priority 0
+                :exclusive exclusivity/not-exclusive
+                :blocked-by (vec (id-of "rm-0002"))
+                :discovered-from none))
+
+(type described (fn (item) item))
+
+(defn described (item)
+  (assoc item :description (some (str "the spec"))))
+
+(defn work-origin ()
+  (:origin (research status/open)))
+
+(defn research (status)
+  (work-item "rm-0001" kind/research status))
+
+(defn side-texts (payload column which)
+  (collect (map (iter (unwrap (json->items (ref (side payload column which)))))
+             (fn (value)
+               (unwrap (json->text (copy-of value)))))))
+
+(deftest an-added-item-records-every-column-it-sets
+  (let (payload (copy-of (ref (:payload (item-added (ref (described (research status/open)))
+                                                    (ref (new-research)))))))
+    (assert (= (columns payload)
+               (vec (str "blocked_by")
+                    (str "closed_at")
+                    (str "criteria")
+                    (str "description")
+                    (str "discovered_from")
+                    (str "exclusive")
+                    (str "kind")
+                    (str "origin")
+                    (str "parent_id")
+                    (str "priority")
+                    (str "status")
+                    (str "title"))))
+    (assert (null? (ref (side payload "title" "old"))))
+    (assert (null? (ref (side payload "description" "old"))))
+    (assert (= (side-text payload "description" "new")
+               (some (str "the spec"))))
+    (assert (null? (ref (side payload "parent_id" "new"))))))
+
+(deftest an-edit-records-only-the-fields-that-changed
+  (let (before (described (research status/open))
+        after (assoc (clone before) :title (str "new") :priority 3)
+        payload (copy-of (ref (:payload (item-edited (ref before)
+                                                     (ref after))))))
+    (assert (= (columns payload)
+               (vec (str "priority") (str "title"))))
+    (assert (= (side-text payload "title" "old")
+               (some (str "work"))))
+    (assert (= (side-text payload "title" "new")
+               (some (str "new"))))
+    (assert (= (side-int payload "priority" "old") (some 0)))
+    (assert (= (side-int payload "priority" "new") (some 3)))))
+
+(deftest an-added-item-records-its-criteria-as-a-new-array
+  (let (item (assoc (described (research status/open))
+                    :criteria (criteria-from (vec (str "first")
+                                                  (str "second"))))
+        payload (copy-of (ref (:payload (item-added (ref item)
+                                                    (ref (new-research)))))))
+    (assert (null? (ref (side payload "criteria" "old"))))
+    (assert (= (side-texts payload "criteria" "new")
+               (vec (str "first") (str "second"))))))
+
+(deftest an-edit-records-the-old-and-new-criteria-arrays
+  (let (before (assoc (described (research status/open))
+                      :criteria (criteria-from (vec (str "old"))))
+        after (assoc (clone before)
+                     :criteria (criteria-from (vec (str "new"))))
+        payload (copy-of (ref (:payload (item-edited (ref before)
+                                                     (ref after))))))
+    (assert (= (side-texts payload "criteria" "old")
+               (vec (str "old"))))
+    (assert (= (side-texts payload "criteria" "new")
+               (vec (str "new"))))))
+
+(deftest an-added-item-records-the-payload-the-ledger-holds
+  (let (item (assoc (described (research status/open))
+                    :criteria (criteria-from (vec (str "first")))
+                    :exclusive exclusivity/exclusive)
+        draft (item-added (ref item)
+                          (ref (assoc (new-research)
+                                      :discovered-from (some (id-of
+                                                               "rm-0003"))))))
+    (assert (= (:type draft) event-type/item-added))
+    (assert (= (:roadmap-id draft)
+               (some (->roadmap-id :value (str "rm-road")))))
+    (assert (= (:item-id draft)
+               (some (id-of "rm-0001"))))
+    (assert (= (json->source (ref (:payload draft)))
+               "{\"changes\":{\"blocked_by\":{\"new\":[\"rm-0002\"],\"old\":null},\"closed_at\":{\"new\":null,\"old\":null},\"criteria\":{\"new\":[\"first\"],\"old\":null},\"description\":{\"new\":\"the spec\",\"old\":null},\"discovered_from\":{\"new\":[\"rm-0003\"],\"old\":null},\"exclusive\":{\"new\":true,\"old\":null},\"kind\":{\"new\":\"research\",\"old\":null},\"origin\":{\"new\":\"planned\",\"old\":null},\"parent_id\":{\"new\":null,\"old\":null},\"priority\":{\"new\":0,\"old\":null},\"status\":{\"new\":\"open\",\"old\":null},\"title\":{\"new\":\"work\",\"old\":null}}}"))))
+
+(deftest an-edited-item-records-the-payload-the-ledger-holds
+  (let (before (described (research status/open))
+        after (assoc (clone before)
+                     :title (str "new")
+                     :exclusive exclusivity/exclusive
+                     :parent (some (id-of "rm-0009")))
+        draft (item-edited (ref before) (ref after)))
+    (assert (= (:type draft) event-type/edited))
+    (assert (= (:item-id draft)
+               (some (id-of "rm-0001"))))
+    (assert (= (json->source (ref (:payload draft)))
+               "{\"changes\":{\"exclusive\":{\"new\":true,\"old\":false},\"parent_id\":{\"new\":\"rm-0009\",\"old\":null},\"title\":{\"new\":\"new\",\"old\":\"work\"}}}"))))

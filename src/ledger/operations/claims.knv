@@ -1,116 +1,116 @@
 (module
-  "Claims an item for a session, or takes it over from an ended one, in one transaction: the session the claim starts, with its branch and base, and the session it takes over from. Reads the id of the session an item is claimed by.")
+  "Declares the rows that claiming an item reads, and decides from them whether a session may claim it or take it over from an ended one, and what that changes: the session the claim starts, with its branch and base, and the session it takes over from.")
 
-(use ledger/model item item-id)
+(use ledger/core/applied-moves applied applied-move)
+(use ledger/core/claims claim-of claim-type)
+(use ledger/core/continued-starts continued-start)
+(use ledger/core/decided ->decided decided)
+(use ledger/core/facts facts)
+(use ledger/core/move move)
+(use ledger/core/move-changes move-changes)
+(use ledger/core/read-set item-key rows work-rows)
+(use ledger/core/snapshot existing)
+(use ledger/core/surrounding-rows surrounding-rows)
+(use ledger/core/transitions approved-move)
+(use ledger/model item item-id session)
+(use ledger/model/events event-stamp)
+(use ledger/model/references branch-name text->branch-name)
 
 (use ledger/model/sessions ->session-start ->takeover
-                           claim-request session-id
-                           session-start takeover)
+                           claim-request session-start
+                           takeover)
 
-(use ledger/core/move move)
-(use ledger/core/continued-starts continued-start)
-(use ledger/operations/move-checks checked-move load-item)
-(use ledger/operations/move-extras takeover->extra)
-(use ledger/operations/move-writes store-move)
-(use ledger/operations/session-names check-name-free)
+(use ledger/move-events item-moved)
+(use ledger/refusal refusal session-refusal)
+(use ledger/takeover-events takeover-additions)
 
-(use ledger/operations/transaction in-transaction now
-                                   resolved-settings
-                                   transaction)
+(export ->claim-order claim-order claim-reads decide-claim)
 
-(use ledger/failure failure)
-(use ledger/core/claims claim-of claim-type)
-(use ledger/sqlite/worker-sessions last-ended-worker-session)
+(defstruct claim-order
+  :item item-id
+  :request claim-request
+  :default-branch branch-name)
 
-(use ledger/sqlite/connection connection database-error
-                              database-failure)
+(type claim-reads
+  (fn ((ref claim-order)) (vec rows)))
 
-(use ledger/sqlite/sessions live-session-id)
-(use ledger/model/references branch-name text->branch-name)
-(use ledger/core/applied-moves applied)
+(defn claim-reads (order)
+  (let (id (ref (:item order))
+        name (clone (:session (:request order))))
+    (vec (rows/surrounding (surrounding-rows/contenders (clone id)))
+         (rows/about-work (work-rows/ended-worker (clone id)))
+         (rows/about-work (work-rows/live-session name))
+         (rows/notices-around (item-key/named (clone id))))))
 
-(export claim-item claimant-id)
+(type decide-claim
+  (fn ((ref facts)
+       (ref claim-order)
+       (ref event-stamp))
+    (result (decided item) refusal)))
 
-(defn claim-item (settings id request)
-  (in-transaction settings
-    (fn (transaction)
-      (claim-in transaction
-                (ref settings)
-                (ref id)
-                (ref request)))))
+(defn decide-claim (facts order stamp)
+  (let (surroundings (ref (:surroundings facts)))
+    (let-try (item (existing surroundings (ref (:item order)))
+              move (approved-move surroundings
+                                  (ref item)
+                                  (claim-move order
+                                              (ref (takeover-of facts
+                                                                (ref item)))))
+              _ (check-name-free facts
+                                 (ref (:session (:request order)))))
+      (ok (claimed (ref (applied (ref item)
+                                 move
+                                 (ref (:at stamp))))
+                   (ref (takeover-of facts (ref item))))))))
 
-(type claimant-id
-  (fn ((ref connection) (ref item))
-    (result session-id failure)))
+(type claimed
+  (fn ((ref applied-move)
+       (ref (option takeover)))
+    (decided item)))
 
-(defn claimant-id (connection item)
-  (let-try (live (live-session-id connection (ref (:id item))))
-    (ok-or live
-           (failure/database (database-failure (str "the item has no live session"))))))
+(defn claimed (applied takeover)
+  (->decided :changes (move-changes applied (ref none))
+             :events (vec (item-moved applied (takeover-additions takeover)))
+             :reply (clone (:after applied))))
 
-(type claim-in
-  (fn ((ref transaction)
-       (ref resolved-settings)
-       (ref item-id)
-       (ref claim-request))
-    (result item failure)))
+(type takeover-of
+  (fn ((ref facts) (ref item))
+    (option takeover)))
 
-(defn claim-in (transaction settings id request)
-  (let-try (loaded (load-item transaction id)
-            takeover (takeover-of (ref (:connection transaction))
-                                  (ref (:item loaded)))
-            move (checked-move transaction
-                               (ref (:snapshot loaded))
-                               (ref (:item loaded))
-                               (claim-move settings request (ref takeover)))
-            _ (check-name-free (ref (:connection transaction))
-                               (ref (:session request))))
-    (store-move transaction
-                (applied (ref (:item loaded))
-                         move
-                         (ref (now transaction)))
-                (takeover->extra takeover))))
+(defn takeover-of (facts item)
+  (match (map-some (claim-of item) :type)
+    ((some claim-type/taking-over)
+     (some (->takeover :ended (map-some (first (:ended-workers facts)) clone))))
+    (_ none)))
 
-(defn takeover-of (connection item)
-  (match (claim-of item)
-    ((some plan)
-     (planned-takeover connection item (:type plan)))
-    (none (ok none))))
+(type claim-move
+  (fn ((ref claim-order)
+       (ref (option takeover)))
+    move))
 
-(defn claim-move (settings request takeover)
-  (move/claim (continued-start (ref (claim-start settings request))
-                               request takeover)))
+(defn claim-move (order takeover)
+  (move/claim (continued-start (ref (claim-start order))
+                               (ref (:request order))
+                               takeover)))
 
 (type claim-start
-  (fn ((ref resolved-settings) (ref claim-request))
-    session-start))
+  (fn ((ref claim-order)) session-start))
 
-(defn claim-start (settings request)
-  (let (session (clone (:session request)))
+(defn claim-start (order)
+  (let (request (ref (:request order))
+        session (clone (:session request)))
     (->session-start :branch (unwrap-or (clone (:branch request))
                                         (text->branch-name (clone (:name
                                                                     session))))
-                     :base (base-of settings request)
+                     :base (unwrap-or (clone (:base request))
+                                      (clone (:default-branch order)))
                      :session session)))
 
-(type base-of
-  (fn ((ref resolved-settings) (ref claim-request))
-    branch-name))
+(type check-name-free
+  (fn ((ref facts) (ref session))
+    (result unit refusal)))
 
-(defn base-of (settings request)
-  (match (:base request)
-    ((some base) (clone base))
-    (none (clone (:default-branch settings)))))
-
-(defn planned-takeover (connection item plan-type)
-  (match plan-type
-    (first-worker (ok none))
-    (taking-over (ended-worker-takeover connection item))))
-
-(type ended-worker-takeover
-  (fn ((ref connection) (ref item))
-    (result (option takeover) database-error)))
-
-(defn ended-worker-takeover (connection item)
-  (let-try (ended (last-ended-worker-session connection (ref (:id item))))
-    (ok (some (->takeover :ended ended)))))
+(defn check-name-free (facts name)
+  (if (empty? (:live-sessions facts))
+    (ok (do))
+    (err (refusal/session (session-refusal/session-busy (clone name))))))

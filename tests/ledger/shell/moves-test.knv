@@ -1,0 +1,783 @@
+(use ledger/model ->item-id ->session ->timestamp kind
+                  origin status)
+
+(use ledger/model/sessions ->claim-request end-reason)
+
+(use ledger/shell/moves advance-item claim-item close-item
+                        drop-item)
+
+(use ledger/shell/session-end end-session)
+
+(use support/pull-requests review-as review-start-as
+                           reviewed)
+
+(use support/build-moves advance approved-in-review-build
+                         build claim-of claimed-build
+                         fixing-build
+                         in-review-claimed-build
+                         merged-build)
+
+(use support/claim-sessions abandoned abandoned-build
+                            fix-session last-payload
+                            live-session research-claim
+                            taken-over worker-session)
+
+(use support/session-rows end-reasons live-review-sessions
+                          review-end-reasons)
+
+(use support/item-drafts added-id blocked-research
+                         kind-item-draft research)
+
+(use support/item-moves claim-by claimed reported-research
+                        worker-name)
+
+(use support/ledger roadmap-name scratch-ledger
+                    session-named)
+
+(use support/ledger-reads all-events refusal-code-of)
+(use json/value field json->bool json->text)
+
+(use support/references actor-of branch-name-of
+                        commit-sha-of)
+
+(use ledger/failure failure)
+(use ledger/core/move ->advancement kind-change)
+(use ledger/refusal item-refusal refusal)
+(use ledger/model/decisions decision-id-of)
+(use ledger/core/decision-moves ->acceptance)
+(use ledger/core/option-choices option-choice)
+(use ledger/operations/head-records record-head)
+(use ledger/model/pull-requests verdict)
+
+(use ledger/shell/decisions accept-decision propose-decision
+                            reject-decision)
+
+(use support/shas first-sha second-sha)
+(use support/decisions proposal-in)
+(use ledger/commands/proposals add-proposals list-proposals)
+(use ledger/core/read-tables tables-of)
+
+(use ledger/model/follow-ups ->follow-up-decision
+                             proposal-link)
+
+(use ledger/shell/deps add-dep)
+(use ledger/shell/notices notify-item)
+(use ledger/operations/item-closes item-close-reads)
+(use ledger/operations/items show-item)
+(use support/follow-ups draft with-draft-after)
+
+(use support/hidden-tables hide-tables-outside
+                           make-unreadable)
+
+(use support/notice-kinds notice-kind-named)
+(use ledger/operations/reviews record-review)
+(use ledger/operations/claims ->claim-order claim-reads)
+(use ledger/operations/moves advance-reads drop-reads)
+
+(def clock-time "2026-03-03T00:00:00Z")
+
+(defn settings-with-default-branch (name branch)
+  (assoc (scratch-ledger name)
+         :default-branch (branch-name-of branch)))
+
+(defn bare-request ()
+  (->claim-request :session (->session :name (str "s2"))
+                   :branch none
+                   :base none))
+
+(defn takeover-flag (settings)
+  (field (ref (last-payload settings)) "takeover"))
+
+(defn rejected-raised-by (settings item)
+  (let (id (raised-by settings item none))
+    (unwrap-ok (reject-decision settings (clone id) (str "Not now.")))
+    id))
+
+(defn raised-by (settings item supersedes)
+  (clone (decision-id-of (unwrap-ok (propose-decision
+                                      settings
+                                      (assoc (proposal-in roadmap-name)
+                                             :item (some (clone item))
+                                             :supersedes supersedes))))))
+
+(defn accepted (settings id)
+  (unwrap-ok (accept-decision settings
+                              (clone id)
+                              (->acceptance :option (option-choice/by-number 1)
+                                            :justification (str "Because.")
+                                            :consequences (str "Go on."))))
+  id)
+
+(defn epic-with-build-child (settings)
+  (let (epic (added-id settings (kind-item-draft kind/epic)))
+    (pair (clone epic)
+          (added-id settings
+                    (assoc (kind-item-draft kind/build) :parent (some epic))))))
+
+(defn proposed (settings source drafts)
+  (unwrap-ok (add-proposals settings
+                            (clone source)
+                            (session-named "manager")
+                            drafts)))
+
+(defn raised (settings source)
+  (unwrap-ok (propose-decision settings
+                               (assoc (proposal-in roadmap-name)
+                                      :item (some (clone source))))))
+
+(defn chosen (settings decision number)
+  (unwrap-ok (accept-decision settings
+                              (clone (decision-id-of decision))
+                              (->acceptance :option (option-choice/by-number
+                                                      number)
+                                            :justification (str "It fits.")
+                                            :consequences (str "None.")))))
+
+(defn linked-draft (id decision number)
+  (assoc (draft id)
+         :linked-to (proposal-link/to-decision
+                      (->follow-up-decision
+                        :decision (clone (decision-id-of decision))
+                        :option (clone (:id (at (:options decision)
+                                                (dec number))))))))
+
+(defn created-items (settings source)
+  (collect (map (iter (unwrap-ok (list-proposals settings (clone source))))
+             (fn (proposal)
+               (clone (:created-item proposal))))))
+
+(defn shown (settings id)
+  (unwrap-ok (show-item settings (clone id))))
+
+(defn waiting-on (settings id)
+  (let (waiting (claimed settings (research settings)))
+    (unwrap-ok (add-dep settings (clone waiting) (clone id)))
+    waiting))
+
+(defn noticed (settings id)
+  (unwrap-ok (notify-item settings
+                          (clone id)
+                          (session-named "manager")
+                          (notice-kind-named "stall"))))
+
+(defn tables-without (read-set hidden)
+  (let (tables (tables-of read-set))
+    (collect (map (filter (iter tables)
+                    (fn (table)
+                      (not= (as-str table) hidden)))
+                  clone))))
+
+(deftest claiming-an-epic-is-refused
+  (let (settings (scratch-ledger "claim-epic")
+        epic (added-id (ref settings) (kind-item-draft kind/epic)))
+    (assert (= (refusal-code-of
+                 (claim-item (ref settings) epic (claim-by "worker")))
+               (some (str "epic-status-computed"))))))
+
+(deftest claiming-an-item-with-a-live-worker-is-refused
+  (let (settings (scratch-ledger "claim-twice")
+        item (claimed (ref settings)
+                      (research (ref settings)))
+        logged (len (unwrap-ok (all-events (ref settings)))))
+    (assert (= (refusal-code-of
+                 (claim-item (ref settings) item (claim-by "other")))
+               (some (str "worker-session-live"))))
+    (assert (= (len (unwrap-ok (all-events (ref settings))))
+               logged))))
+
+(deftest claiming-a-blocked-item-is-refused
+  (let (settings (scratch-ledger "claim-blocked")
+        blocker (research (ref settings))
+        blocked (blocked-research (ref settings) blocker))
+    (assert (= (refusal-code-of
+                 (claim-item (ref settings) blocked (claim-by "worker")))
+               (some (str "not-ready"))))))
+
+(deftest a-claim-defaults-the-branch-to-the-session-name
+  (let (settings (scratch-ledger "claim-defaults"))
+    (assert (= (research-claim (ref settings) (claim-by "s1"))
+               (live-session "s1" "s1" "main")))))
+
+(deftest a-claim-keeps-the-branch-and-base-it-is-given
+  (let (settings (scratch-ledger "claim-flags"))
+    (assert (= (research-claim (ref settings)
+                               (->claim-request
+                                 :session (->session :name (str "s1"))
+                                 :branch (some (branch-name-of "feature"))
+                                 :base (some (branch-name-of "release"))))
+               (live-session "s1" "feature" "release")))))
+
+(deftest a-claim-under-the-name-of-a-live-session-is-refused
+  (let (settings (scratch-ledger "claim-session-busy")
+        first (research (ref settings))
+        second (research (ref settings)))
+    (assert (ok? (claim-item (ref settings) first (claim-by "s1"))))
+    (assert (= (refusal-code-of
+                 (claim-item (ref settings) second (claim-by "s1")))
+               (some (str "session-busy"))))))
+
+(deftest a-claim-under-the-name-of-a-live-review-session-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "claim-review-name-busy")
+        under-review (in-review-claimed-build (ref settings))
+        item (research (ref settings)))
+    (review-start-as (ref settings) (ref under-review) "r1")
+    (let (logged (len (unwrap-ok (all-events (ref settings)))))
+      (assert (= (refusal-code-of
+                   (claim-item (ref settings) item (claim-by "r1")))
+                 (some (str "session-busy"))))
+      (assert (= (len (unwrap-ok (all-events (ref settings))))
+                 logged))
+      (assert (= (end-reasons (ref settings))
+                 (vec none))))))
+
+(deftest a-name-is-free-again-once-its-session-ends
+  (let (settings (scratch-ledger "claim-name-reused")
+        first (research (ref settings))
+        second (research (ref settings)))
+    (assert (ok? (claim-item (ref settings) first (claim-by "s1"))))
+    (assert (ok? (end-session (ref settings)
+                              (->session :name (str "s1"))
+                              end-reason/abandoned)))
+    (assert (= (claim-of (claim-item (ref settings) second (claim-by "s1")))
+               (live-session "s1" "s1" "main")))))
+
+(deftest a-claim-without-a-base-starts-from-the-default-branch
+  (let (settings (settings-with-default-branch "claim-start-default-base"
+                                               "trunk"))
+    (assert (= (research-claim (ref settings) (bare-request))
+               (live-session "s2" "s2" "trunk")))))
+
+(deftest a-takeover-of-a-dispatched-item-starts-a-work-session-in-place
+  (let (settings (scratch-ledger "takeover-dispatched")
+        id (abandoned-build (ref settings))
+        item (taken-over (ref settings) (ref id)))
+    (assert (= (:status item) status/dispatched))
+    (assert (= (:claim item)
+               (worker-session (ref id))))))
+
+(deftest a-takeover-with-its-own-branch-and-base-keeps-them
+  (let (settings (scratch-ledger "takeover-own-branch")
+        id (abandoned-build (ref settings))
+        request (assoc (claim-by "s2")
+                       :branch (some (branch-name-of "fresh"))
+                       :base (some (branch-name-of "trunk"))))
+    (assert (= (claim-of (claim-item (ref settings) id request))
+               (live-session "s2" "fresh" "trunk")))))
+
+(deftest a-takeover-of-a-fixing-item-starts-a-fix-session-in-place
+  (let (settings (scratch-ledger "takeover-fixing")
+        id (abandoned (ref settings)
+                      (fixing-build (ref settings)))
+        item (taken-over (ref settings) (ref id)))
+    (assert (= (:status item) status/fixing))
+    (assert (= (:claim item)
+               (fix-session (worker-session (ref id)))))))
+
+(deftest a-takeover-event-names-the-ended-session
+  (let (settings (scratch-ledger "takeover-event")
+        id (abandoned-build (ref settings)))
+    (taken-over (ref settings) (ref id))
+    (let (payload (last-payload (ref settings)))
+      (assert (= (json->bool (unwrap (field (ref payload) "takeover")))
+                 (some true)))
+      (assert (= (json->text (unwrap (field (ref payload) "ended_session")))
+                 (some (worker-name (ref id))))))))
+
+(deftest a-first-claim-event-has-no-takeover
+  (let (settings (scratch-ledger "first-claim-event"))
+    (claimed-build (ref settings))
+    (assert (none? (field (ref (last-payload (ref settings)))
+                          "takeover")))))
+
+(deftest a-takeover-under-the-name-of-a-live-session-is-refused-and-writes-nothing
+  (let (settings (scratch-ledger "takeover-session-busy")
+        busy (claimed (ref settings)
+                      (research (ref settings)))
+        id (abandoned (ref settings)
+                      (claimed (ref settings)
+                               (research (ref settings))))
+        logged (len (unwrap-ok (all-events (ref settings)))))
+    (assert (= (refusal-code-of (claim-item (ref settings)
+                                            id
+                                            (claim-by (as-str (worker-name (ref busy))))))
+               (some (str "session-busy"))))
+    (assert (= (len (unwrap-ok (all-events (ref settings))))
+               logged))
+    (assert (= (end-reasons (ref settings))
+               (vec none (some (str "abandoned")))))))
+
+(deftest a-takeover-of-a-fixing-build-keeps-its-live-review-session
+  (let (settings (scratch-ledger "takeover-keeps-review")
+        id (in-review-claimed-build (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (ok? (advance (ref settings) (clone id) status/fixing)))
+    (abandoned (ref settings) (clone id))
+    (taken-over (ref settings) (ref id))
+    (assert (= (live-review-sessions (ref settings))
+               (vec (str "r1"))))
+    (assert (= (review-end-reasons (ref settings))
+               (vec none)))))
+
+(deftest a-first-claim-takes-over-from-no-session
+  (let (settings (scratch-ledger "takeover-of-open"))
+    (assert (ok? (claim-item (ref settings)
+                             (research (ref settings))
+                             (claim-by "s1"))))
+    (assert (none? (takeover-flag (ref settings))))))
+
+(deftest a-takeover-names-the-ended-worker
+  (let (settings (scratch-ledger "takeover-of-ended")
+        id (abandoned-build (ref settings))
+        item (taken-over (ref settings) (ref id)))
+    (assert (= (:claim item)
+               (worker-session (ref id))))
+    (assert (= (json->text (unwrap (field (ref (last-payload (ref settings)))
+                                          "ended_session")))
+               (some (worker-name (ref id)))))))
+
+(deftest an-item-no-claim-accepts-takes-over-from-no-session
+  (let (settings (scratch-ledger "takeover-of-in-review")
+        id (in-review-claimed-build (ref settings)))
+    (assert (= (refusal-code-of (claim-item (ref settings) id (claim-by "s2")))
+               (some (str "invalid-transition"))))))
+
+(deftest a-kind-change-is-refused-unless-the-item-advances-to-dispatched
+  (let (settings (scratch-ledger "kind-change-needs-dispatch")
+        research (reported-research (ref settings)))
+    (assert (= (advance-item (ref settings)
+                             (clone research)
+                             (->advancement
+                               :to status/dropped
+                               :kind-change kind-change/become-build))
+               (err (failure/refused (refusal/item
+                                       item-refusal/invalid-kind-change)))))))
+
+(deftest every-event-records-the-settings-actor
+  (let (settings (scratch-ledger "actor-recorded")
+        _research (reported-research (ref settings)))
+    (assert (every? (iter (unwrap-ok (all-events (ref settings))))
+              (fn (event)
+                (= (:actor event) (actor-of "tester")))))))
+
+(deftest dropping-an-epic-whose-children-are-closed-records-its-close
+  (let (settings (scratch-ledger "drop-closed-epic")
+        family (epic-with-build-child (ref settings))
+        _ (unwrap-ok (drop-item (ref settings)
+                                (clone (second family))
+                                (str "obsolete")))
+        dropped (unwrap-ok (drop-item (ref settings)
+                                      (clone (first family))
+                                      (str "emptied"))))
+    (assert (= (:status dropped) status/dropped))
+    (assert (= (:closed-at dropped)
+               (some (->timestamp :value (str clock-time)))))))
+
+(deftest dropping-an-epic-with-an-open-child-is-refused
+  (let (settings (scratch-ledger "drop-open-epic")
+        family (epic-with-build-child (ref settings)))
+    (assert (= (refusal-code-of (drop-item (ref settings)
+                                           (clone (first family))
+                                           (str "emptied")))
+               (some (str "epic-status-computed"))))))
+
+(deftest closing-an-open-item-is-refused
+  (let (settings (scratch-ledger "close-open"))
+    (assert (= (refusal-code-of (close-item (ref settings)
+                                            (build (ref settings))))
+               (some (str "invalid-transition"))))))
+
+(deftest a-research-item-cannot-enter-review
+  (let (settings (scratch-ledger "research-review")
+        item (claimed (ref settings)
+                      (research (ref settings))))
+    (assert (= (refusal-code-of (advance (ref settings) item status/in-review))
+               (some (str "invalid-transition"))))))
+
+(deftest dropping-a-dropped-item-is-refused
+  (let (settings (scratch-ledger "drop-twice")
+        item (research (ref settings)))
+    (assert (ok? (drop-item (ref settings)
+                            (clone item)
+                            (str "obsolete"))))
+    (assert (= (refusal-code-of (drop-item (ref settings) item (str "again")))
+               (some (str "invalid-transition"))))))
+
+(deftest a-reopen-ends-the-session-and-frees-the-item-for-a-new-one
+  (let (settings (scratch-ledger "reopen-ends-session")
+        item (claimed (ref settings)
+                      (research (ref settings))))
+    (assert (= (claim-of (advance (ref settings) (clone item) status/open))
+               none))
+    (assert (ok? (claim-item (ref settings) item (claim-by "s2"))))
+    (assert (= (end-reasons (ref settings))
+               (vec (some (str "reopened")) none)))))
+
+(deftest a-merge-an-accept-and-a-drop-end-the-session-as-finished
+  (let (settings (scratch-ledger "finish-ends-session")
+        merged (approved-in-review-build (ref settings))
+        accepted (reported-research (ref settings))
+        dropped (claimed (ref settings)
+                         (research (ref settings))))
+    (assert (ok? (advance (ref settings) (clone merged) status/merging)))
+    (assert (= (claim-of (close-item (ref settings) merged))
+               none))
+    (assert (= (claim-of (close-item (ref settings) accepted))
+               none))
+    (assert (= (claim-of (drop-item (ref settings) dropped (str "obsolete")))
+               none))
+    (assert (= (end-reasons (ref settings))
+               (vec (some (str "finished"))
+                    (some (str "finished"))
+                    (some (str "finished")))))))
+
+(deftest a-research-item-reaches-reported-only-through-its-report
+  (let (settings (scratch-ledger "advance-into-reported")
+        id (claimed (ref settings)
+                    (research (ref settings))))
+    (assert (= (refusal-code-of (advance (ref settings) id status/reported))
+               (some (str "invalid-transition"))))))
+
+(deftest a-build-cannot-skip-its-report-into-review
+  (let (settings (scratch-ledger "advance-into-review")
+        id (claimed-build (ref settings)))
+    (assert (= (refusal-code-of (advance (ref settings) id status/in-review))
+               (some (str "invalid-transition"))))))
+
+(deftest a-build-in-review-moves-to-merging-only-once-approved
+  (let (settings (scratch-ledger "merge-needs-approval")
+        id (in-review-claimed-build (ref settings)))
+    (assert (= (refusal-code-of
+                 (advance (ref settings) (clone id) status/merging))
+               (some (str "not-approved"))))
+    (reviewed (ref settings)
+              (ref id)
+              "r1" verdict/approve first-sha)
+    (assert (ok? (advance (ref settings) id status/merging)))))
+
+(deftest a-change-request-holds-the-build-in-review
+  (let (settings (scratch-ledger "merge-held-by-changes")
+        id (approved-in-review-build (ref settings)))
+    (reviewed (ref settings)
+              (ref id)
+              "r2" verdict/changes first-sha)
+    (assert (= (refusal-code-of (advance (ref settings) id status/merging))
+               (some (str "not-approved"))))))
+
+(deftest a-recorded-head-voids-the-approval-of-the-older-head
+  (let (settings (scratch-ledger "merge-old-head")
+        id (approved-in-review-build (ref settings)))
+    (assert (ok? (record-head (ref settings)
+                              (clone id)
+                              (commit-sha-of second-sha))))
+    (assert (= (refusal-code-of (advance (ref settings) id status/merging))
+               (some (str "not-approved"))))))
+
+(deftest an-approval-counts-again-when-the-head-returns-to-its-sha
+  (let (settings (scratch-ledger "merge-head-returns")
+        id (approved-in-review-build (ref settings)))
+    (assert (ok? (record-head (ref settings)
+                              (clone id)
+                              (commit-sha-of second-sha))))
+    (assert (ok? (record-head (ref settings)
+                              (clone id)
+                              (commit-sha-of first-sha))))
+    (assert (ok? (advance (ref settings) id status/merging)))))
+
+(deftest a-build-cannot-merge-while-a-decision-it-raised-is-proposed
+  (let (settings (scratch-ledger "merge-held-by-proposed")
+        id (approved-in-review-build (ref settings)))
+    (raised-by (ref settings) (ref id) none)
+    (assert (= (refusal-code-of
+                 (advance (ref settings) (clone id) status/merging))
+               (some (str "decisions-pending"))))))
+
+(deftest a-rejected-raised-decision-holds-the-merge-until-a-successor-is-accepted
+  (let (settings (scratch-ledger "merge-held-by-rejected")
+        id (approved-in-review-build (ref settings))
+        rejected (rejected-raised-by (ref settings) (ref id))
+        successor (raised-by (ref settings)
+                             (ref id)
+                             (some rejected)))
+    (assert (= (refusal-code-of
+                 (advance (ref settings) (clone id) status/merging))
+               (some (str "decisions-pending"))))
+    (accepted (ref settings) successor)
+    (assert (ok? (advance (ref settings) id status/merging)))))
+
+(deftest a-build-moves-to-fixing-while-a-decision-it-raised-is-proposed
+  (let (settings (scratch-ledger "fixing-not-held")
+        id (approved-in-review-build (ref settings)))
+    (raised-by (ref settings) (ref id) none)
+    (assert (ok? (advance (ref settings) id status/fixing)))))
+
+(deftest moving-a-build-to-fixing-keeps-its-live-review-session
+  (let (settings (scratch-ledger "fixing-keeps-review")
+        id (in-review-claimed-build (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (assert (ok? (advance (ref settings) (clone id) status/fixing)))
+    (assert (= (review-end-reasons (ref settings))
+               (vec none)))))
+
+(deftest moving-a-build-to-merging-keeps-its-live-review-session
+  (let (settings (scratch-ledger "merging-keeps-review")
+        id (approved-in-review-build (ref settings)))
+    (review-start-as (ref settings) (ref id) "r2")
+    (assert (ok? (advance (ref settings) (clone id) status/merging)))
+    (assert (= (review-end-reasons (ref settings))
+               (vec (some (str "finished")) none)))))
+
+(deftest dropping-an-item-ends-its-live-review-session-as-superseded
+  (let (settings (scratch-ledger "drop-ends-review")
+        id (in-review-claimed-build (ref settings)))
+    (review-start-as (ref settings) (ref id) "r2")
+    (assert (ok? (drop-item (ref settings)
+                            (clone id)
+                            (str "obsolete"))))
+    (assert (= (review-end-reasons (ref settings))
+               (vec (some (str "superseded")))))))
+
+(deftest closing-a-reported-item-accepts-it-and-ends-its-session
+  (let (settings (scratch-ledger "close-accepts")
+        id (reported-research (ref settings))
+        closed (unwrap-ok (close-item (ref settings) (clone id))))
+    (assert (= (:status closed) status/accepted))
+    (assert (some? (:closed-at closed)))
+    (assert (none? (:claim closed)))
+    (assert (= (ref (:item (shown (ref settings) (ref id))))
+               (ref closed)))
+    (assert (= (end-reasons (ref settings))
+               (vec (some (str "finished")))))))
+
+(deftest a-close-creates-the-items-its-proposals-describe
+  (let (settings (scratch-ledger "close-creates")
+        source (reported-research (ref settings)))
+    (proposed (ref settings)
+              (ref source)
+              (vec (assoc (draft "p1")
+                          :criteria (vec (str "a") (str "b")))
+                   (with-draft-after (ref (draft "p2"))
+                                     (ref (vec (str "p1"))))))
+    (unwrap-ok (close-item (ref settings) (clone source)))
+    (let (created (created-items (ref settings) (ref source))
+          first-id (unwrap (clone (at created 0)))
+          second-id (unwrap (clone (at created 1)))
+          second (shown (ref settings) (ref second-id)))
+      (assert (= (collect (map (iter (:criteria (:item (shown (ref settings)
+                                                              (ref first-id)))))
+                               (fn (criterion)
+                                 (clone (:text criterion)))))
+                 (vec (str "a") (str "b"))))
+      (assert (= (:origin (:item second)) origin/follow-up))
+      (assert (= (len (:criteria (:item second))) 1)))))
+
+(deftest a-close-creates-only-the-proposals-of-the-chosen-option
+  (let (settings (scratch-ledger "close-chosen")
+        source (reported-research (ref settings))
+        decision (raised (ref settings) (ref source)))
+    (proposed (ref settings)
+              (ref source)
+              (vec (linked-draft "p1" (ref decision) 1)
+                   (linked-draft "p2" (ref decision) 2)))
+    (chosen (ref settings) (ref decision) 2)
+    (unwrap-ok (close-item (ref settings) (clone source)))
+    (let (created (created-items (ref settings) (ref source)))
+      (assert (none? (at created 0)))
+      (assert (some? (at created 1))))))
+
+(deftest an-undecided-decision-refuses-the-close
+  (let (settings (scratch-ledger "close-pending")
+        source (reported-research (ref settings)))
+    (raised (ref settings) (ref source))
+    (let (events (len (unwrap-ok (all-events (ref settings)))))
+      (assert (= (refusal-code-of (close-item (ref settings) (clone source)))
+                 (some (str "decisions-pending"))))
+      (assert (= (len (unwrap-ok (all-events (ref settings))))
+                 events)))))
+
+(deftest a-close-of-an-unknown-or-unreported-item-is-refused
+  (let (settings (scratch-ledger "close-refused")
+        id (research (ref settings)))
+    (assert (= (refusal-code-of (close-item (ref settings)
+                                            (->item-id :value (str "rm-ffff"))))
+               (some (str "item-not-found"))))
+    (assert (= (refusal-code-of (close-item (ref settings) id))
+               (some (str "invalid-transition"))))))
+
+(deftest a-build-still-closes-as-merged
+  (let (settings (scratch-ledger "close-build")
+        id (merged-build (ref settings) (kind-item-draft kind/build)))
+    (assert (= (:status (:item (shown (ref settings) (ref id))))
+               status/merged))))
+
+(deftest a-close-clears-the-notices-of-an-item-that-waited-on-it
+  (let (settings (scratch-ledger "close-notices")
+        source (reported-research (ref settings))
+        waiting (waiting-on (ref settings) (ref source))
+        other (claimed (ref settings)
+                       (research (ref settings))))
+    (noticed (ref settings) (ref waiting))
+    (noticed (ref settings) (ref other))
+    (unwrap-ok (close-item (ref settings) source))
+    (assert (empty? (:notices (shown (ref settings) (ref waiting)))))
+    (assert (= (len (:notices (shown (ref settings) (ref other))))
+               1))))
+
+(deftest a-close-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "close-reads")
+        source (reported-research (ref settings))
+        decision (raised (ref settings) (ref source)))
+    (proposed (ref settings)
+              (ref source)
+              (vec (draft "p1")
+                   (linked-draft "p2" (ref decision) 1)))
+    (chosen (ref settings) (ref decision) 1)
+    (noticed (ref settings) (ref source))
+    (hide-tables-outside (ref settings)
+                         (ref (tables-of (ref (item-close-reads (ref
+                                                                  source))))))
+    (assert (ok? (close-item (ref settings) source)))))
+
+(deftest hiding-the-decisions-fails-a-close
+  (let (settings (scratch-ledger "close-reads-hidden")
+        source (reported-research (ref settings)))
+    (hide-tables-outside (ref settings)
+                         (ref (vec (str "items")
+                                   (str "roadmaps")
+                                   (str "item_criteria")
+                                   (str "sessions"))))
+    (assert (err? (close-item (ref settings) source)))))
+
+(deftest a-close-reads-no-other-item
+  (let (settings (scratch-ledger "close-rows")
+        source (reported-research (ref settings))
+        other (research (ref settings)))
+    (make-unreadable (ref settings)
+                     "items" "title"
+                     (as-str (:value other)))
+    (assert (ok? (close-item (ref settings) source)))))
+
+(deftest a-change-request-while-merging-is-recorded-and-blocks-the-close
+  (let (settings (scratch-ledger "close-held-by-changes")
+        id (approved-in-review-build (ref settings)))
+    (review-start-as (ref settings) (ref id) "r2")
+    (assert (ok? (advance (ref settings) (clone id) status/merging)))
+    (assert (ok? (record-review
+                   (ref settings)
+                   (review-as (ref id) "r2" verdict/changes first-sha))))
+    (assert (= (refusal-code-of (close-item (ref settings) (clone id)))
+               (some (str "not-approved"))))))
+
+(deftest a-research-item-cannot-close-while-a-decision-it-raised-is-rejected
+  (let (settings (scratch-ledger "close-held-by-rejected")
+        id (reported-research (ref settings)))
+    (rejected-raised-by (ref settings) (ref id))
+    (assert (= (refusal-code-of (close-item (ref settings) (clone id)))
+               (some (str "decisions-pending"))))))
+
+(deftest closing-a-build-ends-its-live-review-session-as-superseded
+  (let (settings (scratch-ledger "close-ends-review")
+        id (approved-in-review-build (ref settings)))
+    (review-start-as (ref settings) (ref id) "r2")
+    (assert (ok? (advance (ref settings) (clone id) status/merging)))
+    (assert (ok? (close-item (ref settings) (clone id))))
+    (assert (= (review-end-reasons (ref settings))
+               (vec (some (str "finished"))
+                    (some (str "superseded")))))))
+
+(deftest a-claim-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "claim-reads")
+        blocker (reported-research (ref settings))
+        id (research (ref settings))
+        order (->claim-order :item (clone id)
+                             :request (claim-by "s1")
+                             :default-branch (clone (:default-branch
+                                                      settings))))
+    (unwrap-ok (add-dep (ref settings)
+                        (clone id)
+                        (clone blocker)))
+    (unwrap-ok (close-item (ref settings) blocker))
+    (hide-tables-outside (ref settings)
+                         (ref (tables-of (ref (claim-reads (ref order))))))
+    (assert (ok? (claim-item (ref settings) id (claim-by "s1"))))))
+
+(deftest hiding-the-external-blockers-fails-a-claim
+  (let (settings (scratch-ledger "claim-reads-hidden")
+        id (research (ref settings)))
+    (hide-tables-outside (ref settings)
+                         (ref (vec (str "items")
+                                   (str "roadmaps")
+                                   (str "item_criteria")
+                                   (str "sessions")
+                                   (str "deps")
+                                   (str "decisions")
+                                   (str "decision_blocks"))))
+    (assert (err? (claim-item (ref settings) id (claim-by "s1"))))))
+
+(deftest a-claim-reads-no-finished-item-it-does-not-wait-on
+  (let (settings (scratch-ledger "claim-rows")
+        finished (research (ref settings))
+        id (research (ref settings)))
+    (unwrap-ok (drop-item (ref settings)
+                          (clone finished)
+                          (str "not needed")))
+    (make-unreadable (ref settings)
+                     "items" "title"
+                     (as-str (:value finished)))
+    (assert (ok? (claim-item (ref settings) id (claim-by "s1"))))))
+
+(deftest an-advance-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "advance-reads")
+        id (approved-in-review-build (ref settings)))
+    (hide-tables-outside (ref settings)
+                         (ref (tables-of (ref (advance-reads (ref id))))))
+    (assert (ok? (advance (ref settings) id status/merging)))))
+
+(deftest hiding-the-verdicts-fails-an-advance
+  (let (settings (scratch-ledger "advance-reads-hidden")
+        id (approved-in-review-build (ref settings))
+        tables (tables-without (ref (advance-reads (ref id)))
+                               "criterion_verdicts"))
+    (hide-tables-outside (ref settings) (ref tables))
+    (assert (err? (advance (ref settings) id status/merging)))))
+
+(deftest an-advance-reads-no-unrelated-item
+  (let (settings (scratch-ledger "advance-rows")
+        id (approved-in-review-build (ref settings))
+        unrelated (research (ref settings)))
+    (make-unreadable (ref settings)
+                     "items" "title"
+                     (as-str (:value unrelated)))
+    (assert (ok? (advance (ref settings) id status/merging)))))
+
+(deftest a-close-of-a-build-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "close-build-reads")
+        id (approved-in-review-build (ref settings)))
+    (unwrap-ok (advance (ref settings) (clone id) status/merging))
+    (hide-tables-outside (ref settings)
+                         (ref (tables-of (ref (item-close-reads (ref id))))))
+    (assert (ok? (close-item (ref settings) id)))))
+
+(deftest a-drop-reads-no-table-outside-its-read-set
+  (let (settings (scratch-ledger "drop-reads")
+        id (claimed (ref settings)
+                    (research (ref settings))))
+    (hide-tables-outside (ref settings)
+                         (ref (tables-of (ref (drop-reads (ref id))))))
+    (assert (ok? (drop-item (ref settings) id (str "not needed"))))))
+
+(deftest hiding-the-sessions-fails-a-drop
+  (let (settings (scratch-ledger "drop-reads-hidden")
+        id (research (ref settings))
+        tables (tables-without (ref (drop-reads (ref id)))
+                               "sessions"))
+    (hide-tables-outside (ref settings) (ref tables))
+    (assert (err? (drop-item (ref settings) id (str "not needed"))))))
+
+(deftest a-drop-reads-no-unrelated-item
+  (let (settings (scratch-ledger "drop-rows")
+        id (research (ref settings))
+        unrelated (research (ref settings)))
+    (make-unreadable (ref settings)
+                     "items" "title"
+                     (as-str (:value unrelated)))
+    (assert (ok? (drop-item (ref settings) id (str "not needed"))))))

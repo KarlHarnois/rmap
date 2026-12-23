@@ -1,122 +1,123 @@
 (module
-  "Adds and clears an item's external blockers, each in one transaction with its event, and reads a blocker that must exist.")
+  "Declares the rows that adding and clearing an external blocker read, and decides from them whether the item may gain or clear it and what that changes.")
 
-(use ledger/model ->external-blocker blocker-checker
-                  external-blocker external-blocker-id
-                  item-id)
+(use collections/lists joined)
 
-(use ledger/model/blocker-checks blocker-draft
-                                 text->external-blocker-id)
+(use ledger/core/decided ->decided ->edit change decided
+                         edited-record stored-record)
 
 (use ledger/core/external-blockers check-external-blocker-add
                                    check-external-blocker-text
                                    check-uncleared-blocker-of)
 
+(use ledger/core/facts facts)
+(use ledger/core/found-facts existing-blocker existing-item)
+(use ledger/core/held-start-changes blocker-hold-changes)
+(use ledger/core/read-set item-key rows work-rows)
 (use ledger/core/snapshot existing)
-(use ledger/refusal external-blocker-refusal refusal)
 
-(use ledger/sqlite/external-blockers clear-external-blocker-row
-                                     external-blocker-with-id
-                                     insert-external-blocker)
-
-(use ledger/sqlite/generated fresh-id)
-
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
-
-(use ledger/failure failure)
+(use ledger/core/surrounding-rows scope-of-items
+                                  surrounding-rows)
 
 (use ledger/external-blocker-events external-blocker-added
                                     external-blocker-cleared)
 
-(export add-external-blocker clear-external-blocker
-        existing-blocker)
+(use ledger/model ->external-blocker blocker-checker
+                  external-blocker external-blocker-id
+                  item-id)
 
-(defn add-external-blocker (settings item draft)
-  (in-transaction settings
-    (fn (transaction)
-      (add-within transaction (ref item) (ref draft)))))
+(use ledger/model/blocker-checks blocker-draft)
+(use ledger/model/events event-stamp)
+(use ledger/refusal refusal)
 
-(defn clear-external-blocker (settings item blocker text-note)
-  (in-transaction settings
-    (fn (transaction)
-      (clear-within transaction
-                    (ref item)
-                    (ref blocker)
-                    (ref text-note)))))
+(export decide-external-blocker-clear
+        decide-new-external-blocker
+        new-external-blocker-reads uncleared-blocker-reads)
 
-(type existing-blocker
-  (fn ((ref transaction) (ref external-blocker-id))
-    (result external-blocker failure)))
+(type new-external-blocker-reads
+  (fn ((ref item-id)) (vec rows)))
 
-(defn existing-blocker (transaction id)
-  (let-try (found (external-blocker-with-id (ref (:connection transaction))
-                                            id))
-    (match found
-      ((some blocker) (ok blocker))
-      (none (err (failure/refused (refusal/external-blocker (external-blocker-refusal/external-blocker-not-found
-                                                              (clone id)))))))))
+(defn new-external-blocker-reads (item)
+  (let (scope (scope-of-items (vec (clone item))))
+    (vec (rows/surrounding (surrounding-rows/items (clone scope)))
+         (rows/surrounding (surrounding-rows/workers (clone scope)))
+         (rows/surrounding (surrounding-rows/notices scope)))))
 
-(type add-within
-  (fn ((ref transaction)
+(type uncleared-blocker-reads
+  (fn ((ref item-id) (ref external-blocker-id))
+    (vec rows)))
+
+(defn uncleared-blocker-reads (item blocker)
+  (vec (rows/item (item-key/named (clone item)))
+       (rows/about-work (work-rows/external-blocker (clone blocker)))
+       (rows/surrounding (surrounding-rows/notices (scope-of-items (vec (clone item)))))))
+
+(type decide-new-external-blocker
+  (fn ((ref facts)
        (ref item-id)
-       (ref blocker-draft))
-    (result external-blocker failure)))
+       (ref blocker-draft)
+       external-blocker-id
+       (ref event-stamp))
+    (result (decided external-blocker) refusal)))
 
-(defn add-within (transaction item draft)
-  (let-try (snapshot (current-snapshot transaction)
-            owner (existing (ref snapshot) item)
-            _ (check-external-blocker-add (ref snapshot) item)
-            _ (check-external-blocker-text (as-str (:text draft)))
-            id (fresh-id (ref (:connection transaction))))
-    (let (blocker (new-blocker transaction item draft id))
-      (let-try (_ (insert-external-blocker (ref (:connection transaction))
-                                           (ref blocker))
-                _ (record transaction
-                          (external-blocker-added (ref owner) (ref blocker))))
-        (ok blocker)))))
+(defn decide-new-external-blocker (facts item draft id stamp)
+  (let (surroundings (ref (:surroundings facts)))
+    (let-try (owner (existing surroundings item)
+              _ (check-external-blocker-add surroundings item)
+              _ (check-external-blocker-text (as-str (:text draft))))
+      (let (blocker (new-blocker item draft id stamp))
+        (ok (->decided
+              :changes (joined (vec (change/insert (stored-record/external-blocker
+                                                     (clone blocker))))
+                               (blocker-hold-changes facts
+                                                     (ref blocker)
+                                                     (ref (:at stamp))))
+              :events (vec (external-blocker-added (ref owner) (ref blocker)))
+              :reply blocker))))))
 
-(defn new-blocker (transaction item draft id)
-  (->external-blocker :id (text->external-blocker-id id)
+(type decide-external-blocker-clear
+  (fn ((ref facts)
+       (ref item-id)
+       (ref external-blocker-id)
+       (ref (option string))
+       (ref event-stamp))
+    (result (decided external-blocker) refusal)))
+
+(defn decide-external-blocker-clear (facts item id note stamp)
+  (let-try (owner (existing-item facts item)
+            before (existing-blocker facts id)
+            _ (check-uncleared-blocker-of (ref before) item))
+    (let (after (assoc (clone before)
+                       :cleared-at (some (clone (:at stamp)))
+                       :cleared-by (some (clone (:actor stamp)))
+                       :clear-note (clone note))
+          cleared (external-blocker-cleared (ref owner)
+                                            (ref before)
+                                            (ref after)))
+      (ok (->decided :changes (vec (change/update (edited-record/external-blocker
+                                                    (->edit :before before
+                                                            :after (clone
+                                                                     after)))))
+                     :events (vec cleared)
+                     :reply after)))))
+
+(type new-blocker
+  (fn ((ref item-id)
+       (ref blocker-draft)
+       external-blocker-id
+       (ref event-stamp))
+    external-blocker))
+
+(defn new-blocker (item draft id stamp)
+  (->external-blocker :id id
                       :item (clone item)
                       :text (clone (:text draft))
-                      :created-at (now transaction)
-                      :created-by (actor-of transaction)
+                      :created-at (clone (:at stamp))
+                      :created-by (clone (:actor stamp))
                       :cleared-at none
                       :cleared-by none
                       :clear-note none
                       :checked-by (unwrap-or (:checked-by draft)
                                              blocker-checker/manager)
                       :check-after (unwrap-or (clone (:check-after draft))
-                                              (now transaction))))
-
-(defn actor-of (transaction)
-  (clone (:actor (:stamp transaction))))
-
-(type clear-within
-  (fn ((ref transaction)
-       (ref item-id)
-       (ref external-blocker-id)
-       (ref (option string)))
-    (result external-blocker failure)))
-
-(defn clear-within (transaction item id note)
-  (let-try (snapshot (current-snapshot transaction)
-            owner (existing (ref snapshot) item)
-            found (existing-blocker transaction id)
-            _ (check-uncleared-blocker-of (ref found) item))
-    (let (after (cleared-blocker transaction (ref found) note))
-      (let-try (_ (clear-external-blocker-row (ref (:connection transaction))
-                                              (ref after))
-                _ (record transaction
-                          (external-blocker-cleared (ref owner)
-                                                    (ref found)
-                                                    (ref after))))
-        (ok after)))))
-
-(defn cleared-blocker (transaction blocker note)
-  (assoc (clone blocker)
-         :cleared-at (some (now transaction))
-         :cleared-by (some (actor-of transaction))
-         :clear-note (clone note)))
+                                              (clone (:at stamp)))))

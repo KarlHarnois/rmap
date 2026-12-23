@@ -1,60 +1,19 @@
 (module
-  "Reads and writes the `external_blockers` table.")
+  "Reads the `external_blockers` table.")
 
-(use ledger/sqlite/values optional-text->sql
-                          optional-timestamp->sql text->sql)
-
-(use ledger/model ->external-blocker external-blocker)
-(use ledger/names blocker-checker-names case-name)
-
-(use ledger/sqlite/connection connection database-error
-                              execute query)
-
-(use ledger/sqlite/rows named-cell optional-text-cell
-                        rows->values text-cell
-                        timestamp-cell)
-
-(use ledger/model/references optional-actor-text
-                             text->command-actor)
-
-(use ledger/model/item-ids text->item-id)
-(use ledger/model/items text->timestamp)
-(use ledger/model/blocker-checks text->external-blocker-id)
+(use ledger/model external-blocker external-blocker-id)
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/external-blocker-table external-blocker-table)
+(use ledger/sqlite/item-filter item-condition item-filter)
+(use ledger/sqlite/tables select-rows)
 
 (use ledger/sqlite/touched-rows touched-part
                                 touched-rows-of)
 
-(use ledger/sqlite/item-filter item-condition item-filter)
+(use ledger/sqlite/values text->sql)
 
-(export all-external-blockers clear-external-blocker-row
-        external-blocker-with-id external-blockers-in
-        insert-external-blocker recheck-external-blocker-row
-        touched-external-blockers)
-
-(def columns
-  "id, item_id, text, created_at, created_by, cleared_at, cleared_by, clear_note, checked_by, check_after")
-
-(type insert-external-blocker
-  (fn ((ref connection) (ref external-blocker))
-    (result int database-error)))
-
-(defn insert-external-blocker (connection blocker)
-  (execute connection
-           (as-str (str "INSERT INTO external_blockers ("
-                        columns
-                        ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"))
-           (ref (vec (text->sql (as-str (:value (:id blocker))))
-                     (text->sql (as-str (:value (:item blocker))))
-                     (text->sql (as-str (:text blocker)))
-                     (text->sql (as-str (:value (:created-at blocker))))
-                     (text->sql (as-str (:name (:created-by blocker))))
-                     (optional-timestamp->sql (ref (:cleared-at blocker)))
-                     (optional-text->sql (ref (optional-actor-text (ref (:cleared-by
-                                                                          blocker)))))
-                     (optional-text->sql (ref (:clear-note blocker)))
-                     (text->sql (case-name blocker-checker-names
-                                           (:checked-by blocker)))
-                     (text->sql (as-str (:value (:check-after blocker))))))))
+(export all-external-blockers external-blocker-with-id
+        external-blockers-in touched-external-blockers)
 
 (defn all-external-blockers (connection)
   (external-blockers-in connection
@@ -72,70 +31,23 @@
   (touched-rows-of connection touched-part/external-blockers
                    "id" external-blockers-where))
 
+(type external-blocker-with-id
+  (fn ((ref connection) (ref external-blocker-id))
+    (result (option external-blocker) database-error)))
+
 (defn external-blocker-with-id (connection id)
-  (let-try (rows (query connection
-                        (as-str (str "SELECT " columns
-                                     " FROM external_blockers WHERE id = ?1"))
-                        (ref (vec (text->sql (as-str (:value id)))))))
-    (match (first rows)
-      ((some row) (map-ok (row->external-blocker row) some))
-      (none (ok none)))))
-
-(type clear-external-blocker-row
-  (fn ((ref connection) (ref external-blocker))
-    (result int database-error)))
-
-(defn clear-external-blocker-row (connection blocker)
-  (execute connection
-           "UPDATE external_blockers SET cleared_at = ?2, cleared_by = ?3, clear_note = ?4 WHERE id = ?1"
-           (ref (vec (text->sql (as-str (:value (:id blocker))))
-                     (optional-timestamp->sql (ref (:cleared-at blocker)))
-                     (optional-text->sql (ref (optional-actor-text (ref (:cleared-by
-                                                                          blocker)))))
-                     (optional-text->sql (ref (:clear-note blocker)))))))
-
-(type recheck-external-blocker-row
-  (fn ((ref connection) (ref external-blocker))
-    (result int database-error)))
-
-(defn recheck-external-blocker-row (connection blocker)
-  (execute connection
-           "UPDATE external_blockers SET check_after = ?2 WHERE id = ?1"
-           (ref (vec (text->sql (as-str (:value (:id blocker))))
-                     (text->sql (as-str (:value (:check-after blocker))))))))
+  (let-try (found (select-rows connection
+                               (ref (external-blocker-table))
+                               "id = ?1"
+                               (ref (vec (text->sql (as-str (:value id)))))))
+    (ok (map-some (first found) clone))))
 
 (type external-blockers-where
   (fn ((ref connection) (ref str))
     (result (vec external-blocker) database-error)))
 
 (defn external-blockers-where (connection condition)
-  (let-try (rows (query connection
-                        (as-str (str "SELECT " columns
-                                     " FROM external_blockers WHERE "
-                                     condition
-                                     " ORDER BY id"))
-                        (ref (vec))))
-    (rows->values (ref rows) row->external-blocker)))
-
-(defn row->external-blocker (row)
-  (let-try (id (text-cell row 0)
-            item (text-cell row 1)
-            text (text-cell row 2)
-            created-at (text-cell row 3)
-            created-by (text-cell row 4)
-            cleared-at (optional-text-cell row 5)
-            cleared-by (optional-text-cell row 6)
-            clear-note (optional-text-cell row 7)
-            checked-by (named-cell row 8 (ref blocker-checker-names))
-            check-after (timestamp-cell row 9))
-    (ok (->external-blocker :id (text->external-blocker-id id)
-                            :item (text->item-id item)
-                            :text text
-                            :created-at (text->timestamp created-at)
-                            :created-by (text->command-actor created-by)
-                            :cleared-at (map-some cleared-at text->timestamp)
-                            :cleared-by (map-some cleared-by
-                                                  text->command-actor)
-                            :clear-note clear-note
-                            :checked-by checked-by
-                            :check-after check-after))))
+  (select-rows connection
+               (ref (external-blocker-table))
+               condition
+               (ref (vec))))

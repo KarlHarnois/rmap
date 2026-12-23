@@ -1,16 +1,24 @@
 (use support/factories/sessions a-session-end)
-(use json/value copy-of field json->text null?)
+(use json/value copy-of field json->source json->text null?)
 (use ledger/model ->timestamp item kind status)
-(use ledger/model/sessions end-reason)
+
+(use ledger/model/sessions ->ended-worker ->takeover
+                           end-reason)
+
 (use ledger/core/move move)
 (use ledger/core/session-changes session-change)
 (use ledger/move-events item-moved)
+(use ledger/event-declaration event-additions no-additions)
 
 (use support/items claimed session-start-named work-item
                    work-session-named)
 
 (use support/payloads columns side side-text)
-(use ledger/core/applied-moves ->applied-move)
+(use ledger/core/applied-moves ->applied-move applied)
+(use ledger/model/events event-draft event-type)
+(use ledger/takeover-events takeover-additions)
+(use support/ledger session-named)
+(use support/references branch-name-of)
 
 (defn claim-payload ()
   (moved-payload (research status/open)
@@ -23,7 +31,7 @@
                                                :after after
                                                :move move
                                                :session-change change))
-                          (ref none)))
+                          (no-additions)))
     (copy-of (ref (:payload draft)))))
 
 (defn ended (reason)
@@ -39,6 +47,17 @@
 
 (defn research (status)
   (work-item "rm-0001" kind/research status))
+
+(type recorded (fn (item move event-additions) event-draft))
+
+(defn recorded (item move additions)
+  (item-moved (ref (applied (ref item)
+                            move
+                            (ref (->timestamp :value (str "2026-01-02T00:00:00Z")))))
+              additions))
+
+(defn source-of (draft)
+  (json->source (ref (:payload draft))))
 
 (deftest a-claim-records-its-status-and-every-session-column-it-sets
   (let (payload (claim-payload))
@@ -122,3 +141,32 @@
     (assert (null? (ref (side payload "session" "new"))))
     (assert (= (side-text payload "end_reason" "new")
                (some (str "finished"))))))
+
+(deftest a-claimed-item-records-the-payload-the-ledger-holds
+  (let (draft (recorded (research status/open)
+                        (move/claim (session-start-named "worker"))
+                        (no-additions)))
+    (assert (= (:type draft) event-type/item-claimed))
+    (assert (= (source-of (ref draft))
+               "{\"changes\":{\"base\":{\"new\":\"main\",\"old\":null},\"branch\":{\"new\":\"worker\",\"old\":null},\"runtime\":{\"new\":\"ringleader\",\"old\":null},\"session\":{\"new\":\"worker\",\"old\":null},\"session_kind\":{\"new\":\"work\",\"old\":null},\"started_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null},\"status\":{\"new\":\"dispatched\",\"old\":\"open\"}}}"))))
+
+(deftest a-taken-over-item-records-the-payload-the-ledger-holds
+  (let (takeover (->takeover :ended (some (->ended-worker
+                                            :session (session-named "s1")
+                                            :branch (some (branch-name-of "s1"))
+                                            :base (some (branch-name-of
+                                                          "main")))))
+        draft (recorded (research status/dispatched)
+                        (move/claim (session-start-named "worker"))
+                        (takeover-additions (ref (some takeover)))))
+    (assert (= (:type draft) event-type/item-claimed))
+    (assert (= (source-of (ref draft))
+               "{\"changes\":{\"base\":{\"new\":\"main\",\"old\":null},\"branch\":{\"new\":\"worker\",\"old\":null},\"runtime\":{\"new\":\"ringleader\",\"old\":null},\"session\":{\"new\":\"worker\",\"old\":null},\"session_kind\":{\"new\":\"work\",\"old\":null},\"started_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null}},\"ended_session\":\"s1\",\"takeover\":true}"))))
+
+(deftest an-advanced-item-records-the-payload-the-ledger-holds
+  (let (draft (recorded (claimed (research status/dispatched))
+                        (move/advance status/open)
+                        (no-additions)))
+    (assert (= (:type draft) event-type/item-advanced))
+    (assert (= (source-of (ref draft))
+               "{\"changes\":{\"end_reason\":{\"new\":\"reopened\",\"old\":null},\"ended_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null},\"session\":{\"new\":null,\"old\":\"worker\"},\"status\":{\"new\":\"open\",\"old\":\"dispatched\"}}}"))))

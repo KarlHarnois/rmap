@@ -1,30 +1,35 @@
 (module
-  "Declares the rows that closing a research or design item reads, and decides from them whether it may close and what its proposals become.")
+  "Declares the rows that closing an item reads, and decides from them whether it may close and what its proposals become.")
 
+(use collections/lists joined)
+(use ledger/close-events item-ended)
 (use ledger/core/applied-moves applied)
+(use ledger/core/build-proposals from-findings)
 (use ledger/core/decided ->decided decided)
 (use ledger/core/facts facts)
-(use ledger/core/found-facts existing-item live-worker-on)
 (use ledger/core/follow-up-applications applicable)
 (use ledger/core/follow-up-skips check-skips)
 
+(use ledger/core/found-evidence evidence-reads
+                                found-evidence)
+
+(use ledger/core/found-facts existing-item live-worker-on)
+
 (use ledger/core/item-closings ->item-closing
                                closing-changes item-closing)
+
+(use ledger/core/move move)
 
 (use ledger/core/planned-applications ->application-plan
                                       planned-application)
 
 (use ledger/core/read-set item-key rows)
-
-(use ledger/core/requirements ->move-evidence
-                              check-requirements)
-
+(use ledger/core/requirements check-requirements)
 (use ledger/core/session-endings superseded-review)
-(use ledger/core/transitions approved-close-move)
-(use ledger/close-events item-closed)
-(use ledger/model decision-reach item item-id)
-(use ledger/model/decisions decision)
+(use ledger/core/transitions approved-by-item-alone)
+(use ledger/model item item-id kind)
 (use ledger/model/events event-stamp)
+(use ledger/model/follow-ups follow-up)
 (use ledger/refusal refusal)
 
 (export decide-item-close item-close-reads)
@@ -33,13 +38,13 @@
   (fn ((ref item-id)) (vec rows)))
 
 (defn item-close-reads (id)
-  (vec (rows/item (item-key/named (clone id)))
-       (rows/worker-session (item-key/named (clone id)))
-       (rows/review-session (item-key/named (clone id)))
-       (rows/proposals-of (clone id))
-       (rows/decisions-raised-by (clone id))
-       (rows/fresh-ids-for (clone id))
-       (rows/notices-around (item-key/named (clone id)))))
+  (joined (evidence-reads id)
+          (vec (rows/item (item-key/named (clone id)))
+               (rows/worker-session (item-key/named (clone id)))
+               (rows/review-session (item-key/named (clone id)))
+               (rows/proposals-of (clone id))
+               (rows/fresh-ids-for (clone id))
+               (rows/notices-around (item-key/named (clone id))))))
 
 (type decide-item-close
   (fn ((ref facts)
@@ -49,22 +54,15 @@
 
 (defn decide-item-close (facts id stamp)
   (let-try (item (existing-item facts id)
-            move (approved-close-move (ref item))
+            move (approved-by-item-alone (ref item) move/close)
             _ (check-requirements (ref item)
                                   (ref move)
-                                  (ref (->move-evidence
-                                         :pull-request none
-                                         :verdicts (vec)
-                                         :raised-reaches (reaches-of (ref (:decisions
-                                                                            facts))))))
-            _ (check-skips (ref (:follow-ups facts))
-                           (ref (:decisions facts))))
+                                  (ref (found-evidence facts id)))
+            chosen (chosen-proposals facts (:kind item)))
     (let (at (ref (:at stamp))
           plan (->application-plan :source (clone item)
                                    :follow-ups (clone (:follow-ups facts))
-                                   :chosen (applicable (ref (:follow-ups facts))
-                                                       (ref (:decisions
-                                                              facts)))))
+                                   :chosen chosen))
       (ok (closed (->item-closing
                     :applied (applied (ref item) move at)
                     :worker (live-worker-on facts (ref (:id item)))
@@ -75,23 +73,22 @@
                                                       (ref (:fresh-ids facts))
                                                       at)))))))
 
-(type reaches-of
-  (fn ((ref (vec decision)))
-    (vec decision-reach)))
+(type chosen-proposals
+  (fn ((ref facts) kind)
+    (result (vec follow-up) refusal)))
 
-(defn reaches-of (decisions)
-  (let (reaches (collect (map (iter decisions)
-                           (fn (decision)
-                             (clone (:reach decision))))))
-    (sort-by! reaches
-      (fn (reach)
-        (clone (:value (:decision reach)))))
-    reaches))
+(defn chosen-proposals (facts kind)
+  (let (proposals (ref (:follow-ups facts))
+        decisions (ref (:decisions facts)))
+    (match kind
+      (kind/build (ok (from-findings proposals)))
+      (_ (map-ok (check-skips proposals decisions)
+           (fn (_) (applicable proposals decisions)))))))
 
 (type closed
   (fn (item-closing) (decided item)))
 
 (defn closed (closing)
   (->decided :changes (closing-changes (ref closing))
-             :events (vec (item-closed (ref closing)))
+             :events (vec (item-ended (ref closing)))
              :reply (clone (:after (:applied closing)))))

@@ -1,0 +1,53 @@
+(module
+  "Loads the rows that a change to the work on an item is checked against: its own line in rmap next, its verdicts, its last ended worker, a live session, an external blocker, a chain of dependencies and the next free criterion id.")
+
+(use collections/lists option->vec)
+(use ledger/core/facts facts)
+(use ledger/core/follow-up-creation ->fresh-ids)
+(use ledger/core/gathered-facts with-noticed-lines)
+(use ledger/core/read-set work-rows)
+(use ledger/failure failure)
+(use ledger/model timestamp)
+(use ledger/operations/noticed-lines noticed-line-of)
+(use ledger/sqlite/connection connection)
+(use ledger/sqlite/criteria next-criterion-id)
+(use ledger/sqlite/criterion-verdicts criterion-verdicts-for)
+(use ledger/sqlite/deps deps-awaited-from)
+(use ledger/sqlite/external-blockers external-blocker-with-id)
+(use ledger/sqlite/live-sessions live-session-named)
+(use ledger/sqlite/worker-sessions last-ended-worker-session)
+
+(export with-work-rows)
+
+(type with-work-rows
+  (fn ((ref connection)
+       facts
+       (ref work-rows)
+       (ref timestamp))
+    (result facts failure)))
+
+(defn with-work-rows (connection loaded wanted at)
+  (match wanted
+    ((work-rows/own-line id)
+     (let-try (found (noticed-line-of connection id at))
+       (ok (with-noticed-lines loaded found))))
+    ((work-rows/criterion-verdicts id)
+     (let-try (found (criterion-verdicts-for connection id))
+       (ok (assoc loaded :criterion-verdicts found))))
+    ((work-rows/ended-worker id)
+     (let-try (found (last-ended-worker-session connection id))
+       (ok (assoc loaded :ended-workers (option->vec found)))))
+    ((work-rows/live-session name)
+     (let-try (found (live-session-named connection name))
+       (ok (assoc loaded :live-sessions (option->vec found)))))
+    ((work-rows/external-blocker id)
+     (let-try (found (external-blocker-with-id connection id))
+       (ok (assoc loaded :external-blockers (option->vec found)))))
+    ((work-rows/dep-chain id)
+     (let-try (found (deps-awaited-from connection id))
+       (ok (assoc loaded :dep-chain found))))
+    (work-rows/next-criterion-id
+      (let-try (next-id (next-criterion-id connection))
+        (ok (assoc loaded
+                   :fresh-ids (->fresh-ids :items (vec)
+                                           :first-criterion next-id)))))))

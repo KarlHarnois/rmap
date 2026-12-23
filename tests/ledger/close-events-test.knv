@@ -1,5 +1,5 @@
 (use json/value json->source)
-(use ledger/close-events item-closed)
+(use ledger/close-events item-ended)
 (use ledger/core/applied-moves applied)
 (use ledger/core/follow-up-creation ->fresh-ids)
 (use ledger/core/item-closings ->item-closing)
@@ -20,6 +20,7 @@
 (use support/follow-ups draft)
 (use support/items claimed id-of work-item)
 (use support/ledger session-named)
+(use support/factories/sessions a-session-end)
 
 (defn application ()
   (planned-application
@@ -31,7 +32,7 @@
     (ref (now))))
 
 (defn payload-source (closing)
-  (json->source (ref (:payload (item-closed (ref closing))))))
+  (json->source (ref (:payload (item-ended (ref closing))))))
 
 (defn closing ()
   (->item-closing :applied (applied (ref (source))
@@ -79,10 +80,27 @@
               "\"end_reason\":{\"new\":\"superseded\",\"old\":null}"))))
 
 (deftest a-close-event-names-its-type-its-item-and-its-roadmap
-  (let (event (item-closed (ref (closing))))
+  (let (event (item-ended (ref (closing))))
     (assert (= (:type event) event-type/item-closed))
     (assert (= (:item-id event)
                (some (id-of "rm-0001"))))
     (assert (= (:roadmap-id event)
                (some (->roadmap-id :value (str "rm-road")))))
     (assert (none? (:decision-id event)))))
+
+(deftest a-dropped-item-records-the-payload-the-ledger-holds
+  (let (live (->live-session :id (->session-id :value 2)
+                             :session (session-named "r1")
+                             :item (id-of "rm-0001")
+                             :kind session-kind/review)
+        build (claimed (work-item "rm-0001" kind/build status/in-review))
+        dropped (assoc (closing)
+                       :applied (applied (ref build)
+                                         (move/drop (str "obsolete"))
+                                         (ref (now)))
+                       :ended-review (some (->ended-review :session live
+                                                           :end (a-session-end)))))
+    (assert (= (:type (item-ended (ref dropped)))
+               event-type/item-dropped))
+    (assert (= (payload-source dropped)
+               "{\"changes\":{\"closed_at\":{\"new\":\"2026-01-02T00:00:00Z\",\"old\":null},\"end_reason\":{\"new\":\"finished\",\"old\":null},\"ended_at\":{\"new\":\"2026-01-03T00:00:00Z\",\"old\":null},\"session\":{\"new\":null,\"old\":\"worker\"},\"status\":{\"new\":\"dropped\",\"old\":\"in_review\"}},\"reason\":\"obsolete\"}"))))

@@ -11,11 +11,7 @@
                               database-error finish)
 
 (use ledger/sqlite/events append-event)
-
-(use ledger/operations/write-effects ->write-frame
-                                     notice-scope
-                                     with-write-effects)
-
+(use ledger/operations/write-effects with-write-effects)
 (use ledger/operations/ledger-location ledger-location)
 (use ledger/operations/repository-locations checkout-lookups)
 (use ledger/model/references branch-name command-actor)
@@ -26,10 +22,9 @@
 (use ledger/sqlite/touched-rows track-touched-rows)
 (use ledger/operations/clocks clock moment)
 
-(export ->resolved-settings begun connect current-snapshot
+(export ->resolved-settings connect current-snapshot
         in-read-transaction in-transaction now record
-        resolved-settings run-begun run-transaction
-        run-whole transaction)
+        resolved-settings run-transaction transaction)
 
 (defstruct resolved-settings
   :ledger ledger-location
@@ -46,27 +41,14 @@
   :loaded-snapshot (option snapshot))
 
 (defn in-transaction (settings work)
-  (let-try (connection (begun settings begin))
-    (run-whole settings connection notice-scope/every-notice
-               work)))
-
-(type run-whole
-  (where (a)
-    (fn ((ref resolved-settings)
-         connection notice-scope
-         (fn ((ref transaction))
-           (result a failure)))
-      (result a failure))))
-
-(defn run-whole (settings connection noticed work)
-  (let-try (before (load-snapshot (ref connection))
+  (let-try (connection (begun settings begin)
+            before (load-snapshot (ref connection))
             _ (track-touched-rows (ref connection)))
     (run-begun settings connection (some (clone before))
       (fn (transaction)
         (with-write-effects (ref (:connection transaction))
                             (ref before)
-                            (ref (->write-frame :at (now transaction)
-                                                :noticed (clone noticed)))
+                            (ref (now transaction))
                             (fn () (work transaction)))))))
 
 (defn in-read-transaction (settings work)
@@ -108,6 +90,14 @@
                             (ref draft)))
     (ok (do))))
 
+(type connect
+  (fn ((ref resolved-settings))
+    (result connection failure)))
+
+(defn connect (settings)
+  (ledger-connection (ref (:ledger settings))
+                     (ref (:checkout-lookups settings))))
+
 (type begun
   (fn ((ref resolved-settings)
        (fn ((ref connection))
@@ -118,14 +108,6 @@
   (let-try (connection (connect settings)
             _ (start (ref connection)))
     (ok connection)))
-
-(type connect
-  (fn ((ref resolved-settings))
-    (result connection failure)))
-
-(defn connect (settings)
-  (ledger-connection (ref (:ledger settings))
-                     (ref (:checkout-lookups settings))))
 
 (type run-begun
   (where (a)
