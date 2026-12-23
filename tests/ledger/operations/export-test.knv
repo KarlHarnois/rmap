@@ -1,27 +1,36 @@
-(use ledger/model ->session kind status)
+(use ledger/model ->session decision-id item-id kind status)
 (use ledger/model/decisions decision-id-of)
 (use json/value copy-of field null?)
 (use ledger/model/reports report-kind)
 (use ledger/model/roadmap-changes ->roadmap-change)
-(use ledger/shell/decisions propose-decision)
+(use ledger/model/fix-requests ->fix-request-order)
+(use ledger/operations/fix-requests record-fix-request)
+
+(use ledger/shell/decisions notify-decision-kind
+                            propose-decision)
+
+(use ledger/shell/notices notify-item)
+(use support/notice-kinds notice-kind-named)
 (use ledger/shell/deps add-dep)
 (use ledger/shell/roadmaps change-roadmap)
 (use ledger/shell/moves drop-item)
-(use ledger/operations/export export-ledger)
+(use ledger/shell/queries export-ledger)
 (use ledger/shell/external-blockers add-external-blocker)
 (use support/blocker-drafts blocker-draft)
 (use ledger/model/pull-requests verdict)
+(use ledger/operations/resolved-settings resolved-settings)
 (use ledger/sqlite/connection open run-batch)
 (use support/decisions follow-up-after proposal-with-skips)
 
-(use support/item-drafts added-id kind-item-draft research
+(use support/item-drafts added-id added-id-in
+                         kind-item-draft research
                          research-in)
 
 (use support/item-moves claimed)
 
 (use support/ledger ledger-in-road-repository
                     other-roadmap-name roadmap-name
-                    scratch-ledger)
+                    scratch-ledger session-named)
 
 (use support/export-json option-skip-key ordered-numbers?
                          proposal-key proposal-row-key
@@ -34,9 +43,18 @@
 (use support/report-requests record-report report-as
                              worker-of)
 
-(use support/references roadmap-name-of)
+(use support/references commit-sha-of roadmap-name-of)
 (use ledger/model/field-changes field-change)
 (use ledger/commands/proposals add-proposals)
+
+(defstruct recorded-work
+  :item item-id
+  :decision decision-id)
+
+(defstruct shared-work
+  :settings resolved-settings
+  :here item-id
+  :elsewhere item-id)
 
 (defn export-fixture (name)
   (let (settings (scratch-ledger name)
@@ -149,6 +167,68 @@
   (collect (map (iter (:export-roadmaps document))
              (fn (roadmap)
                (clone (:value (:name roadmap)))))))
+
+(defn both-roadmaps-at-work (name)
+  (let (settings (ledger-in-road-repository name)
+        here (claimed (ref settings)
+                      (research (ref settings)))
+        elsewhere (claimed (ref settings)
+                           (research-in (ref settings) other-roadmap-name)))
+    (unwrap-ok (add-dep settings (clone here) (clone elsewhere)))
+    (unwrap-ok (add-dep settings
+                        (research-in (ref settings) other-roadmap-name)
+                        (research (ref settings))))
+    (->shared-work :settings settings
+                   :here here
+                   :elsewhere elsewhere)))
+
+(defn road-export (work)
+  (unwrap-ok (export-ledger (ref (:settings work))
+                            (some (roadmap-name-of roadmap-name)))))
+
+(defn work-in (settings roadmap number)
+  (let (item (in-review-build
+               settings
+               (ref (claimed settings
+                             (added-id-in settings roadmap
+                                          (kind-item-draft kind/build))))
+               number)
+        decision (decision-id-of (unwrap-ok (propose-decision settings
+                                                              (proposal-with-skips
+                                                                roadmap)))))
+    (unwrap-ok (notify-decision-kind settings
+                                     (clone decision)
+                                     (manager-of roadmap)
+                                     (notice-kind-named "ask")))
+    (unwrap-ok (record-fix-request settings
+                                   (->fix-request-order :item (clone item)
+                                                        :head (commit-sha-of
+                                                                first-sha)
+                                                        :instructions (str "fix it")
+                                                        :findings (vec)
+                                                        :requested-by none)))
+    (unwrap-ok (notify-item settings
+                            (clone item)
+                            (manager-of roadmap)
+                            (notice-kind-named "stall")))
+    (->recorded-work :item item :decision (clone decision))))
+
+(defn manager-of (roadmap)
+  (session-named (if (= roadmap other-roadmap-name)
+                   "other-manager" "manager")))
+
+(type only?
+  (where ((a partial-eq))
+    (fn ((vec a) (ref a)) bool)))
+
+(defn only? (owners expected)
+  (and (not (empty? owners))
+       (every? owners
+         (fn (owner) (= (ref owner) expected)))))
+
+(defn decision-owners (records)
+  (collect (map (iter records)
+             (fn (record) (record-text record "decision_id")))))
 
 (deftest the-snapshot-holds-every-record-kind
   (let (settings (export-fixture "export-kinds")
@@ -394,3 +474,55 @@
                (vec (str other-roadmap-name))))
     (assert (= (exported-item-ids (ref document))
                (vec elsewhere)))))
+
+(deftest one-roadmap-exports-only-the-sessions-of-its-items
+  (let (work (both-roadmaps-at-work "export-scoped-sessions")
+        document (road-export (ref work)))
+    (assert (= (collect (map (iter (:export-sessions document))
+                          (fn (session) (clone (:item session)))))
+               (vec (some (clone (:here work))))))))
+
+(deftest one-roadmap-exports-each-dep-of-its-items-on-another-roadmap
+  (let (work (both-roadmaps-at-work "export-scoped-deps")
+        document (road-export (ref work)))
+    (assert (= (collect (map (iter (:export-deps document))
+                          (fn (dep)
+                            (vec (clone (:item dep))
+                                 (clone (:on dep))))))
+               (vec (vec (clone (:here work))
+                         (clone (:elsewhere work))))))))
+
+(deftest one-roadmap-exports-only-the-records-of-its-items-and-decisions
+  (let (settings (ledger-in-road-repository "export-scoped-records")
+        here (work-in (ref settings) roadmap-name 7)
+        _elsewhere (work-in (ref settings) other-roadmap-name 8)
+        document (unwrap-ok (export-ledger (ref settings)
+                                           (some (roadmap-name-of
+                                                   roadmap-name))))
+        decision (clone (:value (:decision here))))
+    (assert (only? (collect (map (iter (:export-pull-requests document))
+                              (fn (record)
+                                (clone (:item (:pull-request (:exported-pull-request
+                                                               record)))))))
+                   (ref (:item here))))
+    (assert (only? (collect (map (iter (:export-fix-requests document))
+                              (fn (record) (clone (:item record)))))
+                   (ref (:item here))))
+    (assert (only? (collect (map (iter (:export-item-notices document))
+                              (fn (record) (clone (:item record)))))
+                   (ref (:item here))))
+    (assert (only? (collect (map (iter (:export-decisions document))
+                              (fn (record)
+                                (clone (decision-id-of record)))))
+                   (ref (:decision here))))
+    (assert (only? (collect (map (iter (:export-decision-options document))
+                              (fn (record) (clone (:decision record)))))
+                   (ref (:decision here))))
+    (assert (only? (collect (map (iter (:export-decision-notices document))
+                              (fn (record) (clone (:decision record)))))
+                   (ref (:decision here))))
+    (assert (only? (decision-owners (ref (:export-decision-option-points
+                                           document)))
+                   (ref decision)))
+    (assert (only? (decision-owners (ref (:export-option-skips document)))
+                   (ref decision)))))

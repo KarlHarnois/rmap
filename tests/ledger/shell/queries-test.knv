@@ -1,0 +1,183 @@
+(use ledger/core/batch number->batch-size)
+(use ledger/core/read-set requested-roadmaps rows)
+(use support/read-tables tables-of)
+(use ledger/model item-id kind)
+(use ledger/model/events ->event-filter)
+(use ledger/model/zones ->zone-name)
+(use ledger/operations/export export-reads)
+(use ledger/operations/log log-reads)
+(use ledger/operations/next ->next-request next-reads)
+(use ledger/operations/readiness readiness-reads)
+(use ledger/operations/stats ->stats-request stats-reads)
+(use ledger/operations/resolved-settings resolved-settings)
+(use ledger/shell/decisions notify-decision-kind)
+(use ledger/shell/moves drop-item)
+(use ledger/shell/notices notify-item)
+
+(use ledger/shell/queries export-ledger next-actions
+                          read-log read-stats ready-batch
+                          ready-items)
+
+(use support/decisions proposed-id)
+
+(use support/hidden-tables hide-tables-from-query
+                           make-unreadable)
+
+(use support/item-drafts added-id kind-item-draft research
+                         research-in)
+
+(use support/item-moves claimed)
+
+(use support/ledger ledger-with-two-roadmaps
+                    other-roadmap-name roadmap-name
+                    session-named)
+
+(use support/notice-kinds notice-kind-named)
+(use support/pull-requests in-review-build)
+(use support/references roadmap-name-of)
+(use support/rulings added-ruling superseding-ruling)
+
+(defn busy-ledger (name)
+  (let (settings (ledger-with-two-roadmaps name)
+        started (claimed (ref settings)
+                         (research (ref settings)))
+        build (claimed (ref settings)
+                       (added-id (ref settings) (kind-item-draft kind/build))))
+    (in-review-build (ref settings) (ref build) 7)
+    (research (ref settings))
+    (unwrap-ok (notify-item (ref settings)
+                            (clone started)
+                            (session-named "manager")
+                            (notice-kind-named "stall")))
+    (unwrap-ok (notify-decision-kind (ref settings)
+                                     (proposed-id (ref settings))
+                                     (session-named "manager")
+                                     (notice-kind-named "ask")))
+    (let (ruling (added-ruling (ref settings) (clone started)))
+      (superseding-ruling (ref settings)
+                          started
+                          (clone (:id ruling))))
+    settings))
+
+(defn requests ()
+  (vec requested-roadmaps/every-roadmap (the-road)))
+
+(defn utc-stats ()
+  (->stats-request :roadmap (road)
+                   :zone-name (some (->zone-name :value (str "UTC")))))
+
+(defn road ()
+  (some (roadmap-name-of roadmap-name)))
+
+(defn the-road ()
+  (requested-roadmaps/named (roadmap-name-of roadmap-name)))
+
+(type hide-others
+  (fn ((ref resolved-settings) (vec rows))
+    unit))
+
+(defn hide-others (settings read-set)
+  (hide-tables-from-query settings
+                          (ref (tables-of (ref read-set)))))
+
+(type spoil
+  (fn ((ref resolved-settings) (ref item-id))
+    unit))
+
+(defn spoil (settings id)
+  (make-unreadable settings "items" "title"
+                   (as-str (:value id))))
+
+(defn dropped (settings)
+  (let (id (research settings))
+    (unwrap-ok (drop-item settings (clone id) (str "not needed")))
+    id))
+
+(defn every-event ()
+  (->event-filter :roadmap-id none
+                  :item-id none
+                  :decision-id none
+                  :after-id 0))
+
+(deftest next-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (busy-ledger "query-tables-next"))
+        whole (unwrap-ok (next-actions settings none none none))
+        one (unwrap-ok (next-actions settings (road) none none)))
+    (hide-others settings
+                 (next-reads (ref (->next-request :roadmaps (the-road)
+                                                  :manager none
+                                                  :taken-by none))))
+    (assert (= (len whole) 4))
+    (assert (= (unwrap-ok (next-actions settings none none none)) whole))
+    (assert (= (unwrap-ok (next-actions settings (road) none none))
+               one))))
+
+(deftest ready-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (busy-ledger "query-tables-ready")))
+    (hide-others settings
+                 (readiness-reads (ref (the-road))))
+    (assert (= (len (:ready (unwrap-ok (ready-items settings none))))
+               1))
+    (assert (= (len (:picked (unwrap-ok (ready-batch settings
+                                                     (road)
+                                                     (number->batch-size 3)))))
+               1))))
+
+(deftest stats-read-only-the-tables-of-their-read-set
+  (let (settings (ref (busy-ledger "query-tables-stats")))
+    (hide-others settings
+                 (stats-reads (ref (the-road))))
+    (assert (= (len (unwrap-ok (read-stats settings (ref (utc-stats)))))
+               1))
+    (assert (= (len (unwrap-ok (read-stats settings
+                                           (ref (assoc (utc-stats)
+                                                       :roadmap none)))))
+               2))))
+
+(deftest an-export-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (busy-ledger "query-tables-export")))
+    (for-each (requests)
+      (fn (requested)
+        (hide-others settings (export-reads requested))))
+    (assert (= (len (:export-items (unwrap-ok (export-ledger settings none))))
+               3))
+    (assert (= (len (:export-items (unwrap-ok (export-ledger settings (road)))))
+               3))))
+
+(deftest the-log-reads-only-the-events
+  (let (settings (ref (busy-ledger "query-tables-log"))
+        before (len (unwrap-ok (read-log settings (ref (every-event))))))
+    (hide-others settings
+                 (log-reads (ref (every-event))))
+    (assert (= (len (unwrap-ok (read-log settings (ref (every-event)))))
+               before))))
+
+(deftest next-leaves-open-items-and-other-roadmaps-unread
+  (let (settings (ref (busy-ledger "query-rows-next"))
+        elsewhere (claimed settings (research-in settings other-roadmap-name)))
+    (spoil settings (ref (research settings)))
+    (assert (ok? (next-actions settings none none none)))
+    (spoil settings (ref elsewhere))
+    (assert (ok? (next-actions settings (road) none none)))
+    (assert (err? (next-actions settings none none none)))))
+
+(deftest ready-leaves-finished-items-unread
+  (let (settings (ref (busy-ledger "query-rows-ready")))
+    (spoil settings (ref (dropped settings)))
+    (assert (ok? (ready-items settings none)))))
+
+(deftest stats-of-a-roadmap-leave-the-items-of-another-unread
+  (let (settings (ref (busy-ledger "query-rows-stats")))
+    (spoil settings
+           (ref (research-in settings other-roadmap-name)))
+    (assert (ok? (read-stats settings (ref (utc-stats)))))
+    (assert (err? (read-stats settings
+                              (ref (assoc (utc-stats) :roadmap none)))))))
+
+(deftest an-export-of-a-roadmap-leaves-finished-items-of-another-unread
+  (let (settings (ref (busy-ledger "query-rows-export"))
+        elsewhere (research-in settings other-roadmap-name))
+    (unwrap-ok (drop-item settings (clone elsewhere) (str "not needed")))
+    (spoil settings (ref elsewhere))
+    (assert (ok? (export-ledger settings (road))))
+    (assert (err? (export-ledger settings none)))))

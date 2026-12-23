@@ -1,51 +1,58 @@
 (module
-  "Chooses the roadmaps a listing covers: the roadmap the caller named, else the roadmap of the repository the call runs in, else every roadmap.")
+  "Chooses the roadmaps a call asks for: the roadmap the caller named, else the roadmap of the repository the call runs in, else every roadmap. Reads the roadmaps that settle the choice and gives the scope they make up.")
 
-(use ledger/model repository roadmap)
+(use collections/lists option->vec)
+(use ledger/core/read-set requested-roadmaps)
+(use ledger/core/selection requested-scope)
 (use ledger/core/snapshot scope)
 (use ledger/failure failure)
-(use ledger/sqlite/connection connection)
-(use ledger/sqlite/roadmaps roadmap-holding)
-(use ledger/operations/lookups roadmap-id-named)
+(use ledger/model repository roadmap)
+(use ledger/model/references roadmap-name)
 (use ledger/operations/repository-locations located-repository)
 (use ledger/operations/resolved-settings resolved-settings)
-(use ledger/model/references roadmap-name)
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/roadmaps all-roadmaps roadmap-named)
 
-(export requested-scope)
+(export covered-roadmaps roadmaps-asked-for scope-asked-for)
 
-(type requested-scope
+(type scope-asked-for
   (fn ((ref connection)
        (ref resolved-settings)
        (ref (option roadmap-name)))
     (result scope failure)))
 
-(defn requested-scope (connection settings name)
+(defn scope-asked-for (connection settings name)
+  (let (requested (roadmaps-asked-for settings name))
+    (let-try (roadmaps (covered-roadmaps connection (ref requested))
+              scope (requested-scope (ref roadmaps) (ref requested)))
+      (ok scope))))
+
+(type roadmaps-asked-for
+  (fn ((ref resolved-settings)
+       (ref (option roadmap-name)))
+    requested-roadmaps))
+
+(defn roadmaps-asked-for (settings name)
   (match name
-    ((some present)
-     (map-ok (roadmap-id-named connection present)
-       (fn (id) (scope/one-roadmap id))))
-    (none (repository-scope connection
-                            (located-repository
-                              (ref (:checkout-lookups settings))
-                              (ref (:repository settings)))))))
+    ((some present) (requested-roadmaps/named (clone present)))
+    (none (roadmaps-at (located-repository (ref (:checkout-lookups settings))
+                                           (ref (:repository settings)))))))
 
-(defn repository-scope (connection repository)
+(type covered-roadmaps
+  (fn ((ref connection) (ref requested-roadmaps))
+    (result (vec roadmap) database-error)))
+
+(defn covered-roadmaps (connection requested)
+  (match requested
+    (requested-roadmaps/every-roadmap (all-roadmaps connection))
+    ((requested-roadmaps/named name)
+     (map-ok (roadmap-named connection name) option->vec))
+    ((requested-roadmaps/holding _) (all-roadmaps connection))))
+
+(type roadmaps-at
+  (fn ((option repository)) requested-roadmaps))
+
+(defn roadmaps-at (repository)
   (match repository
-    ((some found) (holding-scope connection (ref found)))
-    (none (ok scope/every-roadmap))))
-
-(type holding-scope
-  (fn ((ref connection) (ref repository))
-    (result scope failure)))
-
-(defn holding-scope (connection repository)
-  (let-try (holder (roadmap-holding connection repository))
-    (ok (holder-scope holder))))
-
-(type holder-scope
-  (fn ((option roadmap)) scope))
-
-(defn holder-scope (holder)
-  (match holder
-    ((some roadmap) (scope/one-roadmap (clone (:id roadmap))))
-    (none scope/every-roadmap)))
+    ((some found) (requested-roadmaps/holding found))
+    (none requested-roadmaps/every-roadmap)))

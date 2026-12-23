@@ -1,9 +1,43 @@
 (use ledger/operations/resolved-settings connect)
 (use ledger/sqlite/connection query)
-(use ledger/sqlite/item-filter item-condition item-filter)
-(use support/item-drafts research)
+
+(use ledger/sqlite/item-filter item-condition item-filter
+                               item-ids-in)
+
+(use support/item-drafts added-id kind-item-draft research
+                         research-in)
+
 (use support/item-moves claimed)
-(use support/ledger scratch-ledger)
+
+(use support/ledger ledger-with-two-roadmaps
+                    other-roadmap-name roadmap-name
+                    scratch-ledger)
+
+(use ledger/model item-id kind)
+(use ledger/shell/moves drop-item)
+(use ledger/shell/roadmaps list-roadmaps)
+(use support/references roadmap-name-of)
+
+(defn kept-ids (settings filter)
+  (sorted-ids (unwrap-ok (item-ids-in (ref (unwrap-ok (connect settings)))
+                                      (ref filter)))))
+
+(type sorted-ids
+  (fn ((vec item-id)) (vec item-id)))
+
+(defn sorted-ids (ids)
+  (let (sorted ids)
+    (sort-by! sorted
+      (fn (id) (clone (:value id))))
+    sorted))
+
+(defn roadmap-id-of (settings name)
+  (-> (unwrap-ok (list-roadmaps settings))
+      iter
+      (find (fn (roadmap)
+              (= (:name roadmap) (roadmap-name-of name))))
+      (map-some (fn (roadmap) (clone (:id roadmap))))
+      unwrap))
 
 (defn matching-items (name filter)
   (let (settings (scratch-ledger name)
@@ -22,3 +56,29 @@
 (deftest started-items-leaves-out-an-open-item
   (assert (= (matching-items "filter-started" item-filter/started-items)
              1)))
+
+(deftest unfinished-work-leaves-out-epics-and-dropped-items
+  (let (settings (scratch-ledger "filter-unfinished")
+        open (research (ref settings))
+        started (claimed (ref settings)
+                         (research (ref settings)))
+        dropped (research (ref settings)))
+    (added-id (ref settings) (kind-item-draft kind/epic))
+    (unwrap-ok (drop-item (ref settings) dropped (str "not needed")))
+    (assert (= (kept-ids (ref settings) item-filter/unfinished-work)
+               (sorted-ids (vec open started))))))
+
+(deftest the-items-of-a-roadmap-leave-out-another-roadmaps
+  (let (settings (ledger-with-two-roadmaps "filter-roadmap")
+        open (research (ref settings))
+        started (claimed (ref settings)
+                         (research (ref settings)))
+        _elsewhere (claimed (ref settings)
+                            (research-in (ref settings) other-roadmap-name))
+        roadmap (roadmap-id-of (ref settings) roadmap-name))
+    (assert (= (kept-ids (ref settings)
+                         (item-filter/items-of (clone roadmap)))
+               (sorted-ids (vec open (clone started)))))
+    (assert (= (kept-ids (ref settings)
+                         (item-filter/started-items-of roadmap))
+               (vec started)))))
