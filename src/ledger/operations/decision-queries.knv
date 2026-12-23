@@ -1,69 +1,46 @@
 (module
-  "Shows one decision and lists the decisions a roadmap, a status or an item narrows to.")
+  "Declares the rows that showing one decision and listing the decisions a roadmap, a status or an item narrows to read, and refuses a roadmap or an item the ledger does not hold.")
 
-(use ledger/model decision-status item-id)
-(use ledger/core/snapshot existing)
+(use collections/lists appended joined)
+(use ledger/core/decided decided nothing-changed)
+(use ledger/core/facts facts)
+(use ledger/core/found-facts check-known existing-decision)
+(use ledger/core/read-set home-rows rows scope-rows)
+(use ledger/core/snapshot scope-named)
+(use ledger/model decision-id)
+(use ledger/model/decisions decision decision-query)
+(use ledger/refusal refusal)
 
-(use ledger/sqlite/decision-filter ->decision-filter
-                                   decisions-matching)
+(export decide-decision-list decide-decision-show
+        decision-list-reads decision-show-reads)
 
-(use ledger/operations/snapshot load-snapshot)
-(use ledger/operations/transaction in-read-transaction)
-(use ledger/failure failure)
+(type decision-show-reads
+  (fn ((ref decision-id)) (vec rows)))
 
-(use ledger/operations/lookups existing-decision
-                               roadmap-id-named)
+(defn decision-show-reads (id)
+  (vec (rows/decision (clone id))))
 
-(use ledger/sqlite/connection connection)
-(use ledger/model/references roadmap-name)
+(type decide-decision-show
+  (fn ((ref facts) (ref decision-id))
+    (result (decided decision) refusal)))
 
-(export ->decision-query decision-query list-decisions
-        show-decision)
+(defn decide-decision-show (facts id)
+  (map-ok (existing-decision facts id) nothing-changed))
 
-(defstruct decision-query
-  :roadmap (option roadmap-name)
-  :status (option decision-status)
-  :item (option item-id))
+(type decision-list-reads
+  (fn ((ref decision-query)) (vec rows)))
 
-(defn show-decision (settings id)
-  (in-read-transaction settings
-    (fn (transaction)
-      (existing-decision (ref (:connection transaction))
-                         (ref id)))))
+(defn decision-list-reads (query)
+  (appended (joined (scope-rows (ref (:roadmap query)))
+                    (home-rows (ref (:item query))))
+            (rows/decisions (clone query))))
 
-(defn list-decisions (settings query)
-  (in-read-transaction settings
-    (fn (transaction)
-      (decisions-within (ref (:connection transaction))
-                        (ref query)))))
+(type decide-decision-list
+  (fn ((ref facts) (ref decision-query))
+    (result (decided (vec decision)) refusal)))
 
-(defn decisions-within (connection query)
-  (let-try (filter (filter-of connection query)
-            decisions (decisions-matching connection (ref filter)))
-    (ok decisions)))
-
-(defn filter-of (connection query)
-  (let-try (roadmap-id (roadmap-id-of connection (ref (:roadmap query)))
-            _ (check-item connection (ref (:item query))))
-    (ok (->decision-filter :roadmap-id roadmap-id
-                           :status (:status query)
-                           :item (clone (:item query))))))
-
-(defn roadmap-id-of (connection roadmap)
-  (match roadmap
-    ((some name)
-     (map-ok (roadmap-id-named connection name) some))
-    (none (ok none))))
-
-(type check-item
-  (fn ((ref connection)
-       (ref (option item-id)))
-    (result unit failure)))
-
-(defn check-item (connection item)
-  (match item
-    ((some id)
-     (let-try (snapshot (load-snapshot connection)
-               _ (existing (ref snapshot) id))
-       (ok (do))))
-    (none (ok (do)))))
+(defn decide-decision-list (facts query)
+  (let-try (_ (scope-named (ref (:roadmaps facts))
+                           (ref (:roadmap query)))
+            _ (check-known facts (ref (:item query))))
+    (ok (nothing-changed (clone (:decisions facts))))))

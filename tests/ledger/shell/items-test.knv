@@ -1,9 +1,16 @@
 (use ledger/model ->item-id ->session ->timestamp item kind
                   origin)
 
-(use ledger/shell/items add-item edit-item)
-(use ledger/operations/items show-item)
-(use support/item-drafts added-id kind-item-draft research)
+(use ledger/shell/items add-item edit-item list-items
+                        show-item)
+
+(use ledger/operations/items item-list-reads
+                             item-show-reads)
+
+(use ledger/core/read-set requested-roadmaps)
+
+(use support/item-drafts added-id kind-item-draft research
+                         research-in)
 
 (use support/ledger ledger-with-two-roadmaps
                     other-roadmap-name roadmap-name
@@ -24,7 +31,8 @@
 (use ledger/shell/moves close-item drop-item)
 (use support/read-tables tables-of)
 
-(use support/hidden-tables hide-tables-outside
+(use support/hidden-tables hide-tables-from-query
+                           hide-tables-outside
                            make-unreadable)
 
 (use ledger/operations/new-items ->item-order
@@ -45,9 +53,6 @@
 (defn added (settings draft)
   (add-item settings (roadmap-name-of "road") draft))
 
-(defn added-epic (settings)
-  (added-id (ref settings) (kind-item-draft kind/epic)))
-
 (defn shown (settings id)
   (clone (:item (unwrap-ok (show-item (ref settings) id)))))
 
@@ -64,6 +69,9 @@
 
 (defn hide-others (settings read-set)
   (hide-tables-outside settings (ref (tables-of read-set))))
+
+(defn hide-from-query (settings read-set)
+  (hide-tables-from-query settings (ref (tables-of read-set))))
 
 (defn hide-title (settings id)
   (make-unreadable settings "items" "title"
@@ -108,6 +116,30 @@
   (let (connection (unwrap-ok (connect settings)))
     (len (unwrap-ok (item-notices-in (ref connection)
                                      (ref item-filter/every-item))))))
+
+(defn linked-item (settings)
+  (let (epic (added-epic settings)
+        id (added-id (ref settings)
+                     (assoc (kind-item-draft kind/research)
+                            :parent (some (clone epic)))))
+    (claimed (ref settings) (clone id))
+    (unwrap-ok (add-external-blocker (ref settings)
+                                     (clone id)
+                                     (blocker-draft "A vendor.")))
+    (unwrap-ok (add-dep (ref settings)
+                        (clone id)
+                        (research (ref settings))))
+    (unwrap-ok (notify-item (ref settings)
+                            (clone id)
+                            (session-named "manager")
+                            (notice-kind-named "stall")))
+    (pair epic id)))
+
+(defn the-road ()
+  (some (roadmap-name-of roadmap-name)))
+
+(defn added-epic (settings)
+  (added-id (ref settings) (kind-item-draft kind/epic)))
 
 (deftest an-added-item-keeps-its-description
   (let (settings (scratch-ledger "added-description")
@@ -621,3 +653,47 @@
                             (moved-under epic)))
       (assert (= (held-items (ref settings))
                  (vec moved waiting))))))
+
+(deftest showing-an-item-reads-only-the-tables-of-its-read-set
+  (let (settings (ledger-with-two-roadmaps "show-item-tables")
+        linked (linked-item (ref settings))
+        id (second linked)
+        before (unwrap-ok (show-item (ref settings) (clone id))))
+    (hide-from-query (ref settings)
+                     (ref (item-show-reads (ref id))))
+    (assert (= (len (:deps before)) 1))
+    (assert (= (len (:external-blockers before)) 1))
+    (assert (= (len (:notices before)) 1))
+    (assert (= (unwrap-ok (show-item (ref settings) id))
+               before))))
+
+(deftest showing-an-item-reads-no-unrelated-item
+  (let (settings (ledger-with-two-roadmaps "show-item-rows")
+        linked (linked-item (ref settings))
+        unrelated (research (ref settings)))
+    (hide-title (ref settings) (ref unrelated))
+    (assert (ok? (show-item (ref settings) (first linked))))
+    (assert (ok? (show-item (ref settings) (second linked))))
+    (assert (err? (show-item (ref settings) unrelated)))))
+
+(deftest listing-items-reads-only-the-tables-of-its-read-set
+  (let (settings (ledger-with-two-roadmaps "list-items-tables")
+        _ (linked-item (ref settings))
+        whole (unwrap-ok (list-items (ref settings) none))
+        one (unwrap-ok (list-items (ref settings) (the-road))))
+    (hide-from-query (ref settings)
+                     (ref (item-list-reads (ref requested-roadmaps/every-roadmap))))
+    (assert (= (len whole) 3))
+    (assert (= (unwrap-ok (list-items (ref settings) none))
+               whole))
+    (assert (= (unwrap-ok (list-items (ref settings) (the-road)))
+               one))))
+
+(deftest listing-the-items-of-a-roadmap-reads-no-item-of-another
+  (let (settings (ledger-with-two-roadmaps "list-items-rows")
+        _ (research (ref settings))
+        elsewhere (research-in (ref settings) other-roadmap-name))
+    (hide-title (ref settings) (ref elsewhere))
+    (assert (= (len (unwrap-ok (list-items (ref settings) (the-road))))
+               1))
+    (assert (err? (list-items (ref settings) none)))))

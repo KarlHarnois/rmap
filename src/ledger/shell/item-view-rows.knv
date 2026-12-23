@@ -1,0 +1,96 @@
+(module
+  "Loads what a reply shows about one item: the item, its children and theirs with the rows around them, and the records about the item alone.")
+
+(use ledger/core/facts facts)
+
+(use ledger/core/item-details ->item-records item-detail
+                              item-records)
+
+(use ledger/core/item-views item-view)
+(use ledger/core/read-set item-key)
+(use ledger/core/snapshot find-item)
+(use ledger/core/surrounding-rows scope-of-items)
+(use ledger/model item-id snapshot)
+(use ledger/operations/snapshot snapshot-within)
+(use ledger/shell/item-rows keyed-ids)
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/criterion-verdict-table criterion-verdicts-for)
+
+(use ledger/sqlite/decisions decisions-blocking
+                             decisions-raised-by)
+
+(use ledger/sqlite/fix-requests item-fix-requests)
+(use ledger/sqlite/item-filter item-filter)
+(use ledger/sqlite/item-notices item-notices-of)
+(use ledger/sqlite/proposals follow-ups-of)
+(use ledger/sqlite/pull-requests pull-request-for)
+(use ledger/sqlite/session-notices item-session-notices)
+(use ledger/sqlite/surrounding-scopes items-reached)
+
+(export with-item-view)
+
+(type with-item-view
+  (fn ((ref connection) facts (ref item-key))
+    (result facts database-error)))
+
+(defn with-item-view (connection loaded key)
+  (let-try (ids (keyed-ids connection key)
+            found (first-view connection (ref ids)))
+    (ok (assoc loaded :item-views found))))
+
+(type first-view
+  (fn ((ref connection) (ref (vec item-id)))
+    (result (vec item-view) database-error)))
+
+(defn first-view (connection ids)
+  (match (first ids)
+    ((some id) (view-of connection id))
+    (none (ok (vec)))))
+
+(type view-of
+  (fn ((ref connection) (ref item-id))
+    (result (vec item-view) database-error)))
+
+(defn view-of (connection id)
+  (let-try (snapshot (family-of connection id))
+    (match (find-item (ref snapshot) id)
+      ((some item)
+       (map-ok (records-of connection id)
+         (fn (records)
+           (vec (item-detail (ref snapshot) (ref item) records)))))
+      (none (ok (vec))))))
+
+(type family-of
+  (fn ((ref connection) (ref item-id))
+    (result snapshot database-error)))
+
+(defn family-of (connection id)
+  (let-try (with-children (items-reached connection
+                                         (ref (scope-of-items (vec (clone
+                                                                     id)))))
+            family (items-reached connection
+                                  (ref (scope-of-items with-children))))
+    (snapshot-within connection
+                     (ref (item-filter/named-items family)))))
+
+(type records-of
+  (fn ((ref connection) (ref item-id))
+    (result item-records database-error)))
+
+(defn records-of (connection id)
+  (let-try (pull-request (pull-request-for connection id)
+            fix-requests (item-fix-requests connection id)
+            verdicts (criterion-verdicts-for connection id)
+            proposals (follow-ups-of connection id)
+            raised (decisions-raised-by connection id)
+            blocking (decisions-blocking connection id)
+            notices (item-notices-of connection id)
+            session-notices (item-session-notices connection id))
+    (ok (->item-records :pull-request pull-request
+                        :fix-requests fix-requests
+                        :criterion-verdicts verdicts
+                        :proposals proposals
+                        :raised raised
+                        :blocking blocking
+                        :notices notices
+                        :session-notices session-notices))))
