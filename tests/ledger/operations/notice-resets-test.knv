@@ -1,8 +1,21 @@
 (use ledger/core/item-changes item-edit)
-(use ledger/model exclusivity item-id kind)
+
+(use ledger/core/notice-lines moved-subjects notice-subject
+                              subjects-of)
+
+(use ledger/model ->timestamp exclusivity item-id kind)
+(use ledger/operations/next-listing every-next-entry)
+
+(use ledger/operations/notice-resets current-lines
+                                     noticed-lines)
+
+(use ledger/operations/snapshot load-snapshot)
 (use ledger/model/field-changes field-change)
 (use ledger/operations/item-edits edit-item)
-(use ledger/operations/transaction resolved-settings)
+
+(use ledger/operations/transaction connect
+                                   resolved-settings)
+
 (use ledger/operations/external-blockers add-external-blocker)
 (use support/blocker-drafts blocker-draft)
 (use support/build-moves approved-in-review-build)
@@ -78,6 +91,25 @@
   (collect (map (iter (:notices (unwrap-ok (show-decision settings
                                                           (clone id)))))
                 (fn (notice) (:count notice)))))
+
+(defn every-line (settings)
+  (let (connection (unwrap-ok (connect settings)))
+    (unwrap-ok (noticed-lines (ref connection)
+                              (ref (unwrap-ok (load-snapshot (ref connection))))
+                              (ref (fixed-now))))))
+
+(defn subjects-moved-since (settings before)
+  (let (connection (unwrap-ok (connect settings))
+        snapshot (unwrap-ok (load-snapshot (ref connection)))
+        after (unwrap-ok (current-lines (ref (subjects-of before))
+                           (fn (_)
+                             (every-next-entry (ref connection)
+                                               (ref snapshot)
+                                               (ref (fixed-now)))))))
+    (moved-subjects before (ref after))))
+
+(defn fixed-now ()
+  (->timestamp :value (str "2026-03-03T00:00:00Z")))
 
 (deftest a-write-that-changes-an-items-line-clears-its-notices
   (let (settings (scratch-ledger "reset-item-moved")
@@ -160,6 +192,28 @@
           (assoc (unchanged-edit)
                  :criteria (some (vec (str "Another criterion.")))))
     (assert (empty? (item-notice-counts (ref settings) (ref id))))))
+
+(deftest new-criteria-clear-the-notices-of-each-line-they-change-and-no-other
+  (let (settings (scratch-ledger "reset-edit-criteria-around")
+        id (approved-in-review-build (ref settings))
+        waiting (claimed (ref settings)
+                         (build (ref settings))))
+    (unwrap-ok (add-dep (ref settings)
+                        (clone waiting)
+                        (clone id)))
+    (notify-item-stall (ref settings) (ref id))
+    (notify-item-stall (ref settings) (ref waiting))
+    (let (before (every-line (ref settings)))
+      (edit (ref settings)
+            (ref id)
+            (assoc (unchanged-edit)
+                   :criteria (some (vec (str "Another criterion.")))))
+      (assert (= (len before) 2))
+      (assert (= (subjects-moved-since (ref settings) (ref before))
+                 (vec (notice-subject/item (clone id))))))
+    (assert (empty? (item-notice-counts (ref settings) (ref id))))
+    (assert (= (item-notice-counts (ref settings) (ref waiting))
+               (vec 1)))))
 
 (deftest a-held-epic-clears-the-notices-of-an-item-that-enters-or-leaves-it
   (let (settings (scratch-ledger "reset-edit-parent")
