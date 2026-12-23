@@ -1,83 +1,110 @@
 (module
-  "Records a fix request and the findings it names with the build's move to fixing, in one transaction with its event.")
+  "Declares the rows that requesting fixes on a build reads, and decides from them whether the request may be recorded, the findings it names and the build's move to fixing.")
+
+(use collections/lists joined)
+(use ledger/core/applied-moves applied moved-item-change)
+
+(use ledger/core/decided ->decided change decided
+                         stored-record)
+
+(use ledger/core/facts facts)
+(use ledger/core/finding-ids sorted-finding-ids)
+(use ledger/core/fix-requests approved-fix-request)
+(use ledger/core/found-facts existing-item)
+(use ledger/core/item-pull-requests pull-request-of)
+(use ledger/core/move move)
+(use ledger/core/named-finding-columns named-findings-of)
+
+(use ledger/core/read-set fresh-id-rows item-key review-rows
+                          rows)
+
+(use ledger/fix-request-events fix-requested)
+(use ledger/model/events event-stamp)
 
 (use ledger/model/fix-requests ->fix-request
                                ->recorded-fix-request
-                               fix-request-order
+                               fix-request fix-request-order
                                recorded-fix-request)
 
-(use ledger/core/move move)
-(use ledger/core/snapshot existing)
-(use ledger/core/fix-requests approved-fix-request)
-(use ledger/core/finding-ids sorted-finding-ids)
-(use ledger/fix-request-events fix-requested)
-(use ledger/sqlite/pull-requests pull-request-for)
+(use ledger/model/pull-requests head)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
+(use ledger/model/references command-actor
+                             text->command-actor)
 
-(use ledger/operations/resolved-settings resolved-settings)
+(use ledger/refusal refusal)
 
-(use ledger/sqlite/fix-requests insert-fix-request
-                                next-fix-request-id)
+(export decide-fix-request fix-request-reads)
 
-(use ledger/sqlite/item-filter item-filter)
-(use ledger/sqlite/items update-item)
-(use ledger/sqlite/reviews reviews-in)
-(use ledger/failure failure)
-(use ledger/model/references text->command-actor)
-(use ledger/core/applied-moves applied)
+(type fix-request-reads
+  (fn ((ref fix-request-order))
+    (vec rows)))
 
-(export record-fix-request)
+(defn fix-request-reads (order)
+  (let (id (ref (:item order))
+        key (item-key/named (clone id)))
+    (vec (rows/item (clone key))
+         (rows/pull-request-of (clone id))
+         (rows/about-reviews (review-rows/holding-findings (clone (:findings
+                                                                    order))))
+         (rows/about-fresh-ids fresh-id-rows/next-ids)
+         (rows/notices-around key))))
 
-(type record-fix-request
-  (fn ((ref resolved-settings) fix-request-order)
-    (result recorded-fix-request failure)))
+(type decide-fix-request
+  (fn ((ref facts)
+       (ref fix-request-order)
+       (ref event-stamp))
+    (result (decided recorded-fix-request) refusal)))
 
-(defn record-fix-request (settings order)
-  (in-transaction settings
-    (fn (transaction)
-      (store-request transaction (ref order)))))
+(defn decide-fix-request (facts order stamp)
+  (let-try (item (existing-item facts (ref (:item order)))
+            head (approved-fix-request (ref item)
+                                       (ref (pull-request-of (ref (:pull-requests
+                                                                    facts))
+                                                             (ref (:id item))))
+                                       (ref (:reviews facts))
+                                       order))
+    (let (applied (applied (ref item)
+                           move/request-fixes
+                           (ref (:at stamp)))
+          request (new-fix-request facts order head stamp))
+      (ok (->decided :changes (joined (vec (moved-item-change (ref applied)))
+                                      (request-changes (ref request)))
+                     :events (vec (fix-requested (ref applied) (ref request)))
+                     :reply (->recorded-fix-request :request request
+                                                    :item (clone (:after applied))))))))
 
-(type store-request
-  (fn ((ref transaction) (ref fix-request-order))
-    (result recorded-fix-request failure)))
+(type new-fix-request
+  (fn ((ref facts)
+       (ref fix-request-order)
+       head
+       (ref event-stamp))
+    fix-request))
 
-(defn store-request (transaction order)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              item (existing (ref snapshot)
-                             (ref (:item order)))
-              pull-request (pull-request-for connection (ref (:id item)))
-              reviews (reviews-in connection item-filter/every-item)
-              head (approved-fix-request (ref snapshot)
-                                         (ref item)
-                                         (ref pull-request)
-                                         (ref reviews)
-                                         order)
-              id (next-fix-request-id connection))
-      (let (applied (applied (ref item)
-                             move/request-fixes
-                             (ref (now transaction)))
-            request (->fix-request :id id
-                                   :item (clone (:id item))
-                                   :head head
-                                   :instructions (clone (:instructions order))
-                                   :findings (sorted-finding-ids (ref (:findings
-                                                                        order)))
-                                   :requested-by (requester transaction order)
-                                   :created-at (now transaction)
-                                   :read none))
-        (let-try (_ (update-item connection (ref (:after applied)))
-                  _ (insert-fix-request connection (ref request))
-                  _ (record transaction
-                            (fix-requested (ref applied) (ref request))))
-          (ok (->recorded-fix-request :request request
-                                      :item (clone (:after applied)))))))))
+(defn new-fix-request (facts order head stamp)
+  (->fix-request :id (clone (:fix-request (:next-ids facts)))
+                 :item (clone (:item order))
+                 :head head
+                 :instructions (clone (:instructions order))
+                 :findings (sorted-finding-ids (ref (:findings order)))
+                 :requested-by (requester order stamp)
+                 :created-at (clone (:at stamp))
+                 :read none))
 
-(defn requester (transaction order)
+(type requester
+  (fn ((ref fix-request-order) (ref event-stamp))
+    command-actor))
+
+(defn requester (order stamp)
   (match (:requested-by order)
     ((some session)
      (text->command-actor (clone (:name session))))
-    (none (clone (:actor (:stamp transaction))))))
+    (none (clone (:actor stamp)))))
+
+(type request-changes
+  (fn ((ref fix-request)) (vec change)))
+
+(defn request-changes (request)
+  (joined (vec (change/insert (stored-record/fix-request (clone request))))
+          (collect (map (iter (named-findings-of request))
+                     (fn (named)
+                       (change/insert (stored-record/named-finding (clone named))))))))

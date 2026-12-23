@@ -1,38 +1,17 @@
 (module
-  "Reads and writes the `fix_requests` table, each fix request with the findings it names.")
+  "Reads fix requests with the findings each names.")
 
+(use collections/lists group-of grouped-by)
+(use ledger/core/named-finding-columns named-finding)
 (use ledger/model item-id)
-(use ledger/model/pull-requests ->head)
-(use ledger/model/sessions number->session-id)
-
-(use ledger/model/fix-requests ->fix-read ->fix-request
-                               fix-read fix-request
-                               fix-request-id
-                               number->fix-request-id)
-
-(use ledger/sqlite/fix-request-findings findings-named-by
-                                        insert-named-findings
-                                        named-finding
-                                        named-findings-in)
-
-(use ledger/sqlite/values int->sql text->sql)
-
-(use ledger/sqlite/connection connection database-error
-                              execute query)
-
-(use ledger/sqlite/rows int-cell optional-int-cell
-                        rows->values single-row text-cell)
-
-(use ledger/model/references text->command-actor)
-(use ledger/model/item-ids text->item-id text->session)
-(use ledger/model/items text->timestamp)
+(use ledger/model/fix-requests fix-request fix-request-id)
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/fix-request-table fix-request-table)
 (use ledger/sqlite/item-filter item-condition item-filter)
+(use ledger/sqlite/named-finding-table named-finding-table)
+(use ledger/sqlite/tables select-rows)
 
-(export fix-requests-in insert-fix-request item-fix-requests
-        mark-fix-request-read next-fix-request-id)
-
-(def selected-columns
-  "SELECT f.id, f.item_id, f.head_sha, f.instructions, f.requested_by, f.created_at, f.read_session_id, s.name, f.read_at FROM fix_requests f LEFT JOIN sessions s ON s.id = f.read_session_id")
+(export fix-requests-in item-fix-requests)
 
 (type item-fix-requests
   (fn ((ref connection) (ref item-id))
@@ -42,104 +21,39 @@
   (fix-requests-in connection
                    (ref (item-filter/named-items (vec (clone item))))))
 
-(defn next-fix-request-id (connection)
-  (let-try (rows (query connection
-                        "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'fix_requests'), 0) + 1"
-                        (ref (vec)))
-            row (single-row (ref rows))
-            id (int-cell row 0))
-    (ok (number->fix-request-id id))))
-
-(type insert-fix-request
-  (fn ((ref connection) (ref fix-request))
-    (result unit database-error)))
-
-(defn insert-fix-request (connection request)
-  (let-try (_ (insert-request-row connection request))
-    (insert-named-findings connection
-                           (ref (:id request))
-                           (ref (:findings request)))))
-
-(type mark-fix-request-read
-  (fn ((ref connection)
-       (ref fix-request-id)
-       (ref fix-read))
-    (result int database-error)))
-
-(defn mark-fix-request-read (connection id read)
-  (execute
-    connection
-    "UPDATE fix_requests SET read_session_id = ?2, read_at = ?3 WHERE id = ?1"
-    (ref (vec (int->sql (:value id))
-              (int->sql (:value (:session-id read)))
-              (text->sql (as-str (:value (:at read))))))))
-
 (type fix-requests-in
   (fn ((ref connection) (ref item-filter))
     (result (vec fix-request) database-error)))
 
 (defn fix-requests-in (connection filter)
-  (let-try (rows (query connection
-                        (as-str (str selected-columns
-                                     " WHERE "
-                                     (item-condition filter "f.item_id")
-                                     " ORDER BY f.id"))
-                        (ref (vec)))
-            requests (rows->values (ref rows) row->fix-request)
-            named (named-findings-in connection filter))
-    (ok (collect (map (iter requests)
-                   (fn (request)
-                     (with-findings request (ref named))))))))
+  (let (condition (item-condition filter "item_id"))
+    (let-try (requests (select-rows connection
+                                    (ref (fix-request-table))
+                                    (as-str condition)
+                                    (ref (vec)))
+              named (select-rows connection
+                                 (ref (named-finding-table))
+                                 (as-str (str "fix_request_id IN (SELECT id FROM fix_requests WHERE "
+                                              condition
+                                              ")"))
+                                 (ref (vec))))
+      (let (named-by-request (grouped-by (ref named) naming-request))
+        (ok (collect (map (iter requests)
+                       (fn (request)
+                         (with-findings request (ref named-by-request))))))))))
 
-(type insert-request-row
-  (fn ((ref connection) (ref fix-request))
-    (result int database-error)))
+(type naming-request
+  (fn ((ref named-finding)) fix-request-id))
 
-(defn insert-request-row (connection request)
-  (execute connection
-           "INSERT INTO fix_requests (id, item_id, head_sha, instructions, requested_by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
-           (ref (vec (int->sql (:value (:id request)))
-                     (text->sql (as-str (:value (:item request))))
-                     (text->sql (as-str (:sha (:head request))))
-                     (text->sql (as-str (:instructions request)))
-                     (text->sql (as-str (:name (:requested-by request))))
-                     (text->sql (as-str (:value (:created-at request))))))))
+(defn naming-request (named)
+  (clone (:request named)))
 
 (type with-findings
   (fn ((ref fix-request)
-       (ref (vec named-finding)))
+       (ref (hash-map fix-request-id (vec named-finding))))
     fix-request))
 
 (defn with-findings (request named)
   (assoc (clone request)
-         :findings (findings-named-by named (ref (:id request)))))
-
-(defn row->fix-request (row)
-  (let-try (id (int-cell row 0)
-            item (text-cell row 1)
-            head (text-cell row 2)
-            instructions (text-cell row 3)
-            requested-by (text-cell row 4)
-            created-at (text-cell row 5)
-            read (read-cells row))
-    (ok (->fix-request :id (number->fix-request-id id)
-                       :item (text->item-id item)
-                       :head (->head :sha head)
-                       :instructions instructions
-                       :findings (vec)
-                       :requested-by (text->command-actor requested-by)
-                       :created-at (text->timestamp created-at)
-                       :read read))))
-
-(defn read-cells (row)
-  (let-try (session-id (optional-int-cell row 6))
-    (match session-id
-      ((some id) (read-by-cells row id))
-      (none (ok none)))))
-
-(defn read-by-cells (row id)
-  (let-try (name (text-cell row 7)
-            at (text-cell row 8))
-    (ok (some (->fix-read :session-id (number->session-id id)
-                          :session (text->session name)
-                          :at (text->timestamp at))))))
+         :findings (collect (map (iter (group-of named (ref (:id request))))
+                              (fn (entry) (clone (:finding entry)))))))

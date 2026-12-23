@@ -1,0 +1,80 @@
+(module
+  "Declares the `fix_requests` table and turns each of its rows, with the name of the session that read it, into a fix request without the findings it names.")
+
+(use ledger/core/columns cell)
+
+(use ledger/core/fix-request-columns fix-request-columns
+                                     fix-request-key-column)
+
+(use ledger/model/fix-requests ->fix-read ->fix-request
+                               fix-read fix-request
+                               number->fix-request-id)
+
+(use ledger/model/item-ids text->item-id text->session)
+(use ledger/model/items text->timestamp)
+(use ledger/model/pull-requests ->head)
+(use ledger/model/references text->command-actor)
+(use ledger/model/sessions number->session-id)
+(use ledger/sqlite/connection database-error)
+
+(use ledger/sqlite/named-cells int-named optional-int-named
+                               text-named)
+
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->derived-column ->table table)
+
+(export fix-request-table)
+
+(type fix-request-table
+  (fn () (table fix-request)))
+
+(defn fix-request-table ()
+  (->table :stored (->stored-table :name (str "fix_requests")
+                                   :key (vec (fix-request-key-column))
+                                   :columns (fix-request-columns))
+           :derived (vec (->derived-column :name (str "reader")
+                                           :expression (str "(SELECT sessions.name FROM sessions WHERE sessions.id = fix_requests.read_session_id)")))
+           :order (str "id")
+           :row->record row->fix-request))
+
+(type row->fix-request
+  (fn ((ref (vec (pair string cell))))
+    (result fix-request database-error)))
+
+(defn row->fix-request (cells)
+  (let-try (id (int-named cells "id")
+            item (text-named cells "item_id")
+            head (text-named cells "head_sha")
+            instructions (text-named cells "instructions")
+            requested-by (text-named cells "requested_by")
+            created-at (text-named cells "created_at")
+            read (read-named cells))
+    (ok (->fix-request :id (number->fix-request-id id)
+                       :item (text->item-id item)
+                       :head (->head :sha head)
+                       :instructions instructions
+                       :findings (vec)
+                       :requested-by (text->command-actor requested-by)
+                       :created-at (text->timestamp created-at)
+                       :read read))))
+
+(type read-named
+  (fn ((ref (vec (pair string cell))))
+    (result (option fix-read) database-error)))
+
+(defn read-named (cells)
+  (let-try (session-id (optional-int-named cells "read_session_id"))
+    (match session-id
+      ((some id) (map-ok (read-by cells id) some))
+      (none (ok none)))))
+
+(type read-by
+  (fn ((ref (vec (pair string cell))) int)
+    (result fix-read database-error)))
+
+(defn read-by (cells id)
+  (let-try (reader (text-named cells "reader")
+            at (text-named cells "read_at"))
+    (ok (->fix-read :session-id (number->session-id id)
+                    :session (text->session reader)
+                    :at (text->timestamp at)))))
