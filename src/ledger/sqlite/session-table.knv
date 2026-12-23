@@ -1,17 +1,38 @@
 (module
-  "Declares the `sessions` table as a session that starts is stored in it, and its columns that hold the end of a session.")
+  "Declares the `sessions` table as a session that starts is stored in it, turns each of its rows into a started session, and declares its columns that hold the end of a session.")
+
+(use ledger/core/columns cell)
 
 (use ledger/core/session-columns session-end-columns
                                  session-key-column
                                  session-standing)
 
-(use ledger/core/started-session-columns started-session
+(use ledger/core/started-session-columns ->started-session
+                                         started-session
                                          started-session-columns)
+
+(use ledger/model ->work-session work-session)
+(use ledger/model/item-ids text->item-id text->session)
+(use ledger/model/items text->timestamp)
+(use ledger/model/references text->branch-name)
+
+(use ledger/names review-kind-names runtime-names
+                  session-kind-names)
+
+(use ledger/sqlite/connection database-error)
+
+(use ledger/sqlite/named-cells name-named
+                               optional-name-named
+                               optional-text-named
+                               text-named)
 
 (use ledger/sqlite/stored-tables ->stored-table
                                  stored-table)
 
-(export session-end-table started-session-table)
+(use ledger/sqlite/tables ->table table)
+
+(export session-end-table started-session-table
+        started-session-table-by)
 
 (type session-end-table
   (fn () (stored-table session-standing)))
@@ -21,6 +42,15 @@
                   :key (vec (session-key-column))
                   :columns (session-end-columns)))
 
+(type started-session-table-by
+  (fn ((ref str)) (table started-session)))
+
+(defn started-session-table-by (order)
+  (->table :stored (started-session-table)
+           :derived (vec)
+           :order (str order)
+           :row->record row->started-session))
+
 (type started-session-table
   (fn () (stored-table started-session)))
 
@@ -28,3 +58,35 @@
   (->stored-table :name (str "sessions")
                   :key (vec)
                   :columns (started-session-columns)))
+
+(type row->started-session
+  (fn ((ref (vec (pair string cell))))
+    (result started-session database-error)))
+
+(defn row->started-session (cells)
+  (let-try (item (text-named cells "item_id")
+            work (work-session-named cells)
+            review-kind (optional-name-named cells
+                                             "review_kind"
+                                             review-kind-names))
+    (ok (->started-session :item (text->item-id item)
+                           :work work
+                           :review-kind review-kind))))
+
+(type work-session-named
+  (fn ((ref (vec (pair string cell))))
+    (result work-session database-error)))
+
+(defn work-session-named (cells)
+  (let-try (name (text-named cells "name")
+            kind (name-named cells "kind" session-kind-names)
+            runtime (name-named cells "runtime" runtime-names)
+            branch (optional-text-named cells "branch")
+            base (optional-text-named cells "base")
+            started-at (text-named cells "started_at"))
+    (ok (->work-session :session (text->session name)
+                        :kind kind
+                        :runtime runtime
+                        :branch (map-some branch text->branch-name)
+                        :base (map-some base text->branch-name)
+                        :started-at (text->timestamp started-at)))))
