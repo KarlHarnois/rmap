@@ -1,21 +1,22 @@
 (use ledger/model kind)
-(use ledger/operations/transaction connect)
-(use ledger/core/decided change stored-record)
-(use ledger/sqlite/changes apply-changes)
-(use ledger/sqlite/generated id-taken?)
-(use support/items external-blocker-on)
+(use ledger/sqlite/connection run-batch)
+(use ledger/sqlite/generated fresh-id)
+(use support/connections connect)
 (use support/item-drafts added-id kind-item-draft)
 (use support/ledger scratch-ledger)
+
+(defn blockers-with-every-id (item)
+  (str "WITH RECURSIVE numbers (number) AS (SELECT 0 UNION ALL SELECT number + 1 FROM numbers WHERE number < 65535) "
+       "INSERT INTO external_blockers (id, item_id, text, created_at, created_by, checked_by, check_after) "
+       "SELECT printf('rm-%04x', number), '" item
+       "', 'the release', '2026-01-01T00:00:00Z', 'manager', 'user', '2026-01-01T00:00:00Z' FROM numbers;"))
 
 (deftest an-external-blocker-id-counts-as-taken
   (let (settings (scratch-ledger "blocker-id-taken")
         item (added-id (ref settings) (kind-item-draft kind/research))
-        connection (unwrap-ok (connect (ref settings)))
-        blocker (external-blocker-on "rm-z001"
-                                     (:value item)
-                                     (str "the release")
-                                     none))
-    (unwrap-ok (apply-changes (ref connection)
-                              (ref (vec (change/insert (stored-record/external-blocker
-                                                         blocker))))))
-    (assert (unwrap-ok (id-taken? (ref connection) (str "rm-z001"))))))
+        connection (unwrap-ok (connect (ref settings))))
+    (assert (ok? (fresh-id (ref connection))))
+    (unwrap-ok (run-batch (ref connection)
+                          (as-str (blockers-with-every-id (:value item)))))
+    (assert (= (:message (unwrap-err (fresh-id (ref connection))))
+               (str "no free id after 1000 attempts")))))
