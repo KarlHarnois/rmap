@@ -26,7 +26,12 @@
 
 (use ledger/operations/carries carry-reads)
 (use ledger/operations/dismissals dismissal-reads)
-(use ledger/operations/finding-outcomes finding-outcome-reads)
+
+(use ledger/operations/finding-outcomes decide-finding-outcome
+                                        finding-outcome-reads)
+
+(use ledger/core/decided ->decided change edited-record)
+(use ledger/shell/runs run-read)
 (use ledger/operations/head-records new-head-reads)
 (use ledger/operations/pull-requests shown-pull-request-reads)
 (use support/follow-ups draft with-draft-after)
@@ -154,6 +159,29 @@
 
 (defn notice-count (settings id)
   (len (:notices (unwrap-ok (show-item settings (clone id))))))
+
+(defn twice-blocked (settings)
+  (let (id (build-in-review settings))
+    (review-start-as settings (ref id) "r1")
+    (unwrap-ok (record-review
+                 settings
+                 (assoc (review-as (ref id) "r1" verdict/changes first-sha)
+                        :findings (vec (blocking-finding) (blocking-finding)))))
+    id))
+
+(defn changes-of (settings request)
+  (unwrap-ok
+    (run-read settings (finding-outcome-reads (ref request))
+      (fn (facts stamp)
+        (let-try (outcome (decide-finding-outcome facts (ref request) stamp))
+          (ok (->decided :changes (vec)
+                         :events (vec)
+                         :reply (clone (:changes outcome)))))))))
+
+(defn finding-edit? (change)
+  (match change
+    ((change/update (edited-record/finding-outcome _)) true)
+    (_ false)))
 
 (deftest showing-a-pull-request-gives-its-reviews
   (let (settings (scratch-ledger "pr-show")
@@ -343,6 +371,16 @@
                           "proposal_id" "old")
                (some (str "p1"))))))
 
+(deftest waiving-a-finding-without-a-proposal-changes-only-that-finding
+  (let (settings (as-user (ref (scratch-ledger "finding-other-proposal")))
+        _ (twice-blocked (ref settings)))
+    (unwrap-ok (decide-finding (ref settings)
+                               (decision-on 2
+                                            (requested-outcome/follow-up (draft "p2")))))
+    (let (changes (changes-of (ref settings) (waived-finding)))
+      (assert (= (len changes) 1))
+      (assert (finding-edit? (at changes 0))))))
+
 (deftest an-unknown-finding-is-refused
   (let (settings (scratch-ledger "finding-unknown"))
     (assert (= (refusal-code-of (decide-finding (ref settings)
@@ -456,12 +494,7 @@
   (let (settings (as-user (ref (scratch-ledger "finding-awaited")))
         awaited (research (ref settings))
         after (vec (clone (:value awaited)))
-        id (build-in-review (ref settings)))
-    (review-start-as (ref settings) (ref id) "r1")
-    (unwrap-ok (record-review
-                 (ref settings)
-                 (assoc (review-as (ref id) "r1" verdict/changes first-sha)
-                        :findings (vec (blocking-finding) (blocking-finding)))))
+        _ (twice-blocked (ref settings)))
     (assert (ok? (decide-finding (ref settings)
                                  (decision-on 1
                                               (requested-outcome/follow-up
