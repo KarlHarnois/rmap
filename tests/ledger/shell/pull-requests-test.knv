@@ -1,3 +1,5 @@
+(use ledger/shell/notices notify-item)
+(use support/notice-kinds notice-kind-named)
 (use ledger/shell/reviews record-review)
 
 (use ledger/shell/pull-requests carry-verdicts
@@ -8,7 +10,10 @@
 (use json/value copy-of field json->text)
 (use ledger/model ->item-id ->session kind status)
 (use ledger/model/dismissals ->dismissal-request)
-(use ledger/model/findings ->finding-id ->review-id)
+
+(use ledger/model/findings ->finding-id ->review-id
+                           finding-kind)
+
 (use ledger/model/pull-requests verdict)
 (use ledger/operations/items show-item)
 (use ledger/operations/transaction resolved-settings)
@@ -24,20 +29,24 @@
 (use ledger/operations/finding-outcomes finding-outcome-reads)
 (use ledger/operations/head-records new-head-reads)
 (use ledger/operations/pull-requests shown-pull-request-reads)
-(use support/follow-ups draft)
+(use support/follow-ups draft with-draft-after)
 
 (use support/hidden-tables hide-tables-outside
                            make-unreadable)
 
 (use support/item-drafts added-id kind-item-draft research)
 (use support/item-moves advanced claimed)
-(use support/ledger scratch-ledger settings-copy)
+
+(use support/ledger scratch-ledger session-named
+                    settings-copy)
+
 (use support/ledger-reads all-events refusal-code-of)
 (use support/payloads side-text)
 
-(use support/pull-requests approved-build in-review-build
-                           review-as review-start-as
-                           reviewed verify-every-met)
+(use support/pull-requests approved-build blocking-finding
+                           in-review-build review-as
+                           review-start-as reviewed
+                           verify-every-met)
 
 (use support/references actor-of commit-sha-of)
 (use support/report-requests worker-of)
@@ -125,6 +134,26 @@
 (defn last-payload (settings)
   (let (events (unwrap-ok (all-events settings)))
     (copy-of (ref (:payload (unwrap (last events)))))))
+
+(defn other-reviewed-build (settings)
+  (reviewed settings
+            (ref (in-review-build settings
+                                  (ref (claimed settings
+                                                (added-id settings
+                                                          (kind-item-draft
+                                                            kind/build))))
+                                  13))
+            "r9" verdict/changes first-sha))
+
+(defn noticed (settings id)
+  (unwrap-ok (notify-item settings
+                          (clone id)
+                          (session-named "manager")
+                          (notice-kind-named "stall")))
+  (assert (= (notice-count settings id) 1)))
+
+(defn notice-count (settings id)
+  (len (:notices (unwrap-ok (show-item settings (clone id))))))
 
 (deftest showing-a-pull-request-gives-its-reviews
   (let (settings (scratch-ledger "pr-show")
@@ -393,14 +422,7 @@
 (deftest the-commands-on-a-pull-request-read-no-unrelated-build
   (let (settings (as-user (ref (scratch-ledger "pr-rows")))
         id (changes-reviewed (ref settings))
-        unrelated (reviewed (ref settings)
-                            (ref (in-review-build (ref settings)
-                                                  (ref (claimed (ref settings)
-                                                                (added-id (ref settings)
-                                                                          (kind-item-draft
-                                                                            kind/build))))
-                                                  13))
-                            "r9" verdict/changes first-sha))
+        unrelated (other-reviewed-build (ref settings)))
     (make-unreadable (ref settings)
                      "items" "title"
                      (as-str (:value unrelated)))
@@ -410,3 +432,94 @@
     (assert (ok? (dismiss (ref settings)
                           (dismissal-by (ref id) 1 "manager"))))
     (assert (ok? (record-head (ref settings) id (commit-sha-of second-sha))))))
+
+(deftest a-carry-reads-no-unrelated-build
+  (let (settings (scratch-ledger "carry-rows")
+        id (moved-past-its-review (ref settings))
+        unrelated (other-reviewed-build (ref settings)))
+    (make-unreadable (ref settings)
+                     "items" "title"
+                     (as-str (:value unrelated)))
+    (make-unreadable (ref settings) "reviews" "head_sha" "2")
+    (assert (ok? (carry-verdicts (ref settings)
+                                 (carry-of (ref id)))))))
+
+(deftest a-dismissal-of-another-builds-review-names-that-build
+  (let (settings (scratch-ledger "dismiss-other-build")
+        id (changes-reviewed (ref settings)))
+    (other-reviewed-build (ref settings))
+    (assert (= (refusal-code-of (dismiss (ref settings)
+                                         (dismissal-by (ref id) 2 "manager")))
+               (some (str "review-of-other-item"))))))
+
+(deftest a-second-follow-up-keeps-one-that-comes-after-an-item
+  (let (settings (as-user (ref (scratch-ledger "finding-awaited")))
+        awaited (research (ref settings))
+        after (vec (clone (:value awaited)))
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (unwrap-ok (record-review
+                 (ref settings)
+                 (assoc (review-as (ref id) "r1" verdict/changes first-sha)
+                        :findings (vec (blocking-finding) (blocking-finding)))))
+    (assert (ok? (decide-finding (ref settings)
+                                 (decision-on 1
+                                              (requested-outcome/follow-up
+                                                (with-draft-after
+                                                  (ref (draft "p1"))
+                                                  (ref after)))))))
+    (assert (ok? (decide-finding (ref settings)
+                                 (decision-on 2
+                                              (requested-outcome/follow-up (draft
+                                                                             "p2"))))))))
+
+(deftest an-abbreviated-head-is-refused
+  (let (settings (scratch-ledger "head-abbreviated")
+        id (build-in-review (ref settings)))
+    (assert (= (refusal-code-of
+                 (record-head (ref settings) id (commit-sha-of "2222222")))
+               (some (str "invalid-head"))))))
+
+(deftest a-dismissal-clears-the-notices-on-its-build
+  (let (settings (as-user (ref (scratch-ledger "dismiss-notices")))
+        id (changes-reviewed (ref settings)))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (dismiss (ref settings)
+                          (dismissal-by (ref id) 1 "manager"))))
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))
+
+(deftest a-new-head-clears-the-notices-on-its-build
+  (let (settings (as-user (ref (scratch-ledger "head-notices")))
+        id (changes-reviewed (ref settings)))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (record-head (ref settings)
+                              (clone id)
+                              (commit-sha-of second-sha))))
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))
+
+(deftest a-carry-clears-the-notices-on-its-build
+  (let (settings (as-user (ref (scratch-ledger "carry-notices")))
+        id (moved-past-its-review (ref settings)))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (carry-verdicts (ref settings)
+                                 (carry-of (ref id)))))
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))
+
+(deftest deciding-the-last-finding-of-an-approved-build-clears-its-notices
+  (let (settings (as-user (ref (scratch-ledger "finding-notices")))
+        id (build-in-review (ref settings)))
+    (review-start-as (ref settings) (ref id) "r1")
+    (verify-every-met (ref settings) (ref id) "r1" first-sha)
+    (unwrap-ok (record-review
+                 (ref settings)
+                 (assoc (review-as (ref id) "r1" verdict/approve first-sha)
+                        :findings (vec (assoc
+                                         (blocking-finding)
+                                         :kind finding-kind/non-blocking)))))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (decide-finding (ref settings) (waived-finding))))
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))

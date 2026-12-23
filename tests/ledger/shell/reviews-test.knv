@@ -1,3 +1,6 @@
+(use ledger/shell/notices notify-item)
+(use support/notice-kinds notice-kind-named)
+
 (use ledger/shell/reviews record-review start-review
                           verify-criterion)
 
@@ -55,7 +58,7 @@
                         worker-name)
 
 (use support/ledger roadmap-name scratch-ledger
-                    settings-copy)
+                    session-named settings-copy)
 
 (use support/ledger-reads all-events refusal-code-of)
 (use support/payloads columns side-int side-text)
@@ -261,6 +264,16 @@
                                                :design-gate (some design-gate/required)
                                                :max-design-rounds (field-change/set-to
                                                                     1)))))
+
+(defn noticed (settings id)
+  (unwrap-ok (notify-item settings
+                          (clone id)
+                          (session-named "manager")
+                          (notice-kind-named "stall")))
+  (assert (= (notice-count settings id) 1)))
+
+(defn notice-count (settings id)
+  (len (:notices (unwrap-ok (show-item settings (clone id))))))
 
 (deftest a-review-start-with-a-kind-records-it-on-the-session
   (let (settings (scratch-ledger "review-start-kind-session")
@@ -940,3 +953,42 @@
                             (commit-sha-of first-sha))))
     (assert (ok? (record-review (ref settings)
                                 (changes-request (ref id)))))))
+
+(deftest a-second-design-review-raises-no-stop-while-one-is-open
+  (let (settings (scratch-ledger "review-open-stop")
+        id (build-under-review (ref settings)))
+    (stop-after-one-round (ref settings))
+    (unwrap-ok (record-review (ref settings)
+                              (design-changes-request (ref id))))
+    (review-start-as (ref settings) (ref id) "r2")
+    (let (second (unwrap-ok (record-review (ref settings)
+                                           (assoc
+                                             (design-changes-request (ref id))
+                                             :reviewer (->session :name (str "r2"))))))
+      (assert (none? (:raised-stop second))))))
+
+(deftest a-review-start-clears-the-notices-on-its-build
+  (let (settings (scratch-ledger "start-notices")
+        id (build-in-review (ref settings)))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (start-review-result (ref settings) (ref id) "r1")))
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))
+
+(deftest a-review-clears-the-notices-on-its-build
+  (let (settings (scratch-ledger "review-notices")
+        id (build-under-review (ref settings)))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (record-review (ref settings)
+                                (changes-request (ref id)))))
+    (assert (= (notice-count (ref settings) (ref id))
+               0))))
+
+(deftest a-verdict-that-leaves-the-line-unchanged-keeps-its-notices
+  (let (settings (scratch-ledger "verdict-notices")
+        id (build-under-review (ref settings)))
+    (noticed (ref settings) (ref id))
+    (assert (ok? (verify-criterion (ref settings)
+                                   (met-request (ref id)))))
+    (assert (= (notice-count (ref settings) (ref id))
+               1))))
