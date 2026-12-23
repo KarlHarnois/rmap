@@ -1,16 +1,39 @@
-(use ledger/model kind)
+(use ledger/core/item-changes item-edit)
+
+(use ledger/core/notice-lines moved-subjects notice-subject
+                              subjects-of)
+
+(use ledger/model ->timestamp exclusivity item-id kind)
+(use ledger/operations/next-listing every-next-entry)
+
+(use ledger/operations/notice-resets current-lines
+                                     noticed-lines)
+
+(use ledger/operations/snapshot load-snapshot)
+(use ledger/model/field-changes field-change)
+(use ledger/operations/item-edits edit-item)
+
+(use ledger/operations/transaction connect
+                                   resolved-settings)
+
+(use ledger/operations/external-blockers add-external-blocker)
+(use support/blocker-drafts blocker-draft)
+(use support/build-moves approved-in-review-build)
+(use support/item-edits unchanged-edit)
 
 (use ledger/shell/decisions ask-decision
                             notify-decision-kind
                             read-decision reject-decision)
 
 (use ledger/operations/decision-queries show-decision)
-(use ledger/operations/item-notices notify-item)
+(use ledger/shell/notices notify-item)
 (use ledger/operations/moves drop-item)
 (use ledger/operations/items show-item)
 (use support/item-drafts added-id kind-item-draft)
 (use support/notice-kinds notice-kind-named)
-(use support/item-moves claimed)
+(use support/item-moves claimed reported)
+(use ledger/shell/deps add-dep)
+(use ledger/shell/item-closes close-item)
 (use support/ledger scratch-ledger session-named)
 
 (use support/decisions blocking-id proposed-id
@@ -18,6 +41,30 @@
 
 (defn build (settings)
   (added-id settings (kind-item-draft kind/build)))
+
+(defn held-epic (settings)
+  (let (epic (added-id settings (kind-item-draft kind/epic)))
+    (unwrap-ok (add-external-blocker settings
+                                     (clone epic)
+                                     (blocker-draft "A vendor.")))
+    epic))
+
+(defn finished-epic (settings)
+  (let (epic (added-id settings (kind-item-draft kind/epic))
+        child (added-id settings
+                        (assoc (kind-item-draft kind/research)
+                               :parent (some (clone epic))))
+        finished (reported settings (claimed settings child)))
+    (unwrap-ok (close-item settings finished))
+    epic))
+
+(type edit
+  (fn ((ref resolved-settings) (ref item-id) item-edit)
+    unit))
+
+(defn edit (settings id change)
+  (unwrap-ok (edit-item settings (clone id) change))
+  (do))
 
 (defn notify-item-stall (settings id)
   (unwrap-ok (notify-item settings
@@ -44,6 +91,25 @@
   (collect (map (iter (:notices (unwrap-ok (show-decision settings
                                                           (clone id)))))
                 (fn (notice) (:count notice)))))
+
+(defn every-line (settings)
+  (let (connection (unwrap-ok (connect settings)))
+    (unwrap-ok (noticed-lines (ref connection)
+                              (ref (unwrap-ok (load-snapshot (ref connection))))
+                              (ref (fixed-now))))))
+
+(defn subjects-moved-since (settings before)
+  (let (connection (unwrap-ok (connect settings))
+        snapshot (unwrap-ok (load-snapshot (ref connection)))
+        after (unwrap-ok (current-lines (ref (subjects-of before))
+                           (fn (_)
+                             (every-next-entry (ref connection)
+                                               (ref snapshot)
+                                               (ref (fixed-now)))))))
+    (moved-subjects before (ref after))))
+
+(defn fixed-now ()
+  (->timestamp :value (str "2026-03-03T00:00:00Z")))
 
 (deftest a-write-that-changes-an-items-line-clears-its-notices
   (let (settings (scratch-ledger "reset-item-moved")
@@ -116,3 +182,79 @@
                                 (clone id)
                                 (str "Not now.")))
     (assert (empty? (decision-notice-counts (ref settings) (ref id))))))
+
+(deftest new-criteria-that-undo-an-approval-clear-the-notices-of-the-build
+  (let (settings (scratch-ledger "reset-edit-criteria")
+        id (approved-in-review-build (ref settings)))
+    (notify-item-stall (ref settings) (ref id))
+    (edit (ref settings)
+          (ref id)
+          (assoc (unchanged-edit)
+                 :criteria (some (vec (str "Another criterion.")))))
+    (assert (empty? (item-notice-counts (ref settings) (ref id))))))
+
+(deftest new-criteria-clear-the-notices-of-each-line-they-change-and-no-other
+  (let (settings (scratch-ledger "reset-edit-criteria-around")
+        id (approved-in-review-build (ref settings))
+        waiting (claimed (ref settings)
+                         (build (ref settings))))
+    (unwrap-ok (add-dep (ref settings)
+                        (clone waiting)
+                        (clone id)))
+    (notify-item-stall (ref settings) (ref id))
+    (notify-item-stall (ref settings) (ref waiting))
+    (let (before (every-line (ref settings)))
+      (edit (ref settings)
+            (ref id)
+            (assoc (unchanged-edit)
+                   :criteria (some (vec (str "Another criterion.")))))
+      (assert (= (len before) 2))
+      (assert (= (subjects-moved-since (ref settings) (ref before))
+                 (vec (notice-subject/item (clone id))))))
+    (assert (empty? (item-notice-counts (ref settings) (ref id))))
+    (assert (= (item-notice-counts (ref settings) (ref waiting))
+               (vec 1)))))
+
+(deftest a-held-epic-clears-the-notices-of-an-item-that-enters-or-leaves-it
+  (let (settings (scratch-ledger "reset-edit-parent")
+        id (claimed (ref settings)
+                    (build (ref settings))))
+    (notify-item-stall (ref settings) (ref id))
+    (edit (ref settings)
+          (ref id)
+          (assoc (unchanged-edit)
+                 :parent (field-change/set-to (held-epic (ref settings)))))
+    (assert (empty? (item-notice-counts (ref settings) (ref id))))
+    (notify-item-stall (ref settings) (ref id))
+    (edit (ref settings)
+          (ref id)
+          (assoc (unchanged-edit) :parent field-change/clear))
+    (assert (empty? (item-notice-counts (ref settings) (ref id))))))
+
+(deftest an-item-that-reopens-an-epic-clears-the-notices-of-one-that-waits-on-it
+  (let (settings (scratch-ledger "reset-edit-epic")
+        epic (finished-epic (ref settings))
+        waiting (claimed (ref settings)
+                         (build (ref settings))))
+    (unwrap-ok (add-dep (ref settings)
+                        (clone waiting)
+                        (clone epic)))
+    (notify-item-stall (ref settings) (ref waiting))
+    (edit (ref settings)
+          (ref (build (ref settings)))
+          (assoc (unchanged-edit) :parent (field-change/set-to epic)))
+    (assert (empty? (item-notice-counts (ref settings) (ref waiting))))))
+
+(deftest an-edit-that-changes-no-line-keeps-the-notices
+  (let (settings (scratch-ledger "reset-edit-kept")
+        id (build (ref settings)))
+    (notify-item-stall (ref settings) (ref id))
+    (edit (ref settings)
+          (ref id)
+          (assoc (unchanged-edit)
+                 :title (some (str "Another title"))
+                 :description (some (str "Another description."))
+                 :priority (some 4)
+                 :exclusive (some exclusivity/exclusive)))
+    (assert (= (item-notice-counts (ref settings) (ref id))
+               (vec 1)))))

@@ -1,92 +1,87 @@
 (module
-  "Records that the roadmap's manager was sent a notice of some kind about an ended session, whatever the status of the session's item, in one transaction with its event, and shows the session's item.")
+  "Declares the rows that a notice of some kind about an ended session reads, and decides from them whether the roadmap's manager may be sent it, whatever the status of the session's item, and what that item shows then.")
 
-(use ledger/model roadmap-id session snapshot)
-(use ledger/model/notices notice-kind)
-(use ledger/model/sessions named-session session-notice)
+(use ledger/core/decided ->decided decided edited-record
+                         stored-record)
+
+(use ledger/core/facts facts)
+(use ledger/core/found-facts existing-home existing-view)
+(use ledger/core/read-set item-key notified-rows rows)
+(use ledger/core/item-views item-view)
 (use ledger/core/manager-notices check-manager-notified)
-(use ledger/core/snapshot existing)
+
+(use ledger/core/sent-notices notice-stored sent-under
+                              with-latest)
 
 (use ledger/core/session-notices ended-session-named
                                  next-session-notice)
 
-(use ledger/session-notice-events session-notified)
-(use ledger/sqlite/named-sessions latest-session-named)
+(use ledger/model session)
+(use ledger/model/events event-stamp)
+(use ledger/model/notices notice-kind)
+(use ledger/model/sessions session-notice)
+(use ledger/refusal refusal)
+(use ledger/notice-events session-notified)
 
-(use ledger/sqlite/session-notices save-session-notice
-                                   session-notice-of)
+(export decide-session-notice session-notice-reads)
 
-(use ledger/operations/items detail-within)
-(use ledger/operations/managers manager-of)
+(type session-notice-reads
+  (fn ((ref session)) (vec rows)))
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   resolved-settings
-                                   transaction)
+(defn session-notice-reads (name)
+  (vec (rows/about-notified (notified-rows/named-session (clone name)))
+       (rows/about-notified (notified-rows/item-view (item-key/of-session (clone
+                                                                            name))))
+       (rows/item-home (item-key/of-session (clone name)))))
 
-(use ledger/sqlite/connection connection)
-(use ledger/failure failure)
-(use ledger/core/item-views item-view)
-
-(export notify-session)
-
-(defstruct notice-target
-  :ended-session named-session
-  :session-roadmap roadmap-id)
-
-(type notify-session
-  (fn ((ref resolved-settings) session session notice-kind)
-    (result item-view failure)))
-
-(defn notify-session (settings name notified kind)
-  (in-transaction settings
-    (fn (transaction)
-      (let (connection (ref (:connection transaction)))
-        (let-try (snapshot (current-snapshot transaction)
-                  target (notice-target-of connection
-                                           (ref snapshot)
-                                           (ref name)
-                                           (ref notified))
-                  earlier (session-notice-of connection
-                                             (ref (:id (:ended-session target)))
-                                             (ref kind))
-                  _ (store-notice transaction
-                                  (ref (:session-roadmap target))
-                                  (ref earlier)
-                                  (next-session-notice
-                                    (ref earlier)
-                                    (ref (:ended-session target))
-                                    kind notified
-                                    (now transaction))))
-          (detail-within transaction
-                         (ref (:item (:ended-session target)))))))))
-
-(type notice-target-of
-  (fn ((ref connection)
-       (ref snapshot)
+(type decide-session-notice
+  (fn ((ref facts)
        (ref session)
-       (ref session))
-    (result notice-target failure)))
+       (ref session)
+       (ref notice-kind)
+       (ref event-stamp))
+    (result (decided item-view) refusal)))
 
-(defn notice-target-of (connection snapshot name notified)
-  (let-try (found (latest-session-named connection name)
-            ended (ended-session-named name found)
-            owner (existing snapshot (ref (:item ended)))
-            manager (manager-of snapshot (ref owner))
-            _ (check-manager-notified (ref manager) notified))
-    (ok (->notice-target :ended-session ended
-                         :session-roadmap (clone (:roadmap-id owner))))))
+(defn decide-session-notice (facts name notified kind stamp)
+  (let-try (ended (ended-session-named name
+                                       (map-some (first (:named-sessions facts))
+                                                 clone))
+            view (existing-view facts (ref (:item ended)))
+            home (existing-home facts (ref (:item ended)))
+            _ (check-manager-notified (ref (:manager (:roadmap home)))
+                                      notified))
+    (let (earlier (sent-under (ref (:session-notices view))
+                              (ref (pair (:value (:id ended))
+                                         (clone (:value kind))))
+                              notice-key)
+          notice (next-session-notice (ref earlier)
+                                      (ref ended)
+                                      (clone kind)
+                                      (clone notified)
+                                      (clone (:at stamp))))
+      (ok (->decided
+            :changes (vec (notice-stored
+                            (ref earlier)
+                            (ref notice)
+                            (fn (edit) (edited-record/session-notice edit))
+                            (fn (first-notice)
+                              (stored-record/session-notice first-notice))))
+            :events (vec (session-notified (ref (:id (:roadmap home)))
+                                           (ref earlier)
+                                           (ref notice)))
+            :reply (with-notice view notice))))))
 
-(type store-notice
-  (fn ((ref transaction)
-       (ref roadmap-id)
-       (ref (option session-notice))
-       session-notice)
-    (result unit failure)))
+(type with-notice (fn (item-view session-notice) item-view))
 
-(defn store-notice (transaction roadmap earlier notice)
-  (let-try (_ (save-session-notice (ref (:connection transaction))
-                                   (ref notice))
-            _ (record transaction
-                      (session-notified roadmap earlier (ref notice))))
-    (ok (do))))
+(defn with-notice (view notice)
+  (let (notices (with-latest (ref (:session-notices view))
+                             notice notice-key))
+    (assoc view :session-notices notices)))
+
+(type notice-key
+  (fn ((ref session-notice))
+    (pair int string)))
+
+(defn notice-key (notice)
+  (pair (:value (:session-id notice))
+        (clone (:value (:kind notice)))))

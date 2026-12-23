@@ -1,0 +1,71 @@
+(module
+  "Loads the rows that a notice about an item or an ended session reads.")
+
+(use collections/lists option->vec)
+(use ledger/core/facts facts)
+(use ledger/core/item-views item-view)
+(use ledger/core/next-entry actions-of-item)
+(use ledger/core/notice-lines notice-subject)
+(use ledger/core/read-set notified-rows)
+(use ledger/core/snapshot find-item)
+(use ledger/core/surrounding-rows scope-of-items)
+(use ledger/failure failure)
+(use ledger/model item-id timestamp)
+(use ledger/operations/items detail-within)
+(use ledger/operations/snapshot snapshot-within)
+(use ledger/shell/item-rows keyed-ids)
+(use ledger/operations/noticed-lines entries-about)
+(use ledger/sqlite/connection connection)
+(use ledger/sqlite/surrounding-scopes items-reached)
+(use ledger/sqlite/item-filter item-filter)
+(use ledger/sqlite/named-sessions latest-session-named)
+
+(export with-notified-rows)
+
+(type with-notified-rows
+  (fn ((ref connection)
+       facts
+       (ref notified-rows)
+       (ref timestamp))
+    (result facts failure)))
+
+(defn with-notified-rows (connection loaded wanted at)
+  (match wanted
+    ((notified-rows/item-view key)
+     (let-try (ids (keyed-ids connection key)
+               found (first-view connection (ref ids)))
+       (ok (assoc loaded :item-views found))))
+    ((notified-rows/listed-actions id)
+     (let-try (entries (entries-about connection
+                                      (ref (vec (notice-subject/item (clone
+                                                                       id))))
+                                      at))
+       (ok (assoc loaded
+                  :listed-actions (actions-of-item (ref entries) id)))))
+    ((notified-rows/named-session name)
+     (let-try (found (latest-session-named connection name))
+       (ok (assoc loaded :named-sessions (option->vec found)))))))
+
+(type first-view
+  (fn ((ref connection) (ref (vec item-id)))
+    (result (vec item-view) failure)))
+
+(defn first-view (connection ids)
+  (match (first ids)
+    ((some id) (view-of connection id))
+    (none (ok (vec)))))
+
+(type view-of
+  (fn ((ref connection) (ref item-id))
+    (result (vec item-view) failure)))
+
+(defn view-of (connection id)
+  (let-try (shown (items-reached connection
+                                 (ref (scope-of-items (vec (clone id)))))
+            snapshot (snapshot-within connection
+                                      (ref (item-filter/named-items shown))))
+    (match (find-item (ref snapshot) id)
+      ((some _)
+       (map-ok (detail-within connection (ref snapshot) id)
+         (fn (view) (vec view))))
+      (none (ok (vec))))))

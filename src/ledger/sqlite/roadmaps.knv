@@ -1,56 +1,35 @@
 (module
-  "Reads roadmaps from the `roadmaps` table and writes them to it.")
+  "Declares the `roadmaps` table. Reads roadmaps: every one, those of some items or decisions, and one by its name, its repository or an item in it.")
 
-(use ledger/sqlite/values optional-int->sql text->sql)
-(use ledger/model roadmap)
+(use ledger/core/columns cell)
+
+(use ledger/core/roadmap-columns roadmap-columns
+                                 roadmap-key-column)
+
+(use ledger/model ->roadmap roadmap text->repository)
 
 (use ledger/model/decision-ids decision-id
                                decision-id->text)
 
+(use ledger/model/item-ids text->roadmap-id text->session)
+(use ledger/model/items text->timestamp)
+(use ledger/model/references text->roadmap-name)
+(use ledger/names design-gate-names roadmap-status-names)
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/item-filter item-condition item-filter)
 (use ledger/sqlite/name-lists quoted-names)
 
-(use ledger/sqlite/roadmap-row repository->sql
-                               roadmap->values
-                               roadmap-columns row->roadmap)
+(use ledger/sqlite/named-cells name-named optional-int-named
+                               optional-text-named
+                               text-named)
 
-(use ledger/names case-name design-gate-names
-                  roadmap-status-names)
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->table select-rows table)
+(use ledger/sqlite/values sql-value text->sql)
 
-(use ledger/sqlite/connection connection database-error
-                              execute query)
-
-(use ledger/sqlite/rows rows->values)
-(use ledger/sqlite/item-filter item-condition item-filter)
-
-(export all-roadmaps insert-roadmap roadmap-holding
-        roadmap-named roadmap-of-item roadmaps-in
-        roadmaps-of-decisions update-roadmap-settings
-        update-roadmap-status)
-
-(defn insert-roadmap (connection roadmap)
-  (execute connection
-           (as-str (str "INSERT INTO roadmaps ("
-                        roadmap-columns
-                        ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"))
-           (ref (roadmap->values roadmap))))
-
-(defn update-roadmap-settings (connection roadmap)
-  (execute connection
-           "UPDATE roadmaps SET max_active = ?2, manager_session = ?3, design_review = ?4, max_design_rounds = ?5, repository = ?6 WHERE id = ?1"
-           (ref (vec (text->sql (as-str (:value (:id roadmap))))
-                     (optional-int->sql (clone (:max-active roadmap)))
-                     (text->sql (as-str (:name (:manager roadmap))))
-                     (text->sql (case-name design-gate-names
-                                           (:design-gate roadmap)))
-                     (optional-int->sql (clone (:max-design-rounds roadmap)))
-                     (repository->sql (ref (:repository roadmap)))))))
-
-(defn update-roadmap-status (connection roadmap)
-  (execute connection
-           "UPDATE roadmaps SET status = ?2 WHERE id = ?1"
-           (ref (vec (text->sql (as-str (:value (:id roadmap))))
-                     (text->sql (case-name roadmap-status-names
-                                           (:status roadmap)))))))
+(export all-roadmaps roadmap-holding roadmap-named
+        roadmap-of-item roadmap-table roadmaps-in
+        roadmaps-of-decisions)
 
 (type roadmaps-in
   (fn ((ref connection) (ref item-filter))
@@ -60,12 +39,12 @@
   (match filter
     (item-filter/every-item (all-roadmaps connection))
     (_ (roadmaps-where connection
-                       (as-str (str " WHERE id IN (SELECT roadmap_id FROM items WHERE "
+                       (as-str (str "id IN (SELECT roadmap_id FROM items WHERE "
                                     (item-condition filter "items.id")
                                     ")"))))))
 
 (defn all-roadmaps (connection)
-  (roadmaps-where connection ""))
+  (roadmaps-where connection "TRUE"))
 
 (defn roadmap-named (connection name)
   (roadmap-where connection "name = ?1"
@@ -87,30 +66,63 @@
 
 (defn roadmaps-of-decisions (connection decisions)
   (roadmaps-where connection
-                  (as-str (str " WHERE id IN (SELECT roadmap_id FROM decisions WHERE id IN "
+                  (as-str (str "id IN (SELECT roadmap_id FROM decisions WHERE id IN "
                                (quoted-names (ref (collect (map (iter decisions)
                                                                 decision-id->text))))
                                ")"))))
+
+(type roadmap-table
+  (fn () (table roadmap)))
+
+(defn roadmap-table ()
+  (->table :stored (->stored-table :name (str "roadmaps")
+                                   :key (vec (roadmap-key-column))
+                                   :columns (roadmap-columns))
+           :derived (vec)
+           :order (str "created_at, id")
+           :row->record row->roadmap))
 
 (type roadmaps-where
   (fn ((ref connection) (ref str))
     (result (vec roadmap) database-error)))
 
 (defn roadmaps-where (connection condition)
-  (let-try (rows (query connection
-                        (as-str (str
-                                  "SELECT " roadmap-columns
-                                  " FROM roadmaps" condition
-                                  " ORDER BY created_at, id"))
-                        (ref (vec))))
-    (rows->values (ref rows) row->roadmap)))
+  (select-rows connection
+               (ref (roadmap-table))
+               condition
+               (ref (vec))))
+
+(type roadmap-where
+  (fn ((ref connection) (ref str) sql-value)
+    (result (option roadmap) database-error)))
 
 (defn roadmap-where (connection condition value)
-  (let-try (rows (query connection
-                        (as-str (str "SELECT "
-                                     roadmap-columns
-                                     " FROM roadmaps WHERE "
-                                     condition))
-                        (ref (vec value)))
-            roadmaps (rows->values (ref rows) row->roadmap))
+  (let-try (roadmaps (select-rows connection
+                                  (ref (roadmap-table))
+                                  condition
+                                  (ref (vec value))))
     (ok (map-some (first roadmaps) clone))))
+
+(type row->roadmap
+  (fn ((ref (vec (pair string cell))))
+    (result roadmap database-error)))
+
+(defn row->roadmap (cells)
+  (let-try (id (text-named cells "id")
+            name (text-named cells "name")
+            manager (text-named cells "manager_session")
+            repository (optional-text-named cells "repository")
+            status (name-named cells "status" roadmap-status-names)
+            max-active (optional-int-named cells "max_active")
+            design-gate (name-named cells "design_review" design-gate-names)
+            max-design-rounds (optional-int-named cells "max_design_rounds")
+            created-at (text-named cells "created_at"))
+    (ok (->roadmap :id (text->roadmap-id id)
+                   :name (text->roadmap-name name)
+                   :manager (text->session manager)
+                   :repository (map-some repository text->repository)
+                   :status status
+                   :max-active max-active
+                   :design-gate design-gate
+                   :max-design-rounds max-design-rounds
+                   :created-at (text->timestamp created-at)))))

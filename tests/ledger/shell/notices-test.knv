@@ -1,0 +1,90 @@
+(use ledger/core/read-tables tables-of)
+(use ledger/model kind)
+(use ledger/model/item-ids item-id)
+(use ledger/operations/item-notices item-notice-reads)
+(use ledger/operations/session-notices session-notice-reads)
+(use ledger/operations/transaction resolved-settings)
+(use ledger/shell/notices notify-item notify-session)
+
+(use support/hidden-tables hide-tables-outside
+                           make-unreadable)
+
+(use support/item-drafts added-id kind-item-draft research)
+(use support/item-moves claimed worker-name)
+(use ledger/shell/deps add-dep remove-dep)
+(use ledger/operations/moves drop-item)
+
+(use ledger/model/notices fix-round-start-notice-kind
+                          resume-notice-kind)
+
+(use support/ledger scratch-ledger session-named)
+(use support/notice-kinds notice-kind-named)
+
+(defn hide-others (settings read-set)
+  (hide-tables-outside settings (ref (tables-of read-set))))
+
+(type stall-reported?
+  (fn ((ref resolved-settings) (ref item-id))
+    bool))
+
+(defn stall-reported? (settings id)
+  (ok? (notify-item settings
+                    (clone id)
+                    (session-named "manager")
+                    (notice-kind-named "stall"))))
+
+(defn started (settings)
+  (claimed settings
+           (added-id settings (kind-item-draft kind/build))))
+
+(deftest a-notice-to-the-manager-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "notice-rows-stall"))
+        id (research settings))
+    (hide-others settings
+                 (ref (item-notice-reads (ref id)
+                                         (ref (notice-kind-named "stall")))))
+    (assert (stall-reported? settings (ref id)))))
+
+(deftest a-notice-leaves-the-rows-of-other-items-unread
+  (let (settings (ref (scratch-ledger "notice-rows-others"))
+        id (research settings)
+        other (research settings))
+    (make-unreadable settings "items" "title"
+                     (as-str (:value other)))
+    (assert (stall-reported? settings (ref id)))))
+
+(deftest a-resume-notice-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "notice-rows-resume"))
+        id (started settings)
+        on (research settings))
+    (unwrap-ok (add-dep settings (clone id) (clone on)))
+    (unwrap-ok (remove-dep settings (clone id) on))
+    (hide-others settings
+                 (ref (item-notice-reads (ref id)
+                                         (ref (resume-notice-kind)))))
+    (assert (ok? (notify-item settings
+                              (clone id)
+                              (session-named (worker-name (ref id)))
+                              (resume-notice-kind))))))
+
+(deftest a-notice-to-the-claimant-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "notice-rows-claimant"))
+        id (started settings))
+    (hide-others settings
+                 (ref (item-notice-reads (ref id)
+                                         (ref (fix-round-start-notice-kind)))))
+    (assert (ok? (notify-item settings
+                              (clone id)
+                              (session-named (worker-name (ref id)))
+                              (fix-round-start-notice-kind))))))
+
+(deftest a-notice-about-an-ended-session-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "notice-rows-session"))
+        id (started settings)
+        session (session-named (worker-name (ref id))))
+    (unwrap-ok (drop-item settings id (str "not needed")))
+    (hide-others settings
+                 (ref (session-notice-reads (ref session))))
+    (assert (ok? (notify-session settings session
+                                 (session-named "manager")
+                                 (notice-kind-named "unpushed-commits"))))))

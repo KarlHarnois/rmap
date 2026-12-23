@@ -1,51 +1,72 @@
 (module
-  "Adds and removes `blocks` dependencies.")
+  "Declares the rows that adding and removing a `blocks` dependency read, and decides from them whether the dependency may be added or removed and what that changes.")
 
-(use ledger/model ->dep dep dep-type)
-(use ledger/core/deps check-dep-change dep-change)
-(use ledger/sqlite/deps delete-dep insert-dep)
+(use collections/lists joined)
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction record
-                                   transaction)
+(use ledger/core/decided ->decided change decided
+                         stored-record)
 
-(use ledger/failure failure)
+(use ledger/core/surrounding-rows scope-of-items
+                                  surrounding-rows)
+
+(use ledger/core/deps check-dep-removal check-new-dep)
+(use ledger/core/facts facts)
+(use ledger/core/held-start-changes dep-hold-changes)
+(use ledger/core/read-set rows)
 (use ledger/core/snapshot existing)
-(use ledger/events dep-changed)
+(use ledger/events dep-added dep-removed)
+(use ledger/model dep)
+(use ledger/model/events event-stamp)
+(use ledger/refusal refusal)
 
-(export add-dep remove-dep)
+(export decide-dep-removal decide-new-dep dep-removal-reads
+        new-dep-reads)
 
-(defn add-dep (settings item on)
-  (change-dep settings
-              (->dep :item item :on on :type dep-type/blocks)
-              dep-change/add))
+(type new-dep-reads
+  (fn ((ref dep)) (vec rows)))
 
-(defn remove-dep (settings item on)
-  (change-dep settings
-              (->dep :item item :on on :type dep-type/blocks)
-              dep-change/remove))
+(defn new-dep-reads (dep)
+  (joined (dep-removal-reads dep)
+          (vec (rows/dep-chain (clone (:on dep)))
+               (rows/surrounding (surrounding-rows/workers (scope-of-items
+                                                             (vec (clone (:item dep)))))))))
 
-(defn change-dep (settings dep change)
-  (in-transaction settings
-    (fn (transaction) (write-dep transaction dep change))))
+(type dep-removal-reads
+  (fn ((ref dep)) (vec rows)))
 
-(type write-dep
-  (fn ((ref transaction) dep dep-change)
-    (result dep failure)))
+(defn dep-removal-reads (dep)
+  (let (item (ref (:item dep))
+        both (vec (clone item) (clone (:on dep))))
+    (vec (rows/surrounding (surrounding-rows/items (scope-of-items both)))
+         (rows/surrounding (surrounding-rows/notices (scope-of-items (vec (clone
+                                                                            item))))))))
 
-(defn write-dep (transaction dep change)
-  (let-try (snapshot (current-snapshot transaction)
-            _ (check-dep-change (ref snapshot) (ref dep) change)
-            owner (existing (ref snapshot)
-                            (ref (:item dep)))
-            _ (write-dep-change (ref (:connection transaction))
-                                (ref dep)
-                                change)
-            _ (record transaction
-                      (dep-changed (ref owner) (ref dep) change)))
-    (ok (clone dep))))
+(type decide-new-dep
+  (fn ((ref facts)
+       (ref dep)
+       (ref event-stamp))
+    (result (decided dep) refusal)))
 
-(defn write-dep-change (connection dep change)
-  (match change
-    (add (insert-dep connection dep))
-    (remove (delete-dep connection dep))))
+(defn decide-new-dep (facts dep stamp)
+  (let (surroundings (ref (:surroundings facts)))
+    (let-try (_ (check-new-dep surroundings (ref (:dep-chain facts)) dep)
+              owner (existing surroundings (ref (:item dep))))
+      (ok (->decided :changes (joined
+                                (vec (change/insert (stored-record/dep (clone
+                                                                         dep))))
+                                (dep-hold-changes facts dep (ref (:at stamp))))
+                     :events (vec (dep-added (ref owner) dep))
+                     :reply (clone dep))))))
+
+(type decide-dep-removal
+  (fn ((ref facts) (ref dep))
+    (result (decided dep) refusal)))
+
+(defn decide-dep-removal (facts dep)
+  (let (surroundings (ref (:surroundings facts)))
+    (let-try (_ (check-dep-removal surroundings dep)
+              owner (existing surroundings (ref (:item dep))))
+      (ok (->decided :changes (vec (change/delete (stored-record/dep (clone
+                                                                       dep))))
+                     :events (vec (dep-removed (ref owner) dep))
+                     :reply (clone dep))))))

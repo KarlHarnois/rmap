@@ -1,91 +1,94 @@
 (module
-  "Creates roadmaps, each recording the repository it is created in, and lists them.")
+  "Declares the rows that creating and listing roadmaps read, and decides what each gives from them. A new roadmap records the repository it is created in.")
 
-(use ledger/model ->roadmap design-gate roadmap
-                  roadmap-status session)
+(use ledger/core/decided ->decided change decided
+                         nothing-changed stored-record)
 
-(use ledger/refusal refusal roadmap-refusal)
-(use ledger/sqlite/connection connection)
+(use ledger/core/facts facts)
+(use ledger/core/read-set roadmap-rows rows)
+(use ledger/core/repository-holders check-repository-free)
 
-(use ledger/sqlite/roadmaps all-roadmaps insert-roadmap
-                            roadmap-named)
+(use ledger/model ->roadmap design-gate repository roadmap
+                  roadmap-id roadmap-status session)
 
-(use ledger/sqlite/generated fresh-id)
-
-(use ledger/operations/transaction in-read-transaction
-                                   in-transaction now record
-                                   resolved-settings
-                                   transaction)
-
-(use ledger/failure failure)
-(use ledger/events roadmap-created)
+(use ledger/model/events event-stamp)
 (use ledger/model/references roadmap-name)
-(use ledger/operations/repository-holders check-repository-free)
-(use ledger/operations/repository-locations located-repository)
-(use ledger/model/items text->roadmap-id)
+(use ledger/refusal refusal roadmap-refusal)
+(use ledger/roadmap-events roadmap-created)
 
-(export list-roadmaps new-roadmap)
+(export ->roadmap-draft decide-new-roadmap
+        decide-roadmap-list new-roadmap-reads roadmap-draft
+        roadmap-list-reads)
 
-(type new-roadmap
-  (fn ((ref resolved-settings) roadmap-name session)
-    (result roadmap failure)))
+(defstruct roadmap-draft
+  :name roadmap-name
+  :manager session
+  :repository (option repository))
 
-(defn new-roadmap (settings name manager)
-  (let (repository (located-repository (ref (:checkout-lookups settings))
-                                       (ref (:repository settings))))
-    (in-transaction settings
-      (fn (transaction)
-        (create-roadmap transaction name manager (clone repository))))))
+(type new-roadmap-reads
+  (fn ((ref roadmap-draft)) (vec rows)))
 
-(defn list-roadmaps (settings)
-  (in-read-transaction settings
-    (fn (transaction)
-      (roadmaps-within (ref (:connection transaction))))))
+(defn new-roadmap-reads (draft)
+  (let (named (rows/roadmap (clone (:name draft))))
+    (match (:repository draft)
+      ((some repository)
+       (vec named
+            (rows/about-roadmaps (roadmap-rows/holding (clone repository)))))
+      (none (vec named)))))
 
-(defn create-roadmap (transaction name manager repository)
-  (let-try (_ (check-name-free (ref (:connection transaction))
-                               (ref name))
-            _ (check-repository-free (ref (:connection transaction))
-                                     (ref repository)
-                                     none)
-            id (fresh-id (ref (:connection transaction))))
-    (store-roadmap transaction
-                   (->roadmap :id (text->roadmap-id id)
-                              :name (clone name)
-                              :manager manager
-                              :repository repository
-                              :status roadmap-status/active
-                              :max-active none
-                              :design-gate design-gate/required
-                              :max-design-rounds none
-                              :created-at (now transaction)))))
+(type decide-new-roadmap
+  (fn ((ref facts)
+       (ref roadmap-draft)
+       roadmap-id
+       (ref event-stamp))
+    (result (decided roadmap) refusal)))
 
-(type store-roadmap
-  (fn ((ref transaction) roadmap)
-    (result roadmap failure)))
+(defn decide-new-roadmap (facts draft id stamp)
+  (let-try (_ (check-name-free (ref (:roadmaps facts))
+                               (ref (:name draft)))
+            _ (check-repository-free (ref (:roadmaps facts))
+                                     (ref (:repository draft))
+                                     (ref none)))
+    (let (roadmap (drafted draft id stamp))
+      (ok (->decided :changes (vec (change/insert (stored-record/roadmap (clone roadmap))))
+                     :events (vec (roadmap-created (ref roadmap)))
+                     :reply roadmap)))))
 
-(defn store-roadmap (transaction roadmap)
-  (let-try (_ (insert-roadmap (ref (:connection transaction))
-                              (ref roadmap))
-            _ (record transaction (roadmap-created (ref roadmap))))
-    (ok roadmap)))
+(type roadmap-list-reads
+  (fn () (vec rows)))
+
+(defn roadmap-list-reads ()
+  (vec (rows/about-roadmaps roadmap-rows/every-roadmap)))
+
+(type decide-roadmap-list
+  (fn ((ref facts))
+    (result (decided (vec roadmap)) refusal)))
+
+(defn decide-roadmap-list (facts)
+  (ok (nothing-changed (clone (:roadmaps facts)))))
+
+(type drafted
+  (fn ((ref roadmap-draft) roadmap-id (ref event-stamp))
+    roadmap))
+
+(defn drafted (draft id stamp)
+  (->roadmap :id id
+             :name (clone (:name draft))
+             :manager (clone (:manager draft))
+             :repository (clone (:repository draft))
+             :status roadmap-status/active
+             :max-active none
+             :design-gate design-gate/required
+             :max-design-rounds none
+             :created-at (clone (:at stamp))))
 
 (type check-name-free
-  (fn ((ref connection) (ref roadmap-name))
-    (result unit failure)))
+  (fn ((ref (vec roadmap)) (ref roadmap-name))
+    (result unit refusal)))
 
-(defn check-name-free (connection name)
-  (let-try (existing (roadmap-named connection name))
-    (match existing
-      ((some _)
-       (err (failure/refused (refusal/roadmap (roadmap-refusal/roadmap-exists (clone
-                                                                                name))))))
-      (none (ok (do))))))
-
-(type roadmaps-within
-  (fn ((ref connection))
-    (result (vec roadmap) failure)))
-
-(defn roadmaps-within (connection)
-  (let-try (roadmaps (all-roadmaps connection))
-    (ok roadmaps)))
+(defn check-name-free (roadmaps name)
+  (if (any? (iter roadmaps)
+        (fn (roadmap)
+          (= (ref (:name roadmap)) name)))
+    (err (refusal/roadmap (roadmap-refusal/roadmap-exists (clone name))))
+    (ok (do))))

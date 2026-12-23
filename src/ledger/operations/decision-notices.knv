@@ -2,18 +2,24 @@
   "Declares the rows that a notice of some kind about a decision reads, and decides from them whether the roadmap's manager may be sent it: a notice about a proposed decision, or a replan notice about a rejected decision that rmap next lists for replan.")
 
 (use collections/lists joined)
-(use ledger/core/decided ->decided decided)
-(use ledger/core/decision-notice-changes notice-stored)
+
+(use ledger/core/decided ->decided decided edited-record
+                         stored-record)
 
 (use ledger/core/decision-notices ->decision-notice-request
                                   check-decision-notice
                                   next-decision-notice)
 
-(use ledger/core/decision-surroundings decision-surroundings
-                                       scope-of-decision)
+(use ledger/core/surrounding-rows scope-of-decision
+                                  surrounding-rows)
 
-(use ledger/core/facts existing-decision facts)
+(use ledger/core/facts facts)
+(use ledger/core/found-facts existing-decision)
 (use ledger/core/read-set decision-reads rows)
+
+(use ledger/core/sent-notices notice-stored sent-under
+                              with-latest)
+
 (use ledger/core/snapshot roadmap-named)
 (use ledger/decision-notice-events decision-kind-notified)
 (use ledger/model decision-id session)
@@ -29,10 +35,9 @@
 
 (defn decision-notice-reads (id)
   (joined (decision-reads id)
-          (vec (rows/around-decisions (decision-surroundings/roadmap-of (clone
-                                                                          id)))
-               (rows/around-decisions (decision-surroundings/items (scope-of-decision
-                                                                     id))))))
+          (vec (rows/surrounding (surrounding-rows/roadmap-of (clone id)))
+               (rows/surrounding (surrounding-rows/items (scope-of-decision
+                                                           id))))))
 
 (type decide-decision-notice
   (fn ((ref facts)
@@ -52,35 +57,33 @@
                                             :kind (clone kind)
                                             :manager (clone (:manager roadmap))
                                             :notified (clone notified)))))
-    (let (earlier (notice-of (ref decision) kind)
+    (let (earlier (sent-under (ref (:notices decision))
+                              (ref (clone (:value kind)))
+                              kind-text)
           notice (next-decision-notice (ref earlier)
                                        (decision-id-of (ref decision))
                                        kind
                                        (ref (:at stamp))))
-      (ok (->decided :changes (vec (notice-stored (ref earlier) (ref notice)))
-                     :events (vec (decision-kind-notified (ref decision)
-                                                          (ref earlier)
-                                                          (ref notice)))
-                     :reply (with-notice decision notice))))))
-
-(type notice-of
-  (fn ((ref decision) (ref notice-kind))
-    (option decision-notice)))
-
-(defn notice-of (decision kind)
-  (map-some (find (iter (:notices decision))
-              (fn (sent) (= (ref (:kind sent)) kind)))
-            clone))
+      (ok (->decided
+            :changes (vec (notice-stored
+                            (ref earlier)
+                            (ref notice)
+                            (fn (edit) (edited-record/decision-notice edit))
+                            (fn (first-notice)
+                              (stored-record/decision-notice first-notice))))
+            :events (vec (decision-kind-notified (ref decision)
+                                                 (ref earlier)
+                                                 (ref notice)))
+            :reply (with-notice decision notice))))))
 
 (type with-notice (fn (decision decision-notice) decision))
 
 (defn with-notice (decision notice)
-  (let (notices (collect (map (filter (iter (:notices decision))
-                                (fn (sent)
-                                  (not= (:kind sent) (:kind notice))))
-                              clone)))
-    (push! notices notice)
-    (sort-by! notices
-      (fn (sent)
-        (clone (:value (:kind sent)))))
+  (let (notices (with-latest (ref (:notices decision)) notice kind-text))
     (assoc decision :notices notices)))
+
+(type kind-text
+  (fn ((ref decision-notice)) string))
+
+(defn kind-text (notice)
+  (clone (:value (:kind notice))))

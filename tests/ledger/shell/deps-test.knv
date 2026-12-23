@@ -1,0 +1,79 @@
+(use ledger/core/read-tables tables-of)
+(use ledger/model kind)
+(use ledger/operations/deps dep-removal-reads new-dep-reads)
+(use ledger/operations/transaction connect)
+(use ledger/shell/deps add-dep remove-dep)
+(use ledger/shell/notices notify-item)
+(use ledger/sqlite/held-starts all-held-starts)
+(use ledger/sqlite/item-notices all-item-notices)
+
+(use support/hidden-tables hide-tables-outside
+                           make-unreadable)
+
+(use support/item-drafts added-id kind-item-draft research)
+(use support/item-moves claimed)
+(use support/items blocks-dep)
+(use support/ledger scratch-ledger session-named)
+(use support/notice-kinds notice-kind-named)
+
+(defn hide-others (settings read-set)
+  (hide-tables-outside settings (ref (tables-of read-set))))
+
+(defn dep-between (item on)
+  (blocks-dep (as-str (:value item))
+              (as-str (:value on))))
+
+(defn started (settings)
+  (claimed settings
+           (added-id settings (kind-item-draft kind/build))))
+
+(defn held-count (settings)
+  (len (unwrap-ok (all-held-starts (ref (unwrap-ok (connect settings)))))))
+
+(deftest adding-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "dep-rows-add"))
+        item (started settings)
+        on (research settings))
+    (hide-others settings
+                 (ref (new-dep-reads (ref (dep-between (ref item) (ref on))))))
+    (assert (ok? (add-dep settings item on)))
+    (assert (= (held-count settings) 1))))
+
+(deftest removing-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "dep-rows-remove"))
+        item (research settings)
+        on (research settings))
+    (unwrap-ok (add-dep settings (clone item) (clone on)))
+    (hide-others settings
+                 (ref (dep-removal-reads (ref (dep-between (ref item)
+                                                           (ref on))))))
+    (assert (ok? (remove-dep settings item on)))))
+
+(deftest adding-leaves-the-rows-of-other-items-unread
+  (let (settings (ref (scratch-ledger "dep-rows-others"))
+        item (research settings)
+        on (research settings)
+        other (research settings))
+    (make-unreadable settings "items" "title"
+                     (as-str (:value other)))
+    (assert (ok? (add-dep settings item on)))))
+
+(deftest a-cycle-through-other-items-is-refused
+  (let (settings (ref (scratch-ledger "dep-rows-cycle"))
+        first-item (research settings)
+        middle (research settings)
+        last-item (research settings))
+    (unwrap-ok (add-dep settings (clone first-item) (clone middle)))
+    (unwrap-ok (add-dep settings middle (clone last-item)))
+    (assert (err? (add-dep settings last-item first-item)))))
+
+(deftest a-new-dep-clears-the-notices-about-an-item-whose-line-it-changes
+  (let (settings (ref (scratch-ledger "dep-rows-notices"))
+        item (started settings)
+        on (research settings))
+    (unwrap-ok (notify-item settings
+                            (clone item)
+                            (session-named "manager")
+                            (notice-kind-named "stall")))
+    (unwrap-ok (add-dep settings item on))
+    (assert (empty? (unwrap-ok (all-item-notices (ref (unwrap-ok (connect settings)))))))))

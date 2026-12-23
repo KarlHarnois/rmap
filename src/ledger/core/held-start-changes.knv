@@ -1,29 +1,51 @@
 (module
-  "Gives the changes that record each started item a decision newly holds, with its live session and status, so rmap next can list a resume once the hold clears.")
+  "Gives the changes that record each started item a decision or a dependency newly holds, with its live session and status, so rmap next can list a resume once the hold clears.")
 
 (use collections/lists appended)
 (use ledger/core/decided change stored-record)
-(use ledger/core/facts facts live-worker-on)
+(use ledger/core/facts facts)
+(use ledger/core/found-facts live-worker-on)
 (use ledger/core/started-holds newly-held-starts)
-(use ledger/model decision-reach item snapshot timestamp)
+
+(use ledger/model decision-reach dep item snapshot
+                  timestamp)
+
 (use ledger/model/held-starts ->new-held-start)
 
-(export held-start-changes)
+(export decision-hold-changes dep-hold-changes)
 
-(type held-start-changes
+(type decision-hold-changes
   (fn ((ref facts)
        (ref decision-reach)
        (ref timestamp))
     (vec change)))
 
-(defn held-start-changes (facts reach at)
-  (let (before (ref (:surroundings facts)))
-    (reduce (iter (newly-held-starts before (ref (reaching before reach))))
-            (vec)
-            (fn (changes item)
-              (match (held-start-of facts item at)
-                ((some held) (appended changes held))
-                (none changes))))))
+(defn decision-hold-changes (facts reach at)
+  (changes-between facts
+                   (ref (reaching (ref (:surroundings facts)) reach))
+                   at))
+
+(type dep-hold-changes
+  (fn ((ref facts) (ref dep) (ref timestamp))
+    (vec change)))
+
+(defn dep-hold-changes (facts added at)
+  (changes-between facts
+                   (ref (depending (ref (:surroundings facts)) added))
+                   at))
+
+(type changes-between
+  (fn ((ref facts)
+       (ref snapshot)
+       (ref timestamp))
+    (vec change)))
+
+(defn changes-between (facts after at)
+  (reduce (iter (newly-held-starts (ref (:surroundings facts)) after)) (vec)
+    (fn (changes item)
+      (match (held-start-of facts item at)
+        ((some held) (appended changes held))
+        (none changes)))))
 
 (type reaching
   (fn ((ref snapshot) (ref decision-reach))
@@ -36,6 +58,14 @@
                              clone)))
     (assoc (clone snapshot)
            :decision-reaches (appended others (clone reach)))))
+
+(type depending
+  (fn ((ref snapshot) (ref dep)) snapshot))
+
+(defn depending (snapshot added)
+  (assoc (clone snapshot)
+         :deps (appended (clone (:deps snapshot))
+                         (clone added))))
 
 (type held-start-of
   (fn ((ref facts) (ref item) (ref timestamp))

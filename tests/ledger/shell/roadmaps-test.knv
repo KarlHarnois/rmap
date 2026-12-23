@@ -1,0 +1,131 @@
+(use ledger/core/read-tables tables-of)
+(use ledger/model ->repository design-gate)
+(use ledger/model/field-changes field-change)
+(use ledger/model/roadmap-changes ->roadmap-change)
+(use ledger/model/roadmap-moves roadmap-move)
+(use ledger/operations/roadmap-lifecycle roadmap-move-reads)
+(use ledger/operations/roadmap-settings roadmap-change-reads)
+
+(use ledger/operations/roadmaps ->roadmap-draft
+                                new-roadmap-reads
+                                roadmap-list-reads)
+
+(use ledger/shell/notices notify-item)
+
+(use ledger/shell/roadmaps change-roadmap
+                           change-roadmap-status
+                           list-roadmaps new-roadmap)
+
+(use ledger/sqlite/item-notices all-item-notices)
+(use ledger/operations/transaction connect)
+(use support/hidden-tables hide-tables-outside)
+(use support/item-drafts research)
+(use support/build-moves approved-in-review-build)
+
+(use support/ledger design-required-ledger
+                    initialized-settings
+                    ledger-with-two-roadmaps roadmap-name
+                    scratch-ledger session-named)
+
+(use support/notice-kinds notice-kind-named)
+(use support/references roadmap-name-of)
+(use support/repositories fresh-repository)
+
+(defn hide-others (settings read-set)
+  (hide-tables-outside settings (ref (tables-of read-set))))
+
+(defn unchanged ()
+  (->roadmap-change :repository none
+                    :max-active field-change/keep
+                    :manager none
+                    :design-gate none
+                    :max-design-rounds field-change/keep))
+
+(defn road () (roadmap-name-of roadmap-name))
+
+(defn stall-noticed (settings)
+  (let (id (research settings))
+    (unwrap-ok (notify-item settings id
+                            (session-named "manager")
+                            (notice-kind-named "stall")))
+    (do)))
+
+(defn stored-notices (settings)
+  (unwrap-ok (all-item-notices (ref (unwrap-ok (connect settings))))))
+
+(deftest creating-reads-only-the-roadmaps
+  (let (settings (ref (initialized-settings "roadmap-rows-new"))
+        draft (->roadmap-draft :name (road)
+                               :manager (session-named "manager")
+                               :repository (some (->repository :path (str "/work/road")))))
+    (hide-others settings
+                 (ref (new-roadmap-reads (ref draft))))
+    (assert (ok? (new-roadmap settings (road) (session-named "manager"))))))
+
+(deftest listing-reads-only-the-roadmaps
+  (let (settings (ref (ledger-with-two-roadmaps "roadmap-rows-list")))
+    (hide-others settings (ref (roadmap-list-reads)))
+    (assert (= (len (unwrap-ok (list-roadmaps settings)))
+               2))))
+
+(deftest pausing-and-resuming-read-only-the-roadmap
+  (let (settings (ref (scratch-ledger "roadmap-rows-pause")))
+    (hide-others settings
+                 (ref (roadmap-move-reads (ref (road)) roadmap-move/pause)))
+    (assert (ok? (change-roadmap-status settings (road) roadmap-move/pause)))
+    (assert (ok? (change-roadmap-status settings (road) roadmap-move/resume)))))
+
+(deftest finishing-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "roadmap-rows-done")))
+    (hide-others settings
+                 (ref (roadmap-move-reads (ref (road)) roadmap-move/done)))
+    (assert (ok? (change-roadmap-status settings (road) roadmap-move/done)))))
+
+(deftest reopening-reads-only-the-roadmap
+  (let (settings (ref (scratch-ledger "roadmap-rows-reopen")))
+    (unwrap-ok (change-roadmap-status settings (road) roadmap-move/done))
+    (hide-others settings
+                 (ref (roadmap-move-reads (ref (road)) roadmap-move/reopen)))
+    (assert (ok? (change-roadmap-status settings (road) roadmap-move/reopen)))))
+
+(deftest a-new-cap-reads-only-the-roadmap-and-its-unread-deliveries
+  (let (settings (ref (scratch-ledger "roadmap-rows-cap"))
+        change (assoc (unchanged) :max-active (field-change/set-to 2)))
+    (hide-others settings
+                 (ref (roadmap-change-reads (ref (road))
+                                            (ref change))))
+    (assert (ok? (change-roadmap settings (road) change)))))
+
+(deftest a-new-manager-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "roadmap-rows-manager"))
+        change (assoc (unchanged)
+                      :manager (some (session-named "successor"))))
+    (stall-noticed settings)
+    (hide-others settings
+                 (ref (roadmap-change-reads (ref (road))
+                                            (ref change))))
+    (assert (ok? (change-roadmap settings (road) change)))
+    (assert (empty? (stored-notices settings)))))
+
+(deftest a-new-repository-reads-only-the-tables-of-its-read-set
+  (let (settings (ref (scratch-ledger "roadmap-rows-repository"))
+        repository (->repository :path (fresh-repository
+                                         "roadmap-rows-repository"))
+        change (assoc (unchanged) :repository (some repository)))
+    (hide-others settings
+                 (ref (roadmap-change-reads (ref (road))
+                                            (ref change))))
+    (assert (ok? (change-roadmap settings (road) change)))))
+
+(deftest turning-design-review-off-clears-the-notice-of-a-build-it-lets-merge
+  (let (settings (ref (design-required-ledger "roadmap-rows-design"))
+        id (approved-in-review-build settings)
+        change (assoc (unchanged) :design-gate (some design-gate/off)))
+    (unwrap-ok (notify-item settings id
+                            (session-named "manager")
+                            (notice-kind-named "stall")))
+    (hide-others settings
+                 (ref (roadmap-change-reads (ref (road))
+                                            (ref change))))
+    (assert (ok? (change-roadmap settings (road) change)))
+    (assert (empty? (stored-notices settings)))))

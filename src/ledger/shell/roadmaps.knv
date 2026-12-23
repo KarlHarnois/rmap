@@ -1,0 +1,78 @@
+(module
+  "Runs each roadmap command: gives the kernel the rows the command reads and its decide function. Locates the repository of a new roadmap, and records a requested repository as its main checkout.")
+
+(use ledger/failure failure)
+(use ledger/model roadmap session)
+(use ledger/model/item-ids text->roadmap-id)
+(use ledger/model/references roadmap-name)
+(use ledger/model/roadmap-changes roadmap-change)
+(use ledger/model/roadmap-moves moved-roadmap roadmap-move)
+
+(use ledger/operations/repository-locations located-repository
+                                            requested-main-checkout)
+
+(use ledger/operations/roadmap-lifecycle decide-roadmap-move
+                                         roadmap-move-reads)
+
+(use ledger/operations/roadmap-settings decide-roadmap-change
+                                        roadmap-change-reads
+                                        roadmap-update)
+
+(use ledger/operations/roadmaps ->roadmap-draft
+                                decide-new-roadmap
+                                decide-roadmap-list
+                                new-roadmap-reads
+                                roadmap-list-reads)
+
+(use ledger/operations/transaction resolved-settings)
+(use ledger/shell/runs run-insert run-read run-write)
+
+(export change-roadmap change-roadmap-status list-roadmaps
+        new-roadmap)
+
+(type new-roadmap
+  (fn ((ref resolved-settings) roadmap-name session)
+    (result roadmap failure)))
+
+(defn new-roadmap (settings name manager)
+  (let (draft (->roadmap-draft :name name
+                               :manager manager
+                               :repository (located-repository
+                                             (ref (:checkout-lookups settings))
+                                             (ref (:repository settings)))))
+    (run-insert settings (new-roadmap-reads (ref draft))
+      (fn (facts id stamp)
+        (decide-new-roadmap facts
+                            (ref draft)
+                            (text->roadmap-id id)
+                            stamp)))))
+
+(type list-roadmaps
+  (fn ((ref resolved-settings))
+    (result (vec roadmap) failure)))
+
+(defn list-roadmaps (settings)
+  (run-read settings (roadmap-list-reads)
+    (fn (facts _) (decide-roadmap-list facts))))
+
+(type change-roadmap-status
+  (fn ((ref resolved-settings) roadmap-name roadmap-move)
+    (result moved-roadmap failure)))
+
+(defn change-roadmap-status (settings name move)
+  (run-write settings (roadmap-move-reads (ref name) (clone move))
+    (fn (facts _)
+      (decide-roadmap-move facts (ref name) (clone move)))))
+
+(type change-roadmap
+  (fn ((ref resolved-settings) roadmap-name roadmap-change)
+    (result roadmap-update failure)))
+
+(defn change-roadmap (settings name change)
+  (let-try (repository (requested-main-checkout (ref (:checkout-lookups
+                                                       settings))
+                                                (clone (:repository change))))
+    (let (located (assoc change :repository repository))
+      (run-write settings (roadmap-change-reads (ref name) (ref located))
+        (fn (facts stamp)
+          (decide-roadmap-change facts (ref name) (ref located) stamp))))))

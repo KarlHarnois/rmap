@@ -1,40 +1,27 @@
 (module
-  "Describes each ledger change as an event to record.")
+  "Describes a new item, an item edit and a dependency added or removed as events to record.")
 
-(use json/value text->json)
-(use ledger/model item roadmap)
+(use ledger/changes inserted inserted-columns only-changed
+                    payload-with-changes updated-columns)
+
+(use ledger/core/dep-columns awaited-columns)
+(use ledger/core/new-items item-draft)
+
+(use ledger/event-declaration ->event-declaration
+                              ->event-subject delete-event
+                              event-declaration
+                              event-subject insert-event)
+
+(use ledger/json-values ids->json item->columns
+                        optional-ids->json)
+
+(use ledger/model dep item)
 
 (use ledger/model/events ->event-draft event-draft
                          event-type)
 
-(use ledger/names case-name dep-type-names
-                  roadmap-status-names)
-
-(use ledger/json-values id->json ids->json item->columns
-                        optional-ids->json)
-
-(use ledger/changes deleted inserted inserted-columns
-                    only-changed payload-with-changes
-                    updated-columns)
-
-(use ledger/core/new-items item-draft)
-(use ledger/core/deps dep-change)
-(use ledger/repository-events repository-json)
-
-(export dep-changed edit-changes item-added item-edited
-        roadmap-created)
-
-(type roadmap-created
-  (fn ((ref roadmap)) event-draft))
-
-(defn roadmap-created (roadmap)
-  (->event-draft :roadmap-id (some (clone (:id roadmap)))
-                 :item-id none
-                 :decision-id none
-                 :type event-type/roadmap-created
-                 :payload (payload-with-changes (ref (roadmap-insert-changes
-                                                       roadmap))
-                                                (vec))))
+(export dep-added dep-removed edit-changes item-added
+        item-edited)
 
 (type item-added
   (fn ((ref item) (ref item-draft))
@@ -49,15 +36,6 @@
                             (ref (item-insert-changes item request))
                             (vec))))
 
-(defn dep-changed (owner dep change)
-  (->event-draft :roadmap-id (some (clone (:roadmap-id owner)))
-                 :item-id (some (clone (:item dep)))
-                 :decision-id none
-                 :type (dep-change->event-type change)
-                 :payload (payload-with-changes (ref (dep-row-changes dep
-                                                                      change))
-                                                (vec))))
-
 (defn edit-changes (before after)
   (only-changed (updated-columns (ref (item->columns before))
                                  (ref (item->columns after)))))
@@ -69,15 +47,19 @@
                  :type event-type/edited
                  :payload (payload-with-changes changes (vec))))
 
-(defn roadmap-insert-changes (roadmap)
-  (vec (inserted "name"
-                 (text->json (as-str (:value (:name roadmap)))))
-       (inserted "manager_session"
-                 (text->json (as-str (:name (:manager roadmap)))))
-       (inserted "repository" (repository-json roadmap))
-       (inserted "status"
-                 (text->json (case-name roadmap-status-names
-                                        (:status roadmap))))))
+(type dep-added
+  (fn ((ref item) (ref dep)) event-draft))
+
+(defn dep-added (owner dep)
+  (in-roadmap-of owner
+                 (insert-event (ref (dep-change event-type/dep-added)) dep)))
+
+(type dep-removed
+  (fn ((ref item) (ref dep)) event-draft))
+
+(defn dep-removed (owner dep)
+  (in-roadmap-of owner
+                 (delete-event (ref (dep-change event-type/dep-removed)) dep)))
 
 (defn item-insert-changes (item request)
   (let (changes (inserted-columns (ref (item->columns item))))
@@ -89,14 +71,26 @@
                      (optional-ids->json (ref (:discovered-from request)))))
     changes))
 
-(defn dep-row-changes (dep change)
-  (let (on (id->json (ref (:on dep)))
-        type (text->json (case-name dep-type-names (:type dep))))
-    (match change
-      (add (vec (inserted "on_id" on) (inserted "type" type)))
-      (remove (vec (deleted "on_id" on) (deleted "type" type))))))
+(type in-roadmap-of
+  (fn ((ref item) event-draft) event-draft))
 
-(defn dep-change->event-type (change)
-  (match change
-    (add event-type/dep-added)
-    (remove event-type/dep-removed)))
+(defn in-roadmap-of (owner draft)
+  (assoc draft
+         :roadmap-id (some (clone (:roadmap-id owner)))))
+
+(type dep-change
+  (fn (event-type) (event-declaration dep)))
+
+(defn dep-change (type)
+  (->event-declaration :type type
+                       :subject dep-subject
+                       :columns (awaited-columns)
+                       :context (vec)))
+
+(type dep-subject
+  (fn ((ref dep)) event-subject))
+
+(defn dep-subject (dep)
+  (->event-subject :roadmap-id none
+                   :item-id (some (clone (:item dep)))
+                   :decision-id none))

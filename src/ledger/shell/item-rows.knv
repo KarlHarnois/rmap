@@ -1,5 +1,5 @@
 (module
-  "Loads the rows about one item that a read set names, by the item's own id, by a report on it or by a decision it raised.")
+  "Loads the rows about one item that a read set names, by the item's own id, by a report on it, by a decision it raised or by a session on it, and the items and the pull requests of named items.")
 
 (use collections/lists option->vec)
 (use ledger/core/facts ->item-home item-home)
@@ -7,9 +7,10 @@
 (use ledger/core/read-set item-key)
 (use ledger/failure failure)
 (use ledger/model item item-id timestamp)
+(use ledger/model/pull-requests pull-request)
 (use ledger/model/sessions live-session)
 (use ledger/operations/snapshot items-within)
-(use ledger/shell/noticed-lines noticed-lines-around)
+(use ledger/operations/noticed-lines noticed-lines-around)
 (use ledger/sqlite/connection connection database-error)
 (use ledger/sqlite/item-filter item-filter)
 
@@ -18,10 +19,13 @@
 
 (use ledger/sqlite/roadmaps roadmap-of-item)
 (use ledger/sqlite/decisions raiser-of)
+(use ledger/sqlite/named-sessions latest-session-named)
+(use ledger/sqlite/pull-requests pull-requests-in)
 (use ledger/sqlite/report-queries report-with-id)
 
-(export home-of keyed-item keyed-lines keyed-review
-        keyed-worker)
+(export keyed-home keyed-ids keyed-item keyed-lines
+        keyed-review keyed-worker named-items
+        pull-requests-of)
 
 (type keyed-item
   (fn ((ref connection) (ref item-key))
@@ -29,8 +33,15 @@
 
 (defn keyed-item (connection key)
   (let-try (ids (keyed-ids connection key))
-    (items-within connection
-                  (ref (item-filter/named-items ids)))))
+    (named-items connection (ref ids))))
+
+(type named-items
+  (fn ((ref connection) (ref (vec item-id)))
+    (result (vec item) database-error)))
+
+(defn named-items (connection ids)
+  (items-within connection
+                (ref (item-filter/named-items (clone ids)))))
 
 (type keyed-worker
   (fn ((ref connection) (ref item-key))
@@ -66,15 +77,23 @@
                              at))
       (none (ok (vec))))))
 
-(type home-of
+(type pull-requests-of
   (fn ((ref connection) (ref item-id))
+    (result (vec pull-request) database-error)))
+
+(defn pull-requests-of (connection id)
+  (pull-requests-in connection
+                    (item-filter/named-items (vec (clone id)))))
+
+(type keyed-home
+  (fn ((ref connection) (ref item-key))
     (result (vec item-home) database-error)))
 
-(defn home-of (connection id)
-  (let-try (roadmap (roadmap-of-item connection id))
-    (ok (option->vec (map-some roadmap
-                       (fn (found)
-                         (->item-home :item (clone id) :roadmap found)))))))
+(defn keyed-home (connection key)
+  (let-try (ids (keyed-ids connection key))
+    (match (first ids)
+      ((some id) (home-of connection id))
+      (none (ok (vec))))))
 
 (type keyed-ids
   (fn ((ref connection) (ref item-key))
@@ -89,4 +108,18 @@
                           (fn (found) (clone (:item found))))))))
     ((item-key/raising id)
      (let-try (raiser (raiser-of connection id))
-       (ok (option->vec raiser))))))
+       (ok (option->vec raiser))))
+    ((item-key/of-session name)
+     (let-try (session (latest-session-named connection name))
+       (ok (option->vec (map-some session
+                          (fn (found) (clone (:item found))))))))))
+
+(type home-of
+  (fn ((ref connection) (ref item-id))
+    (result (vec item-home) database-error)))
+
+(defn home-of (connection id)
+  (let-try (roadmap (roadmap-of-item connection id))
+    (ok (option->vec (map-some roadmap
+                       (fn (found)
+                         (->item-home :item (clone id) :roadmap found)))))))

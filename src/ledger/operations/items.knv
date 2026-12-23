@@ -19,10 +19,10 @@
 (use ledger/core/criterion-statuses criterion-statuses)
 
 (use ledger/operations/transaction current-snapshot
-                                   in-read-transaction
-                                   transaction)
+                                   in-read-transaction)
 
 (use ledger/failure failure)
+(use ledger/sqlite/connection connection)
 (use ledger/operations/roadmap-scopes requested-scope)
 (use ledger/operations/pull-requests pull-request-for)
 (use ledger/core/linked-decisions linked-decisions)
@@ -47,40 +47,43 @@
 (defn show-item (settings id)
   (in-read-transaction settings
     (fn (transaction)
-      (detail-within transaction (ref id)))))
+      (let-try (snapshot (current-snapshot transaction))
+        (detail-within (ref (:connection transaction))
+                       (ref snapshot)
+                       (ref id))))))
 
 (type detail-within
-  (fn ((ref transaction) (ref item-id))
+  (fn ((ref connection)
+       (ref snapshot)
+       (ref item-id))
     (result item-view failure)))
 
-(defn detail-within (transaction id)
-  (let (connection (ref (:connection transaction)))
-    (let-try (snapshot (current-snapshot transaction)
-              item (existing (ref snapshot) id)
-              pull-request (pull-request-for connection id)
-              fix-requests (item-fix-requests connection id)
-              verdicts (criterion-verdicts-for connection id)
-              proposals (follow-ups-of connection id)
-              raised (decisions-raised-by connection id)
-              blocking (decisions-blocking connection id)
-              notices (item-notices-of connection id)
-              session-notices (item-session-notices connection id))
-      (let (index (index-of (ref snapshot))
-            statuses (criterion-statuses (ref item) (ref verdicts)))
-        (ok (assoc (item-view-of (with-shown-state (ref index) (ref item)))
-                   :repository (repository-of (ref snapshot) (ref item))
-                   :deps (deps-of (ref snapshot) id)
-                   :children (shown-children-of (ref snapshot) (ref index) id)
-                   :criterion-statuses statuses
-                   :proposals proposals
-                   :pull-request (map-some pull-request
-                                   (fn (present)
-                                     (pull-request-view-of (ref present))))
-                   :fix-requests fix-requests
-                   :external-blockers (external-blockers-of (ref snapshot) id)
-                   :decisions (linked-decisions (ref raised) (ref blocking))
-                   :notices notices
-                   :session-notices session-notices))))))
+(defn detail-within (connection snapshot id)
+  (let-try (item (existing snapshot id)
+            pull-request (pull-request-for connection id)
+            fix-requests (item-fix-requests connection id)
+            verdicts (criterion-verdicts-for connection id)
+            proposals (follow-ups-of connection id)
+            raised (decisions-raised-by connection id)
+            blocking (decisions-blocking connection id)
+            notices (item-notices-of connection id)
+            session-notices (item-session-notices connection id))
+    (let (index (index-of snapshot)
+          statuses (criterion-statuses (ref item) (ref verdicts)))
+      (ok (assoc (item-view-of (with-shown-state (ref index) (ref item)))
+                 :repository (repository-of snapshot (ref item))
+                 :deps (deps-of snapshot id)
+                 :children (shown-children-of snapshot (ref index) id)
+                 :criterion-statuses statuses
+                 :proposals proposals
+                 :pull-request (map-some pull-request
+                                 (fn (present)
+                                   (pull-request-view-of (ref present))))
+                 :fix-requests fix-requests
+                 :external-blockers (external-blockers-of snapshot id)
+                 :decisions (linked-decisions (ref raised) (ref blocking))
+                 :notices notices
+                 :session-notices session-notices)))))
 
 (defn repository-of (snapshot item)
   (match (roadmap-of snapshot item)

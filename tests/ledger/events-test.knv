@@ -1,20 +1,16 @@
-(use support/factories/criteria criteria-from)
-(use json/value copy-of json->items json->text null?)
+(use json/value copy-of json->items json->source json->text
+                null?)
 
-(use ledger/model ->dep ->roadmap ->roadmap-id ->session
-                  ->timestamp dep-type design-gate
-                  exclusivity item kind roadmap-status
-                  status)
-
-(use ledger/core/deps dep-change)
 (use ledger/core/new-items ->item-draft)
 
-(use ledger/events dep-changed edit-changes item-added
-                   item-edited roadmap-created)
+(use ledger/events dep-added dep-removed edit-changes
+                   item-added item-edited)
 
-(use support/items id-of work-item)
+(use ledger/model ->roadmap-id exclusivity item kind status)
+(use ledger/model/events event-type)
+(use support/factories/criteria criteria-from)
+(use support/items blocks-dep id-of work-item)
 (use support/payloads columns side side-int side-text)
-(use support/references roadmap-name-of)
 
 (defn new-research ()
   (->item-draft :parent none
@@ -36,23 +32,18 @@
 (defn work-origin ()
   (:origin (research status/open)))
 
-(defn dep-payload (change)
-  (copy-of (ref (:payload (dep-changed (ref (research status/open))
-                                       (ref (blocks-row))
-                                       change)))))
-
 (defn research (status)
   (work-item "rm-0001" kind/research status))
-
-(defn blocks-row ()
-  (->dep :item (id-of "rm-0001")
-         :on (id-of "rm-0002")
-         :type dep-type/blocks))
 
 (defn side-texts (payload column which)
   (collect (map (iter (unwrap (json->items (ref (side payload column which)))))
              (fn (value)
                (unwrap (json->text (copy-of value)))))))
+
+(defn depending-item ()
+  (work-item "rm-0001" kind/build status/open))
+
+(defn awaited () (blocks-dep "rm-0001" "rm-0002"))
 
 (deftest an-added-item-records-every-column-it-sets
   (let (payload (copy-of (ref (:payload (item-added (ref (described (research status/open)))
@@ -91,41 +82,6 @@
     (assert (= (side-int payload "priority" "old") (some 0)))
     (assert (= (side-int payload "priority" "new") (some 3)))))
 
-(deftest an-added-dep-records-its-row-as-new
-  (let (payload (dep-payload dep-change/add))
-    (assert (= (side-text payload "on_id" "new")
-               (some (str "rm-0002"))))
-    (assert (= (side-text payload "type" "new")
-               (some (str "blocks"))))
-    (assert (null? (ref (side payload "on_id" "old"))))))
-
-(deftest a-removed-dep-records-its-row-as-old
-  (let (payload (dep-payload dep-change/remove))
-    (assert (= (side-text payload "on_id" "old")
-               (some (str "rm-0002"))))
-    (assert (null? (ref (side payload "type" "new"))))))
-
-(deftest a-new-roadmap-records-its-name-manager-and-status
-  (let (payload (copy-of
-                  (ref (:payload
-                         (roadmap-created
-                           (ref (->roadmap :repository none
-                                           :id (->roadmap-id :value (str "rm-road"))
-                                           :name (roadmap-name-of "road")
-                                           :manager (->session :name (str "m1"))
-                                           :status roadmap-status/active
-                                           :max-active none
-                                           :created-at (->timestamp :value (str "t0"))
-                                           :design-gate design-gate/required
-                                           :max-design-rounds none)))))))
-    (assert (= (columns payload)
-               (vec (str "manager_session")
-                    (str "name")
-                    (str "repository")
-                    (str "status"))))
-    (assert (= (side-text payload "manager_session" "new")
-               (some (str "m1"))))))
-
 (deftest an-added-item-records-its-criteria-as-a-new-array
   (let (item (assoc (described (research status/open))
                     :criteria (criteria-from (vec (str "first")
@@ -148,3 +104,24 @@
                (vec (str "old"))))
     (assert (= (side-texts payload "criteria" "new")
                (vec (str "new"))))))
+
+(deftest an-added-dep-records-its-row-as-new
+  (let (draft (dep-added (ref (depending-item))
+                         (ref (awaited))))
+    (assert (= (:type draft) event-type/dep-added))
+    (assert (= (:roadmap-id draft)
+               (some (->roadmap-id :value (str "rm-road")))))
+    (assert (= (:item-id draft)
+               (some (id-of "rm-0001"))))
+    (assert (= (:decision-id draft) none))
+    (assert (= (json->source (ref (:payload draft)))
+               "{\"changes\":{\"on_id\":{\"new\":\"rm-0002\",\"old\":null},\"type\":{\"new\":\"blocks\",\"old\":null}}}"))))
+
+(deftest a-removed-dep-records-its-row-as-old
+  (let (draft (dep-removed (ref (depending-item))
+                           (ref (awaited))))
+    (assert (= (:type draft) event-type/dep-removed))
+    (assert (= (:item-id draft)
+               (some (id-of "rm-0001"))))
+    (assert (= (json->source (ref (:payload draft)))
+               "{\"changes\":{\"on_id\":{\"new\":null,\"old\":\"rm-0002\"},\"type\":{\"new\":null,\"old\":\"blocks\"}}}"))))

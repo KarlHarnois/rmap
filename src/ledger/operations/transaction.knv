@@ -11,7 +11,11 @@
                               database-error finish)
 
 (use ledger/sqlite/events append-event)
-(use ledger/operations/write-effects with-write-effects)
+
+(use ledger/operations/write-effects ->write-frame
+                                     notice-scope
+                                     with-write-effects)
+
 (use ledger/operations/ledger-location ledger-location)
 (use ledger/operations/repository-locations checkout-lookups)
 (use ledger/model/references branch-name command-actor)
@@ -43,24 +47,26 @@
 
 (defn in-transaction (settings work)
   (let-try (connection (begun settings begin))
-    (run-whole settings connection work)))
+    (run-whole settings connection notice-scope/every-notice
+               work)))
 
 (type run-whole
   (where (a)
     (fn ((ref resolved-settings)
-         connection
+         connection notice-scope
          (fn ((ref transaction))
            (result a failure)))
       (result a failure))))
 
-(defn run-whole (settings connection work)
+(defn run-whole (settings connection noticed work)
   (let-try (before (load-snapshot (ref connection))
             _ (track-touched-rows (ref connection)))
     (run-begun settings connection (some (clone before))
       (fn (transaction)
         (with-write-effects (ref (:connection transaction))
                             (ref before)
-                            (ref (:at (:stamp transaction)))
+                            (ref (->write-frame :at (now transaction)
+                                                :noticed (clone noticed)))
                             (fn () (work transaction)))))))
 
 (defn in-read-transaction (settings work)

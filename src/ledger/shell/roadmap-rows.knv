@@ -1,0 +1,83 @@
+(module
+  "Loads the rows about roadmaps that a roadmap command reads.")
+
+(use collections/lists joined option->vec)
+(use ledger/core/facts ->sent-notices facts)
+
+(use ledger/core/gathered-facts with-decisions with-roadmaps
+                                with-rulings)
+
+(use ledger/core/read-set roadmap-rows)
+(use ledger/failure failure)
+(use ledger/model timestamp)
+(use ledger/model/decisions decision-id-of)
+(use ledger/model/references roadmap-name)
+(use ledger/operations/notice-resets current-lines)
+(use ledger/operations/snapshot snapshot-within)
+(use ledger/operations/noticed-lines entries-about)
+(use ledger/sqlite/connection connection)
+(use ledger/sqlite/item-filter item-filter)
+(use ledger/sqlite/notice-scopes items-behind)
+
+(use ledger/sqlite/roadmap-scopes decision-notices-of-roadmap
+                                  decisions-of-roadmap
+                                  item-notices-of-roadmap
+                                  items-of-roadmap
+                                  noticed-in-roadmap
+                                  unread-decisions-of-roadmap
+                                  unread-rulings-of-roadmap)
+
+(use ledger/sqlite/roadmaps all-roadmaps roadmap-holding)
+
+(export with-roadmap-rows)
+
+(type with-roadmap-rows
+  (fn ((ref connection)
+       facts
+       (ref roadmap-rows)
+       (ref timestamp))
+    (result facts failure)))
+
+(defn with-roadmap-rows (connection loaded wanted at)
+  (match wanted
+    (roadmap-rows/every-roadmap (let-try (found (all-roadmaps connection))
+                                  (ok (with-roadmaps loaded found))))
+    ((roadmap-rows/holding repository)
+     (let-try (found (roadmap-holding connection repository))
+       (ok (with-roadmaps loaded (option->vec found)))))
+    ((roadmap-rows/unread-deliveries roadmap)
+     (let-try (decisions (unread-decisions-of-roadmap connection roadmap)
+               rulings (unread-rulings-of-roadmap connection roadmap))
+       (ok (with-rulings (with-decisions loaded decisions) rulings))))
+    ((roadmap-rows/sent-notices roadmap)
+     (let-try (items (item-notices-of-roadmap connection roadmap)
+               decisions (decision-notices-of-roadmap connection roadmap))
+       (ok (assoc loaded
+                  :sent-notices (->sent-notices :items items
+                                                :decisions decisions)))))
+    ((roadmap-rows/noticed-lines roadmap)
+     (let-try (subjects (noticed-in-roadmap connection roadmap)
+               lines (current-lines (ref subjects)
+                       (fn (noticed) (entries-about connection noticed at))))
+       (ok (assoc loaded :noticed-lines lines))))
+    ((roadmap-rows/unfinished-work roadmap)
+     (with-unfinished-work connection loaded roadmap))))
+
+(type with-unfinished-work
+  (fn ((ref connection) facts (ref roadmap-name))
+    (result facts failure)))
+
+(defn with-unfinished-work (connection loaded roadmap)
+  (let-try (decisions (decisions-of-roadmap connection roadmap)
+            items (items-of-roadmap connection roadmap)
+            behind (items-behind connection
+                                 (ref (vec))
+                                 (ref (collect (map (iter decisions)
+                                                 (fn (decision)
+                                                   (clone (decision-id-of
+                                                            decision)))))))
+            surroundings (snapshot-within connection
+                                          (ref (item-filter/named-items
+                                                 (joined items behind)))))
+    (ok (assoc (with-decisions loaded decisions)
+               :surroundings surroundings))))
