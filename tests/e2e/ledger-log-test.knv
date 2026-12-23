@@ -1,0 +1,42 @@
+(use ledger/sqlite/connection open run-batch)
+(use support/import-ledgers file-bytes)
+(use support/item-commands add-with added-id)
+
+(use support/ledger-logs elapsed-milliseconds log-size
+                         shorter-than-the-busy-timeout-milliseconds)
+
+(use support/ledger-sql run-sql)
+(use support/rmap database-with-roadmap run-rmap text-at)
+
+(def criterion-args (vec "--criterion" "a criterion"))
+
+(defn hold-snapshot (database)
+  (let (connection (unwrap-ok (open (as-str database))))
+    (unwrap-ok (run-batch (ref connection)
+                          "BEGIN; SELECT count(*) FROM padding;"))
+    connection))
+
+(deftest a-command-leaves-its-changes-in-the-log-for-the-next-command
+  (let (database (database-with-roadmap "e2e-ledger-log")
+        before (file-bytes (as-str database))
+        id (added-id (ref database) criterion-args))
+    (assert (= (file-bytes (as-str database)) before))
+    (assert (not (empty? (file-bytes (as-str (str database "-wal"))))))
+    (assert (= (text-at (ref (run-rmap (clone database)
+                                       (vec "item" "show" (as-str id))))
+                        "item" "title")
+               (str "w")))))
+
+(deftest a-command-keeps-a-long-log-that-another-command-reads-and-succeeds
+  (let (database (database-with-roadmap "e2e-ledger-log-read"))
+    (run-sql (clone database)
+             "CREATE TABLE padding (content BLOB); INSERT INTO padding VALUES (zeroblob(5000000))")
+    (let (reader (hold-snapshot (clone database))
+          before (log-size (ref database))
+          waited (elapsed-milliseconds (fn ()
+                                         (assert (= (:exit-code (add-with (ref database)
+                                                                          criterion-args))
+                                                    0)))))
+      (assert (< waited shorter-than-the-busy-timeout-milliseconds))
+      (assert (> (log-size (ref database)) before))
+      (unwrap-ok (run-batch (ref reader) "ROLLBACK")))))

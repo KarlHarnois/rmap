@@ -1,0 +1,36 @@
+(use ledger/sqlite/connection open run-batch)
+(use ledger/sqlite/long-logs empty-long-log)
+
+(use support/ledger-logs elapsed-milliseconds log-size
+                         long-write notes-database
+                         shorter-than-the-busy-timeout-milliseconds)
+
+(use support/write-locks hold-write-lock)
+
+(deftest a-log-over-the-limit-is-emptied
+  (let (database (notes-database "long-log-emptied")
+        connection (unwrap-ok (open (as-str database))))
+    (unwrap-ok (run-batch (ref connection) long-write))
+    (assert (> (log-size (ref database)) 0))
+    (empty-long-log (ref connection))
+    (assert (= (log-size (ref database)) 0))))
+
+(deftest a-log-under-the-limit-is-kept
+  (let (database (notes-database "short-log-kept")
+        connection (unwrap-ok (open (as-str database)))
+        before (log-size (ref database)))
+    (empty-long-log (ref connection))
+    (assert (> before 0))
+    (assert (= (log-size (ref database)) before))))
+
+(deftest a-long-log-is-kept-without-waiting-while-another-connection-holds-the-write-lock
+  (let (database (notes-database "long-log-locked")
+        connection (unwrap-ok (open (as-str database))))
+    (unwrap-ok (run-batch (ref connection) long-write))
+    (let (before (log-size (ref database))
+          holder (hold-write-lock (clone database))
+          waited (elapsed-milliseconds (fn ()
+                                         (empty-long-log (ref connection)))))
+      (assert (< waited shorter-than-the-busy-timeout-milliseconds))
+      (assert (= (log-size (ref database)) before))
+      (unwrap-ok (run-batch (ref holder) "ROLLBACK")))))
