@@ -1,21 +1,25 @@
 (module
   "Reads live sessions: every live review session, every live work or fix session, the one of an item, and any live session by name.")
 
+(use ledger/core/columns cell column column-of int->cell
+                         text->cell)
+
+(use ledger/model item-id session)
+(use ledger/model/item-ids text->item-id text->session)
+
 (use ledger/model/sessions ->live-session live-session
                            number->session-id session-id)
 
-(use ledger/model item-id)
-(use ledger/names session-kind-names)
-(use ledger/sqlite/values text->sql)
-
-(use ledger/sqlite/connection connection database-error
-                              query)
-
-(use ledger/sqlite/rows int-cell named-cell rows->values
-                        text-cell)
-
-(use ledger/model/item-ids text->item-id text->session)
+(use ledger/names case-name session-kind-names)
+(use ledger/sqlite/connection connection database-error)
 (use ledger/sqlite/item-filter item-condition item-filter)
+
+(use ledger/sqlite/named-cells int-named name-named
+                               text-named)
+
+(use ledger/sqlite/stored-tables ->stored-table)
+(use ledger/sqlite/tables ->table select-rows table)
+(use ledger/sqlite/values text->sql)
 
 (export live-review-sessions-in live-session-id
         live-session-named live-worker-sessions-in)
@@ -25,13 +29,11 @@
     (result (vec live-session) database-error)))
 
 (defn live-review-sessions-in (connection filter)
-  (let-try (rows (query connection
-                        (as-str (str "SELECT id, name, item_id, kind FROM sessions WHERE kind = 'review' AND ended_at IS NULL AND "
-                                     (item-condition filter "item_id")
-                                     " ORDER BY id"))
-                        (ref (vec)))
-            lives (rows->values (ref rows) row->live-session))
-    (ok lives)))
+  (select-rows connection
+               (ref (live-session-table))
+               (as-str (str "kind = 'review' AND ended_at IS NULL AND "
+                            (item-condition filter "item_id")))
+               (ref (vec))))
 
 (type live-session-id
   (fn ((ref connection) (ref item-id))
@@ -49,32 +51,65 @@
     (result (vec live-session) database-error)))
 
 (defn live-worker-sessions-in (connection filter)
-  (let-try (rows (query connection
-                        (as-str (str "SELECT id, name, item_id, kind FROM sessions WHERE kind IN ('work', 'fix') AND ended_at IS NULL AND "
-                                     (item-condition filter "item_id")
-                                     " ORDER BY id"))
-                        (ref (vec)))
-            lives (rows->values (ref rows) row->live-session))
-    (ok lives)))
+  (select-rows connection
+               (ref (live-session-table))
+               (as-str (str "kind IN ('work', 'fix') AND ended_at IS NULL AND "
+                            (item-condition filter "item_id")))
+               (ref (vec))))
+
+(type live-session-named
+  (fn ((ref connection) (ref session))
+    (result (option live-session) database-error)))
 
 (defn live-session-named (connection session)
-  (let-try (rows (query connection
-                        "SELECT id, name, item_id, kind FROM sessions WHERE name = ?1 AND ended_at IS NULL"
-                        (ref (vec (text->sql (as-str (:name session))))))
-            lives (rows->values (ref rows) row->live-session))
-    (ok (map-some (first lives) own-live-session))))
+  (let-try (lives (select-rows connection
+                               (ref (live-session-table))
+                               "name = ?1 AND ended_at IS NULL"
+                               (ref (vec (text->sql (as-str (:name
+                                                              session)))))))
+    (ok (map-some (first lives) clone))))
 
-(defn own-live-session (live)
-  (->live-session :id (clone (:id live))
-                  :session (clone (:session live))
-                  :item (clone (:item live))
-                  :kind (:kind live)))
+(type live-session-table
+  (fn () (table live-session)))
 
-(defn row->live-session (row)
-  (let-try (id (int-cell row 0)
-            name (text-cell row 1)
-            item (text-cell row 2)
-            kind (named-cell row 3 session-kind-names))
+(defn live-session-table ()
+  (->table :stored (->stored-table :name (str "sessions")
+                                   :key (vec)
+                                   :columns (live-session-columns))
+           :derived (vec)
+           :order (str "id")
+           :row->record row->live-session))
+
+(type live-session-columns
+  (fn () (vec (column live-session))))
+
+(defn live-session-columns ()
+  (vec (column-of "id" id-of)
+       (column-of "name" name-of)
+       (column-of "item_id" item-of)
+       (column-of "kind" kind-of)))
+
+(defn id-of (live)
+  (int->cell (:value (:id live))))
+
+(defn name-of (live)
+  (text->cell (as-str (:name (:session live)))))
+
+(defn item-of (live)
+  (text->cell (as-str (:value (:item live)))))
+
+(defn kind-of (live)
+  (text->cell (case-name session-kind-names (:kind live))))
+
+(type row->live-session
+  (fn ((ref (vec (pair string cell))))
+    (result live-session database-error)))
+
+(defn row->live-session (cells)
+  (let-try (id (int-named cells "id")
+            name (text-named cells "name")
+            item (text-named cells "item_id")
+            kind (name-named cells "kind" session-kind-names))
     (ok (->live-session :id (number->session-id id)
                         :session (text->session name)
                         :item (text->item-id item)
