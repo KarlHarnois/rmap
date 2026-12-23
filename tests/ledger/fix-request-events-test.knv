@@ -8,8 +8,11 @@
 (use ledger/fix-request-events fix-request-read
                                fix-requested)
 
-(use ledger/model kind status)
+(use ledger/model ->session ->timestamp kind status)
 (use ledger/model/findings ->finding-id)
+(use ledger/model/events event-draft)
+(use ledger/model/fix-requests ->fix-read fix-request)
+(use ledger/model/sessions ->session-id)
 (use ledger/names case-name)
 
 (use support/factories/fix-requests a-fix-request
@@ -37,6 +40,19 @@
     (fix-request-read (ref (build-in status/fixing))
                       (ref (->edit :before before :after after)))))
 
+(type takeover-draft (fn (fix-request) event-draft))
+
+(defn takeover-draft (before)
+  (let (after (assoc (clone before)
+                     :read (some (later-read))))
+    (fix-request-read (ref (build-in status/fixing))
+                      (ref (->edit :before before :after after)))))
+
+(defn later-read ()
+  (->fix-read :session-id (->session-id :value 5)
+              :session (->session :name (str "worker"))
+              :at (->timestamp :value (str "2026-01-06T00:00:00Z"))))
+
 (deftest the-fix-request-events-keep-their-names
   (assert (= (case-name event-type-names (:type (requested-draft)))
              "fix-requested"))
@@ -60,7 +76,7 @@
   (assert (= (json->source (ref (:payload (read-draft (request-naming-two)))))
              (str "{\"changes\":{\"read_at\":{\"new\":\"2026-01-05T00:00:00Z\",\"old\":null},\"read_session_id\":{\"new\":5,\"old\":null}},\"findings\":[3,4],\"fix_request_id\":1}"))))
 
-(deftest a-takeover-read-event-stores-the-earlier-reader-as-old
+(deftest a-takeover-read-event-stores-the-earlier-read-as-old
   (let (earlier (read-by-session (a-fix-request) 4 "earlier"))
-    (assert (= (json->source (ref (:payload (read-draft earlier))))
-               (str "{\"changes\":{\"read_session_id\":{\"new\":5,\"old\":4}},\"findings\":[],\"fix_request_id\":1}")))))
+    (assert (= (json->source (ref (:payload (takeover-draft earlier))))
+               (str "{\"changes\":{\"read_at\":{\"new\":\"2026-01-06T00:00:00Z\",\"old\":\"2026-01-05T00:00:00Z\"},\"read_session_id\":{\"new\":5,\"old\":4}},\"findings\":[],\"fix_request_id\":1}")))))
