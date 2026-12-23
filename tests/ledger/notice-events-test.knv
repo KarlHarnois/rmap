@@ -1,0 +1,85 @@
+(use json/value copy-of field json->source json->text)
+
+(use ledger/model ->item-id ->roadmap-id ->session
+                  ->timestamp kind status)
+
+(use ledger/model/events event-type)
+(use ledger/model/notices ->notice-kind)
+
+(use ledger/model/sessions ->session-notice
+                           number->session-id)
+
+(use ledger/notice-events item-notified session-notified)
+(use support/factories/item-notices an-item-notice)
+(use support/items id-of work-item)
+(use support/payloads columns side-int side-text)
+
+(defn owner ()
+  (work-item "rm-0001" kind/build status/merging))
+
+(defn item-notice (count value)
+  (assoc (an-item-notice)
+         :kind (->notice-kind :value (str "stall"))
+         :count count
+         :notified-at (->timestamp :value (str value))))
+
+(defn road ()
+  (->roadmap-id :value (str "rm-road")))
+
+(defn session-notice (count at)
+  (->session-notice :session-id (number->session-id 7)
+                    :session (->session :name (str "worker"))
+                    :item (id-of "rm-0001")
+                    :kind (->notice-kind :value (str "ended"))
+                    :manager (->session :name (str "m1"))
+                    :count count
+                    :notified-at (->timestamp :value (str at))))
+
+(deftest a-first-item-notice-records-every-column
+  (let (draft (item-notified (ref (owner))
+                             (ref none)
+                             (ref (item-notice 1 "t1")))
+        payload (copy-of (ref (:payload draft))))
+    (assert (= (:type draft) event-type/item-notified))
+    (assert (= (:item-id draft)
+               (some (->item-id :value (str "rm-0001")))))
+    (assert (= (columns payload)
+               (vec (str "count")
+                    (str "item_id")
+                    (str "kind")
+                    (str "notified_at"))))
+    (assert (= (side-int (copy-of (ref payload)) "count" "new")
+               (some 1)))))
+
+(deftest a-later-item-notice-records-the-count-and-the-time-it-changed
+  (let (draft (item-notified (ref (owner))
+                             (ref (some (item-notice 1 "t1")))
+                             (ref (item-notice 2 "t2")))
+        payload (copy-of (ref (:payload draft))))
+    (assert (= (columns (copy-of (ref payload)))
+               (vec (str "count") (str "notified_at"))))
+    (assert (= (side-int (copy-of (ref payload)) "count" "old")
+               (some 1)))
+    (assert (= (side-text (copy-of (ref payload)) "notified_at" "new")
+               (some (str "t2"))))
+    (assert (= (json->text (ref (unwrap (field (ref payload) "kind"))))
+               (some (str "stall"))))))
+
+(deftest a-first-session-notice-records-every-column-and-names-the-session
+  (let (draft (session-notified (ref (road))
+                                (ref none)
+                                (ref (session-notice 1 "t1"))))
+    (assert (= (:type draft) event-type/session-notified))
+    (assert (= (:roadmap-id draft) (some (road))))
+    (assert (= (:item-id draft)
+               (some (id-of "rm-0001"))))
+    (assert (= (:decision-id draft) none))
+    (assert (= (json->source (ref (:payload draft)))
+               "{\"changes\":{\"count\":{\"new\":1,\"old\":null},\"kind\":{\"new\":\"ended\",\"old\":null},\"manager_session\":{\"new\":\"m1\",\"old\":null},\"notified_at\":{\"new\":\"t1\",\"old\":null},\"session_id\":{\"new\":7,\"old\":null}},\"kind\":\"ended\",\"session\":\"worker\"}"))))
+
+(deftest a-later-session-notice-records-the-count-and-the-time-it-changed
+  (let (draft (session-notified (ref (road))
+                                (ref (some (session-notice 1 "t1")))
+                                (ref (session-notice 2 "t2"))))
+    (assert (= (json->source (ref (:payload draft)))
+               "{\"changes\":{\"count\":{\"new\":2,\"old\":1},\"notified_at\":{\"new\":\"t2\",\"old\":\"t1\"}},\"kind\":\"ended\",\"session\":\"worker\"}"))))

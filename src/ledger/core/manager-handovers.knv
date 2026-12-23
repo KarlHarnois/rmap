@@ -1,0 +1,111 @@
+(module
+  "Decides what a new manager takes over: the unread deliveries, no longer noticed, and the notices sent to the former manager, which are cleared.")
+
+(use collections/lists joined)
+
+(use ledger/core/decided ->edit change edited-record
+                         stored-record)
+
+(use ledger/core/facts facts)
+(use ledger/core/manager-reads awaited-read-of due-to)
+(use ledger/model roadmap session)
+(use ledger/model/decisions decision decision-id-of)
+(use ledger/model/deliveries delivery)
+
+(use ledger/model/roadmap-changes ->manager-handover
+                                  ->redelivery
+                                  manager-handover
+                                  redelivery)
+
+(use ledger/model/rulings ruling)
+
+(export handover-changes handover-to)
+
+(type handover-to
+  (fn ((ref facts)
+       (ref roadmap)
+       (ref roadmap))
+    manager-handover))
+
+(defn handover-to (facts before after)
+  (let (redelivered (redelivery-of facts))
+    (if (= (:manager before) (:manager after))
+      (->manager-handover :redelivered redelivered
+                          :cleared-notices (vec)
+                          :cleared-decision-notices (vec))
+      (->manager-handover
+        :redelivered redelivered
+        :cleared-notices (clone (:items (:sent-notices facts)))
+        :cleared-decision-notices (clone (:decisions (:sent-notices facts)))))))
+
+(type handover-changes
+  (fn ((ref facts)
+       (ref session)
+       (ref manager-handover))
+    (vec change)))
+
+(defn handover-changes (facts manager handover)
+  (-> (collect (map (iter (:decisions facts))
+                 (fn (decision) (redelivered-decision decision manager))))
+      (joined (collect (map (iter (:rulings facts))
+                         (fn (ruling) (redelivered-ruling ruling manager)))))
+      (joined (collect (map (iter (:cleared-notices handover))
+                         (fn (notice)
+                           (change/delete (stored-record/item-notice (clone notice)))))))
+      (joined (collect (map (iter (:cleared-decision-notices handover))
+                         (fn (notice)
+                           (change/delete (stored-record/decision-notice (clone notice)))))))))
+
+(type redelivery-of
+  (fn ((ref facts)) redelivery))
+
+(defn redelivery-of (facts)
+  (let (decisions (collect (map (iter (:decisions facts))
+                             (fn (decision)
+                               (clone (decision-id-of decision)))))
+        rulings (collect (map (iter (:rulings facts))
+                           (fn (ruling) (clone (:id ruling))))))
+    (sort-by! decisions
+      (fn (id) (clone (:value id))))
+    (sort-by! rulings
+      (fn (id) (clone (:value id))))
+    (->redelivery :decisions decisions :rulings rulings)))
+
+(type redelivered-decision
+  (fn ((ref decision) (ref session))
+    change))
+
+(defn redelivered-decision (decision manager)
+  (change/update (edited-record/decision
+                   (->edit :before (clone decision)
+                           :after (assoc (clone decision)
+                                         :delivery (redelivered (ref (:delivery decision))
+                                                                manager))))))
+
+(type redelivered-ruling
+  (fn ((ref ruling) (ref session)) change))
+
+(defn redelivered-ruling (ruling manager)
+  (change/update (edited-record/ruling (->edit :before (clone ruling)
+                                               :after (assoc (clone ruling)
+                                                             :delivery (redelivered
+                                                                         (ref (:delivery
+                                                                                ruling))
+                                                                         manager))))))
+
+(type redelivered
+  (fn ((ref delivery) (ref session))
+    delivery))
+
+(defn redelivered (delivery manager)
+  (if (awaited-by? delivery manager)
+    (clone delivery)
+    (due-to manager)))
+
+(type awaited-by?
+  (fn ((ref delivery) (ref session)) bool))
+
+(defn awaited-by? (delivery manager)
+  (match (awaited-read-of delivery)
+    ((some awaited) (= (ref (:manager awaited)) manager))
+    (none false)))

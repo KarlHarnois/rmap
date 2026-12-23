@@ -1,71 +1,78 @@
 (module
-  "Moves a roadmap between active, paused and done, and refuses a move its status or its unfinished work forbids.")
+  "Declares the rows that a move of a roadmap between active, paused and done reads, and refuses a move its status or its unfinished work forbids.")
 
-(use ledger/model roadmap)
-(use ledger/model/roadmap-moves ->moved-roadmap)
-(use ledger/refusal refusal)
-(use ledger/roadmap-events roadmap-status-changed)
-(use ledger/sqlite/roadmaps update-roadmap-status)
+(use collections/lists appended)
 
-(use ledger/sqlite/decision-filter ->decision-filter
-                                   decisions-matching)
+(use ledger/core/decided ->decided ->edit change decided
+                         edited-record)
 
-(use ledger/operations/lookups roadmap-required)
-
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction record
-                                   transaction)
+(use ledger/core/facts facts)
+(use ledger/core/read-set roadmap-rows rows)
 
 (use ledger/core/roadmap-moves move-condition
                                move-event-type move-refusal
                                moved-status
                                unfinished-refusal)
 
-(use ledger/failure failure)
+(use ledger/core/snapshot roadmap-named)
+(use ledger/model roadmap)
 
-(export change-roadmap-status)
+(use ledger/model/roadmap-moves ->moved-roadmap
+                                moved-roadmap roadmap-move)
 
-(defn change-roadmap-status (settings name change)
-  (in-transaction settings
-    (fn (transaction)
-      (apply-status-change transaction (ref name) change))))
+(use ledger/model/references roadmap-name)
+(use ledger/refusal refusal roadmap-refusal)
+(use ledger/roadmap-events roadmap-status-changed)
 
-(defn apply-status-change (transaction name change)
-  (let-try (before (roadmap-required (ref (:connection transaction)) name)
-            _ (check-move transaction (ref before) change))
-    (let (after (assoc (clone before) :status (moved-status change)))
-      (let-try (_ (update-roadmap-status (ref (:connection transaction))
-                                         (ref after))
-                _ (record transaction
-                          (roadmap-status-changed (ref before)
-                                                  (ref after)
-                                                  (move-event-type change))))
-        (ok (->moved-roadmap :move change :roadmap after))))))
+(export decide-roadmap-move roadmap-move-reads)
 
-(defn check-move (transaction roadmap change)
-  (match (move-refusal roadmap change)
-    ((some refused) (refuse refused))
-    (none (check-finished transaction roadmap change))))
+(type roadmap-move-reads
+  (fn ((ref roadmap-name) roadmap-move)
+    (vec rows)))
 
-(defn check-finished (transaction roadmap change)
-  (match (move-condition change)
-    (status-only (ok (do)))
-    (no-unfinished-work (check-unfinished-work transaction roadmap))))
+(defn roadmap-move-reads (name move)
+  (let (named (vec (rows/roadmap (clone name))))
+    (match (move-condition move)
+      (status-only named)
+      (no-unfinished-work (appended named
+                                    (rows/about-roadmaps (roadmap-rows/unfinished-work
+                                                           (clone name))))))))
 
-(type check-unfinished-work
-  (fn ((ref transaction) (ref roadmap))
-    (result unit failure)))
+(type decide-roadmap-move
+  (fn ((ref facts) (ref roadmap-name) roadmap-move)
+    (result (decided moved-roadmap) refusal)))
 
-(defn check-unfinished-work (transaction roadmap)
-  (let-try (snapshot (current-snapshot transaction)
-            decisions (decisions-matching (ref (:connection transaction))
-                                          (ref (->decision-filter
-                                                 :roadmap-id (some (clone (:id roadmap)))
-                                                 :status none
-                                                 :item none))))
-    (match (unfinished-refusal (ref snapshot) (ref decisions) roadmap)
-      ((some refused) (refuse refused))
-      (none (ok (do))))))
+(defn decide-roadmap-move (facts name move)
+  (let-try (before (roadmap-named (ref (:roadmaps facts)) name)
+            _ (check-move facts (ref before) move))
+    (let (after (assoc (clone before) :status (moved-status move)))
+      (ok (->decided
+            :changes (vec (change/update (edited-record/roadmap
+                                           (->edit :before (clone before)
+                                                   :after (clone after)))))
+            :events (vec (roadmap-status-changed (ref before)
+                                                 (ref after)
+                                                 (move-event-type move)))
+            :reply (->moved-roadmap :move move :roadmap after))))))
 
-(defn refuse (refused)
-  (err (failure/refused (refusal/roadmap refused))))
+(type check-move
+  (fn ((ref facts) (ref roadmap) roadmap-move)
+    (result unit refusal)))
+
+(defn check-move (facts roadmap move)
+  (let-try (_ (unless-refused (move-refusal roadmap move)))
+    (match (move-condition move)
+      (status-only (ok (do)))
+      (no-unfinished-work (unless-refused (unfinished-refusal
+                                            (ref (:surroundings facts))
+                                            (ref (:decisions facts))
+                                            roadmap))))))
+
+(type unless-refused
+  (fn ((option roadmap-refusal))
+    (result unit refusal)))
+
+(defn unless-refused (refused)
+  (match refused
+    ((some reason) (err (refusal/roadmap reason)))
+    (none (ok (do)))))

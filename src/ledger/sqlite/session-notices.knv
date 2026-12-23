@@ -1,88 +1,78 @@
 (module
-  "Reads and writes the `session_notices` table.")
+  "Declares the `session_notices` table. Reads the notices sent about ended sessions, all of them or those about the sessions of one item.")
+
+(use ledger/core/columns cell)
+
+(use ledger/core/notice-columns session-notice-columns
+                                session-notice-key-columns)
 
 (use ledger/model item-id)
-
-(use ledger/model/sessions ->session-notice
-                           number->session-id session-id
-                           session-notice)
-
-(use ledger/model/notices ->notice-kind notice-kind)
-(use ledger/sqlite/values int->sql sql-value text->sql)
-
-(use ledger/sqlite/connection connection database-error
-                              execute query)
-
-(use ledger/sqlite/rows int-cell rows->values text-cell)
 (use ledger/model/item-ids text->item-id text->session)
 (use ledger/model/items text->timestamp)
+(use ledger/model/notices ->notice-kind)
+
+(use ledger/model/sessions ->session-notice
+                           number->session-id
+                           session-notice)
+
+(use ledger/sqlite/connection connection database-error)
+(use ledger/sqlite/named-cells int-named text-named)
+(use ledger/sqlite/stored-tables ->stored-table)
+
+(use ledger/sqlite/tables ->derived-column ->table
+                          select-rows table)
+
+(use ledger/sqlite/values text->sql)
 
 (export all-session-notices item-session-notices
-        save-session-notice session-notice-of)
+        session-notice-table)
 
-(def columns
-  "session_notices.session_id, sessions.name, sessions.item_id, session_notices.kind, session_notices.manager_session, session_notices.count, session_notices.notified_at")
+(type all-session-notices
+  (fn ((ref connection))
+    (result (vec session-notice) database-error)))
 
 (defn all-session-notices (connection)
-  (notices-where connection "" (vec)))
+  (select-rows connection
+               (ref (session-notice-table))
+               "TRUE"
+               (ref (vec))))
 
 (type item-session-notices
   (fn ((ref connection) (ref item-id))
     (result (vec session-notice) database-error)))
 
 (defn item-session-notices (connection item)
-  (notices-where connection " WHERE sessions.item_id = ?1"
-                 (vec (text->sql (as-str (:value item))))))
+  (select-rows connection
+               (ref (session-notice-table))
+               "session_id IN (SELECT id FROM sessions WHERE item_id = ?1)"
+               (ref (vec (text->sql (as-str (:value item)))))))
 
-(type session-notice-of
-  (fn ((ref connection)
-       (ref session-id)
-       (ref notice-kind))
-    (result (option session-notice) database-error)))
+(type session-notice-table
+  (fn () (table session-notice)))
 
-(defn session-notice-of (connection id kind)
-  (let-try (found (notices-where connection
-                                 " WHERE session_notices.session_id = ?1 AND session_notices.kind = ?2"
-                                 (vec (int->sql (:value id))
-                                      (text->sql (as-str (:value kind))))))
-    (ok (map-some (first found) clone))))
+(defn session-notice-table ()
+  (->table :stored (->stored-table :name (str "session_notices")
+                                   :key (session-notice-key-columns)
+                                   :columns (session-notice-columns))
+           :derived (vec (->derived-column :name (str "session")
+                                           :expression (str "(SELECT sessions.name FROM sessions WHERE sessions.id = session_notices.session_id)"))
+                         (->derived-column :name (str "item_id")
+                                           :expression (str "(SELECT sessions.item_id FROM sessions WHERE sessions.id = session_notices.session_id)")))
+           :order (str "session_id, kind")
+           :row->record row->notice))
 
-(type save-session-notice
-  (fn ((ref connection) (ref session-notice))
-    (result int database-error)))
+(type row->notice
+  (fn ((ref (vec (pair string cell))))
+    (result session-notice database-error)))
 
-(defn save-session-notice (connection notice)
-  (execute connection
-           "INSERT INTO session_notices (session_id, kind, manager_session, count, notified_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (session_id, kind) DO UPDATE SET manager_session = ?3, count = ?4, notified_at = ?5"
-           (ref (vec (int->sql (:value (:session-id notice)))
-                     (text->sql (as-str (:value (:kind notice))))
-                     (text->sql (as-str (:name (:manager notice))))
-                     (int->sql (:count notice))
-                     (text->sql (as-str (:value (:notified-at notice))))))))
-
-(type notices-where
-  (fn ((ref connection)
-       (ref str)
-       (vec sql-value))
-    (result (vec session-notice) database-error)))
-
-(defn notices-where (connection condition values)
-  (let-try (rows (query connection
-                        (as-str (str "SELECT " columns
-                                     " FROM session_notices JOIN sessions ON sessions.id = session_notices.session_id"
-                                     condition
-                                     " ORDER BY session_notices.session_id, session_notices.kind"))
-                        (ref values)))
-    (rows->values (ref rows) row->session-notice)))
-
-(defn row->session-notice (row)
-  (let-try (id (int-cell row 0)
-            name (text-cell row 1)
-            item (text-cell row 2)
-            kind (text-cell row 3)
-            manager (text-cell row 4)
-            count (int-cell row 5)
-            notified-at (text-cell row 6))
+(defn row->notice (cells)
+  (let-try (id (int-named cells "session_id")
+            name (text-named cells "session")
+            item (text-named cells "item_id")
+            kind (text-named cells "kind")
+            manager (text-named cells "manager_session")
+            count (int-named cells "count")
+            notified-at (text-named cells "notified_at"))
     (ok (->session-notice :session-id (number->session-id id)
                           :session (text->session name)
                           :item (text->item-id item)

@@ -1,103 +1,94 @@
 (module
-  "Records that the roadmap's manager, or a worker of a worker notice kind, was sent a notice of some kind about an item, in one transaction with its event, and shows the item.")
+  "Declares the rows that a notice of some kind about an item reads, and decides from them whether the roadmap's manager, or a worker of a worker notice kind, may be sent it and what the item shows then.")
 
-(use ledger/model item item-id session snapshot)
-(use ledger/model/notices item-notice notice-kind)
+(use collections/lists appended)
+
+(use ledger/core/decided ->decided ->edit change decided
+                         edited-record stored-record)
+
+(use ledger/core/facts facts)
+(use ledger/core/found-facts existing-home existing-view)
+(use ledger/core/read-set item-key notified-rows rows)
 
 (use ledger/core/item-notices check-notice-recipient
                               next-item-notice
                               notice-recipients-of)
 
-(use ledger/core/actions next-action)
-(use ledger/core/next-entry actions-of-item)
+(use ledger/core/item-views item-view)
+(use ledger/core/sent-notices sent-under with-latest)
 (use ledger/core/worker-notices action-notice-kind?)
-(use ledger/operations/next-listing next-in-roadmap)
-(use ledger/core/index index-of with-shown-state)
-(use ledger/core/snapshot existing)
-(use ledger/item-notice-events item-notified)
+(use ledger/notice-events item-notified)
+(use ledger/model item-id session)
+(use ledger/model/events event-stamp)
+(use ledger/model/notices item-notice notice-kind)
+(use ledger/refusal refusal)
 
-(use ledger/sqlite/item-notices item-notice-of
-                                save-item-notice)
+(export decide-item-notice item-notice-reads)
 
-(use ledger/operations/items detail-within)
-(use ledger/operations/managers manager-of)
+(type item-notice-reads
+  (fn ((ref item-id) (ref notice-kind))
+    (vec rows)))
 
-(use ledger/operations/transaction current-snapshot
-                                   in-transaction now record
-                                   transaction)
+(defn item-notice-reads (id kind)
+  (let (shown (vec (rows/about-notified (notified-rows/item-view (item-key/named
+                                                                   (clone id))))
+                   (rows/item-home (item-key/named (clone id)))
+                   (rows/notices-around (item-key/named (clone id)))))
+    (if (action-notice-kind? kind)
+      (appended shown
+                (rows/about-notified (notified-rows/listed-actions (clone id))))
+      shown)))
 
-(use ledger/failure failure)
-
-(export notify-item)
-
-(defn notify-item (settings id notified kind)
-  (in-transaction settings
-    (fn (transaction)
-      (let-try (owner (notifiable-item transaction
-                                       (ref id)
-                                       (ref notified)
-                                       (ref kind))
-                _ (store-notice transaction (ref owner) (ref kind)))
-        (detail-within transaction (ref id))))))
-
-(type notifiable-item
-  (fn ((ref transaction)
+(type decide-item-notice
+  (fn ((ref facts)
        (ref item-id)
        (ref session)
-       (ref notice-kind))
-    (result item failure)))
+       (ref notice-kind)
+       (ref event-stamp))
+    (result (decided item-view) refusal)))
 
-(defn notifiable-item (transaction id notified kind)
-  (let-try (snapshot (current-snapshot transaction)
-            found (existing (ref snapshot) id)
-            manager (manager-of (ref snapshot) (ref found))
-            actions (taking-actions transaction
-                                    (ref snapshot)
-                                    (ref found)
-                                    kind))
-    (let (shown (with-shown-state (ref (index-of (ref snapshot)))
-                                  (ref found))
-          recipients (notice-recipients-of kind manager
-                                           (ref actions)
-                                           (ref found)))
-      (let-try (_ (check-notice-recipient (ref shown)
-                                          (ref recipients)
-                                          notified))
-        (ok shown)))))
+(defn decide-item-notice (facts id notified kind stamp)
+  (let-try (view (existing-view facts id)
+            home (existing-home facts id)
+            _ (check-notice-recipient (ref (:item view))
+                                      (ref (notice-recipients-of
+                                             kind
+                                             (clone (:manager (:roadmap home)))
+                                             (ref (:listed-actions facts))
+                                             (ref (:item view))))
+                                      notified))
+    (let (earlier (sent-under (ref (:notices view))
+                              (ref (clone (:value kind)))
+                              kind-text)
+          notice (next-item-notice (ref earlier)
+                                   id kind
+                                   (ref (:at stamp))))
+      (ok (->decided :changes (vec (notice-stored (ref earlier) (ref notice)))
+                     :events (vec (item-notified (ref (:item view))
+                                                 (ref earlier)
+                                                 (ref notice)))
+                     :reply (with-notice view notice))))))
 
-(type taking-actions
-  (fn ((ref transaction)
-       (ref snapshot)
-       (ref item)
-       (ref notice-kind))
-    (result (vec next-action) failure)))
+(type notice-stored
+  (fn ((ref (option item-notice))
+       (ref item-notice))
+    change))
 
-(defn taking-actions (transaction snapshot found kind)
-  (if (action-notice-kind? kind)
-    (let-try (entries (next-in-roadmap (ref (:connection transaction))
-                                       snapshot
-                                       (ref (:roadmap-id found))
-                                       (ref (now transaction))))
-      (ok (actions-of-item (ref entries)
-                           (ref (:id found)))))
-    (ok (vec))))
+(defn notice-stored (earlier notice)
+  (match earlier
+    ((some sent)
+     (change/update (edited-record/item-notice (->edit :before (clone sent)
+                                                       :after (clone notice)))))
+    (none (change/insert (stored-record/item-notice (clone notice))))))
 
-(type store-notice
-  (fn ((ref transaction)
-       (ref item)
-       (ref notice-kind))
-    (result item-notice failure)))
+(type with-notice (fn (item-view item-notice) item-view))
 
-(defn store-notice (transaction owner kind)
-  (let-try (earlier (item-notice-of (ref (:connection transaction))
-                                    (ref (:id owner))
-                                    kind))
-    (let (notice (next-item-notice (ref earlier)
-                                   (ref (:id owner))
-                                   kind
-                                   (ref (now transaction))))
-      (let-try (_ (save-item-notice (ref (:connection transaction))
-                                    (ref notice))
-                _ (record transaction
-                          (item-notified owner (ref earlier) (ref notice))))
-        (ok notice)))))
+(defn with-notice (view notice)
+  (let (notices (with-latest (ref (:notices view)) notice kind-text))
+    (assoc view :notices notices)))
+
+(type kind-text
+  (fn ((ref item-notice)) string))
+
+(defn kind-text (notice)
+  (clone (:value (:kind notice))))

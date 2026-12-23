@@ -1,107 +1,120 @@
 (module
-  "Changes a roadmap's max active cap, manager session, repository and design review settings in one transaction with their events. A repository is recorded as its main checkout and refused while another roadmap holds it. A new manager takes the unread deliveries, and the notices about items and proposed decisions sent to the former manager are cleared.")
+  "Declares the rows that a change of a roadmap's max active cap, manager session, repository and design review settings reads, and decides from them what it changes. A new manager takes the unread deliveries, and the notices about items and decisions sent to the former manager are cleared.")
 
-(use ledger/model roadmap timestamp)
+(use collections/lists joined)
 
-(use ledger/model/roadmap-changes ->manager-handover
-                                  manager-handover
-                                  redelivery roadmap-change)
+(use ledger/core/decided ->decided ->edit change decided
+                         edited-record nothing-changed)
 
+(use ledger/core/facts facts)
+
+(use ledger/core/manager-handovers handover-changes
+                                   handover-to)
+
+(use ledger/core/read-set roadmap-rows rows)
+(use ledger/core/repository-holders check-repository-free)
 (use ledger/core/roadmap-changes changed-roadmap)
-(use ledger/roadmap-events roadmap-settings-events)
-(use ledger/sqlite/roadmaps update-roadmap-settings)
-(use ledger/sqlite/deliveries redirect-unread-deliveries)
-(use ledger/sqlite/item-notices clear-roadmap-item-notices)
-(use ledger/sqlite/decision-notices clear-roadmap-decision-notices)
-(use ledger/sqlite/connection connection database-error)
-(use ledger/operations/lookups roadmap-required)
-(use ledger/operations/repository-holders check-repository-free)
-(use ledger/operations/repository-locations requested-main-checkout)
-
-(use ledger/operations/transaction in-transaction now record
-                                   resolved-settings
-                                   transaction)
-
-(use ledger/failure failure)
+(use ledger/core/snapshot roadmap-named)
+(use ledger/model repository roadmap session timestamp)
+(use ledger/model/events event-stamp)
+(use ledger/model/field-changes field-change)
 (use ledger/model/references roadmap-name)
+(use ledger/model/roadmap-changes roadmap-change)
+(use ledger/refusal refusal)
+(use ledger/roadmap-events roadmap-settings-events)
 
-(export ->roadmap-update change-roadmap roadmap-update)
+(export ->roadmap-update decide-roadmap-change
+        roadmap-change-reads roadmap-update)
 
 (defstruct roadmap-update
   :earlier roadmap
   :roadmap roadmap
   :changed-at (option timestamp))
 
-(type change-roadmap
-  (fn ((ref resolved-settings) roadmap-name roadmap-change)
-    (result roadmap-update failure)))
+(type roadmap-change-reads
+  (fn ((ref roadmap-name) (ref roadmap-change))
+    (vec rows)))
 
-(defn change-roadmap (settings name change)
-  (let-try (repository (requested-main-checkout (ref (:checkout-lookups
-                                                       settings))
-                                                (clone (:repository change))))
-    (let (located (assoc change :repository repository))
-      (in-transaction settings
-        (fn (transaction)
-          (apply-change transaction (ref name) (ref located)))))))
+(defn roadmap-change-reads (name change)
+  (-> (vec (rows/roadmap (clone name))
+           (rows/about-roadmaps (roadmap-rows/unread-deliveries (clone name))))
+      (joined (holder-rows (ref (:repository change))))
+      (joined (cleared-rows name (ref (:manager change))))
+      (joined (listed-rows name change))))
 
-(defn apply-change (transaction name change)
-  (let-try (before (roadmap-required (ref (:connection transaction)) name)
+(type decide-roadmap-change
+  (fn ((ref facts)
+       (ref roadmap-name)
+       (ref roadmap-change)
+       (ref event-stamp))
+    (result (decided roadmap-update) refusal)))
+
+(defn decide-roadmap-change (facts name change stamp)
+  (let-try (before (roadmap-named (ref (:roadmaps facts)) name)
             after (changed-roadmap (ref before) change)
-            _ (check-repository-free (ref (:connection transaction))
+            _ (check-repository-free (ref (:roadmaps facts))
                                      (ref (:repository after))
-                                     (some (clone (:id after)))))
-    (if (= before after)
-      (ok (->roadmap-update :earlier before
-                            :roadmap after
-                            :changed-at none))
-      (store-change transaction before after))))
+                                     (ref (some (clone (:id after))))))
+    (ok (if (= before after)
+          (nothing-changed (->roadmap-update :earlier before
+                                             :roadmap after
+                                             :changed-at none))
+          (updated facts before after stamp)))))
 
-(type store-change
-  (fn ((ref transaction) roadmap roadmap)
-    (result roadmap-update failure)))
+(type holder-rows
+  (fn ((ref (option repository)))
+    (vec rows)))
 
-(defn store-change (transaction before after)
-  (let-try (_ (update-roadmap-settings (ref (:connection transaction))
-                                       (ref after))
-            redelivered (redirect-unread-deliveries (ref (:connection
-                                                           transaction))
-                                                    (ref after))
-            handover (handover-to (ref (:connection transaction))
-                                  (ref before)
-                                  (ref after)
-                                  redelivered)
-            _ (record-all transaction
-                          (roadmap-settings-events (ref before)
-                                                   (ref after)
-                                                   (ref handover))))
-    (ok (->roadmap-update :earlier before
-                          :roadmap after
-                          :changed-at (some (now transaction))))))
+(defn holder-rows (repository)
+  (match repository
+    ((some wanted)
+     (vec (rows/about-roadmaps (roadmap-rows/holding (clone wanted)))))
+    (none (vec))))
 
-(type handover-to
-  (fn ((ref connection)
-       (ref roadmap)
-       (ref roadmap)
-       redelivery)
-    (result manager-handover database-error)))
+(type cleared-rows
+  (fn ((ref roadmap-name)
+       (ref (option session)))
+    (vec rows)))
 
-(defn handover-to (connection before after redelivered)
-  (if (= (:manager before) (:manager after))
-    (ok (->manager-handover :redelivered redelivered
-                            :cleared-notices (vec)
-                            :cleared-decision-notices (vec)))
-    (let-try (items (clear-roadmap-item-notices connection after)
-              decisions (clear-roadmap-decision-notices connection after))
-      (ok (->manager-handover :redelivered redelivered
-                              :cleared-notices items
-                              :cleared-decision-notices decisions)))))
+(defn cleared-rows (name manager)
+  (match manager
+    ((some _)
+     (vec (rows/about-roadmaps (roadmap-rows/sent-notices (clone name)))))
+    (none (vec))))
 
-(defn record-all (transaction drafts)
-  (loop (pending drafts)
-    (if (empty? pending)
-      (ok (do))
-      (let (rest pending
-            draft (remove-at! rest 0))
-        (let-try (_ (record transaction draft))
-          (recur rest))))))
+(type listed-rows
+  (fn ((ref roadmap-name) (ref roadmap-change))
+    (vec rows)))
+
+(defn listed-rows (name change)
+  (if (changes-design-review? change)
+    (vec (rows/about-roadmaps (roadmap-rows/noticed-lines (clone name))))
+    (vec)))
+
+(type changes-design-review?
+  (fn ((ref roadmap-change)) bool))
+
+(defn changes-design-review? (change)
+  (or (some? (:design-gate change))
+      (not= (:max-design-rounds change) field-change/keep)))
+
+(type updated
+  (fn ((ref facts) roadmap roadmap (ref event-stamp))
+    (decided roadmap-update)))
+
+(defn updated (facts before after stamp)
+  (let (handover (handover-to facts (ref before) (ref after))
+        edited (change/update (edited-record/roadmap (->edit
+                                                       :before (clone before)
+                                                       :after (clone after)))))
+    (->decided :changes (joined (vec edited)
+                                (handover-changes facts
+                                                  (ref (:manager after))
+                                                  (ref handover)))
+               :events (roadmap-settings-events (ref before)
+                                                (ref after)
+                                                (ref handover))
+               :reply (->roadmap-update :earlier before
+                                        :roadmap after
+                                        :changed-at (some (clone (:at
+                                                                   stamp)))))))

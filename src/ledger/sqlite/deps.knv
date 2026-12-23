@@ -10,24 +10,20 @@
 (use ledger/sqlite/rows named-cell rows->values text-cell
                         try-each)
 
-(use ledger/model/items text->item-id)
+(use ledger/model/item-ids item-id item-id->text
+                           text->item-id)
+
+(use ledger/sqlite/name-lists quoted-names)
 
 (use ledger/sqlite/touched-rows touched-part
                                 touched-rows-of)
 
 (use ledger/sqlite/item-filter item-condition item-filter)
-(use ledger/sqlite/stored-tables delete-row insert-row)
+(use ledger/sqlite/stored-tables insert-row)
 (use ledger/sqlite/dep-table dep-table)
 
-(export all-deps delete-dep deps-in insert-dep insert-deps
+(export all-deps deps-awaited-from deps-in insert-deps
         touched-deps)
-
-(type delete-dep
-  (fn ((ref connection) (ref dep))
-    (result int database-error)))
-
-(defn delete-dep (connection dep)
-  (delete-row connection (ref (dep-table)) dep))
 
 (defn all-deps (connection)
   (deps-in connection (ref item-filter/every-item)))
@@ -39,6 +35,16 @@
 (defn deps-in (connection filter)
   (deps-where connection
               (as-str (item-condition filter "item_id"))))
+
+(type deps-awaited-from
+  (fn ((ref connection) (ref item-id))
+    (result (vec dep) database-error)))
+
+(defn deps-awaited-from (connection id)
+  (deps-where connection
+              (as-str (str "type = 'blocks' AND item_id IN (WITH RECURSIVE awaited(id) AS (SELECT id FROM items WHERE id IN "
+                           (quoted-names (ref (vec (item-id->text id))))
+                           " UNION SELECT deps.on_id FROM deps JOIN awaited ON deps.item_id = awaited.id WHERE deps.type = 'blocks') SELECT id FROM awaited)"))))
 
 (defn touched-deps (connection)
   (touched-rows-of connection touched-part/deps "item_id"

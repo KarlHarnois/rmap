@@ -1,29 +1,12 @@
 (module
-  "Turns the `deliver_to`, `read_at` and `notified_at` columns of decisions and rulings into a delivery, and points a roadmap's unread deliveries at its manager.")
-
-(use ledger/model roadmap)
+  "Turns the `deliver_to`, `read_at` and `notified_at` columns of decisions and rulings into a delivery.")
 
 (use ledger/model/deliveries ->awaited-read ->manager-read
                              delivery notice)
 
-(use ledger/sqlite/values sql-value text->sql)
-(use ledger/model/roadmap-changes ->redelivery redelivery)
-
-(use ledger/sqlite/connection connection database-error
-                              execute query)
-
-(use ledger/sqlite/rows rows->values text-cell)
-(use ledger/model/rulings text->ruling-id)
 (use ledger/model/items text->session text->timestamp)
-(use ledger/model/decision-ids text->decision-id)
 
-(export cells->delivery redirect-unread-deliveries)
-
-(def unread-decisions
-  "FROM decisions WHERE roadmap_id = ?1 AND deliver_to IS NOT NULL AND read_at IS NULL")
-
-(def unread-rulings
-  "FROM rulings WHERE deliver_to IS NOT NULL AND read_at IS NULL AND item_id IN (SELECT id FROM items WHERE roadmap_id = ?1)")
+(export cells->delivery)
 
 (defn cells->delivery (deliver-to read-at notified-at)
   (match deliver-to
@@ -32,21 +15,6 @@
                        read-at
                        (cell->notice notified-at)))
     (none delivery/not-due)))
-
-(type redirect-unread-deliveries
-  (fn ((ref connection) (ref roadmap))
-    (result redelivery database-error)))
-
-(defn redirect-unread-deliveries (connection roadmap)
-  (let-try (decisions (unread-ids connection unread-decisions roadmap)
-            rulings (unread-ids connection unread-rulings roadmap)
-            _ (redirect connection "decisions" unread-decisions roadmap)
-            _ (redirect connection "rulings" unread-rulings roadmap))
-    (ok (->redelivery
-          :decisions (collect (map (iter decisions)
-                                (fn (id) (text->decision-id (clone id)))))
-          :rulings (collect (map (iter rulings)
-                              (fn (id) (text->ruling-id (clone id)))))))))
 
 (defn manager-delivery (manager read-at notice)
   (match read-at
@@ -60,38 +28,3 @@
   (match notified-at
     ((some at) (notice/sent (text->timestamp at)))
     (none notice/unsent)))
-
-(type unread-ids
-  (fn ((ref connection)
-       (ref str)
-       (ref roadmap))
-    (result (vec string) database-error)))
-
-(defn unread-ids (connection unread roadmap)
-  (let-try (rows (query connection
-                        (as-str (str "SELECT id " unread " ORDER BY id"))
-                        (ref (vec (roadmap-id->sql roadmap)))))
-    (rows->values (ref rows) id-cell)))
-
-(defn id-cell (row) (text-cell row 0))
-
-(type redirect
-  (fn ((ref connection)
-       (ref str)
-       (ref str)
-       (ref roadmap))
-    (result int database-error)))
-
-(defn redirect (connection table unread roadmap)
-  (execute connection
-           (as-str (str "UPDATE " table
-                        " SET notified_at = CASE WHEN deliver_to = ?2 THEN notified_at END, deliver_to = ?2 WHERE id IN (SELECT id "
-                        unread ")"))
-           (ref (vec (roadmap-id->sql roadmap)
-                     (text->sql (as-str (:name (:manager roadmap))))))))
-
-(type roadmap-id->sql
-  (fn ((ref roadmap)) sql-value))
-
-(defn roadmap-id->sql (roadmap)
-  (text->sql (as-str (:value (:id roadmap)))))
