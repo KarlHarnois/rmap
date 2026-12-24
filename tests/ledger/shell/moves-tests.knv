@@ -1,7 +1,8 @@
 (use ledger/model ->item-id ->session ->timestamp kind
                   origin status)
 
-(use ledger/model/sessions ->claim-request end-reason)
+(use ledger/model/sessions ->claim-request ->requested-start
+                           end-reason starting-base)
 
 (use ledger/shell/moves advance-item claim-item close-item
                         drop-item)
@@ -77,9 +78,8 @@
 
 (def clock-time "2026-03-03T00:00:00Z")
 
-(defn settings-with-default-branch (name branch)
-  (assoc (scratch-ledger name)
-         :default-branch (branch-name-of branch)))
+(defn settings-with-default-branch-lookup (name lookup)
+  (assoc (scratch-ledger name) :default-branch-lookup lookup))
 
 (defn bare-request ()
   (->claim-request :session (->session :name (str "s2"))
@@ -243,9 +243,17 @@
                (live-session "s1" "s1" "main")))))
 
 (deftest a-claim-without-a-base-starts-from-the-default-branch
-  (let (settings (settings-with-default-branch "claim-start-default-base"
-                                               "trunk"))
+  (let (settings (settings-with-default-branch-lookup "claim-start-default-base"
+                   (fn (_) (branch-name-of "trunk"))))
     (assert (= (research-claim (ref settings) (bare-request))
+               (live-session "s2" "s2" "trunk")))))
+
+(deftest a-claim-with-a-base-looks-up-no-default-branch
+  (let (settings (settings-with-default-branch-lookup "claim-start-own-base"
+                   (fn (_) (unwrap none)))
+        request (assoc (bare-request)
+                       :base (some (branch-name-of "trunk"))))
+    (assert (= (research-claim (ref settings) request)
                (live-session "s2" "s2" "trunk")))))
 
 (deftest a-takeover-of-a-dispatched-item-starts-a-work-session-in-place
@@ -690,9 +698,11 @@
         blocker (reported-research (ref settings))
         id (research (ref settings))
         order (->claim-order :item (clone id)
-                             :request (claim-by "s1")
-                             :default-branch (clone (:default-branch
-                                                      settings))))
+                             :start (->requested-start
+                                      :session (->session :name (str "s1"))
+                                      :branch none
+                                      :base (starting-base/default (branch-name-of
+                                                                     "main")))))
     (unwrap-ok (add-dep (ref settings)
                         (clone id)
                         (clone blocker)))
