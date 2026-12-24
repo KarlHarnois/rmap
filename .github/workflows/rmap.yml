@@ -47,8 +47,31 @@ jobs:
             echo "ledger/api exports $count names. Keep fewer than 70."
             exit 1
           fi
-          functions=$(git ls-files 'src/*.knv' | xargs sed -nE 's/^\((def|defn|defmacro|defrule) \(?([^ ()]+).*/\2/p')
-          operations=$(echo "$names" | grep -vxE "$helpers" | grep -xF "$functions" || true)
+          imported_from() {
+            tr '\n()' ' \n\n' < "$1" | awk -v name="$2" '$1 == "use" {for (i = 3; i <= NF; i++) if ($i == name) {print $2; exit}}'
+          }
+          defines() {
+            sed -nE "s/^\(($2) \(?([^ ()]+).*/\2/p" "$1" | grep -qxF -e "$3"
+          }
+          kind_of() {
+            if [ ! -f "src/$1.knv" ]; then
+              echo unresolved
+            elif defines "src/$1.knv" 'def|defn|defmacro|defrule' "$2"; then
+              echo function
+            elif defines "src/$1.knv" 'defstruct|defenum|deftype|deftrait|rust-type' "${2#->}"; then
+              echo type
+            else
+              kind_of "$(imported_from "src/$1.knv" "$2")" "$2"
+            fi
+          }
+          kinds=$(echo "$names" | while read -r name; do echo "$(kind_of ledger/api "$name") $name"; done)
+          unresolved=$(echo "$kinds" | sed -n 's/^unresolved //p')
+          if [ -n "$unresolved" ]; then
+            echo "This step finds no function or type definition in src/ for these exports of ledger/api:"
+            echo "$unresolved"
+            exit 1
+          fi
+          operations=$(echo "$kinds" | sed -n 's/^function //p' | grep -vxE "$helpers" || true)
           if [ "$operations" != perform ]; then
             echo "ledger/api must export perform and no other operation. It exports these functions:"
             echo "$operations"
