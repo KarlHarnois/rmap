@@ -40,7 +40,7 @@ Change a field with `assoc` on the factory's result. If a new field joins a list
 - `knave check`
 - `knave fmt --check`
 - `knave lint`
-- `knave lint` on each `tasks/*.knv`
+- `knave lint tasks`
 - `knave task ledelint`
 - `knave task check-migration-numbers`
 - `knave test`
