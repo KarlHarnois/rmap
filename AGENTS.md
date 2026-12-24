@@ -15,7 +15,7 @@
 
 **A source file that reaches 150 lines has more than one responsibility or leaks its internal details to its callers, so treat it as a design problem, not a space problem.** Step back, then extract each responsibility that does not belong into its own module, or hide the leaked details behind its interface. The limit applies to `src/` and `tasks/` only: a test file under `tests/` has no line limit, so NEVER split a test file for its length.
 
-**Give each source file at most one unit test file, at the same path under `tests/` with a `-test` suffix.** `src/ledger/operations/deps.knv` is tested in `tests/ledger/operations/deps-test.knv`. NEVER create a unit test file named after a feature or a behavior. Put tests that run the built binary in `tests/e2e/`.
+**Give each source file at most one unit test file, at the same path under `tests/` with a `-tests` suffix.** `src/ledger/operations/deps.knv` is tested in `tests/ledger/operations/deps-tests.knv`. NEVER create a unit test file named after a feature or a behavior. Put tests that run the built binary in `tests/e2e/`.
 
 **Build each record in this list in a test only through a factory in `tests/support/factories/`:**
 
@@ -33,14 +33,14 @@ Change a field with `assoc` on the factory's result. If a new field joins a list
 
 **Run `knave task regenerate-transcript` only when your change is meant to alter rmap's output.** A new migration alters output, since the `ledger-too-new` snapshots name the schema version. The task rewrites every snapshot under `tests/fixtures/transcript/` from the current binary. Read the snapshot diff before you commit it. If a snapshot changed that your change did not mean to alter, fix the code and NEVER commit that snapshot. If the transcript test fails on a change not meant to alter output, fix the code.
 
-**Keep the transcript's data invented.** NEVER read, copy or export a real ledger in `tests/e2e/transcript-test.knv`, in its steps or in the task. NEVER put a real user name, a home directory or real roadmap text in a step or a snapshot.
+**Keep the transcript's data invented.** NEVER read, copy or export a real ledger in `tests/e2e/transcript-tests.knv`, in its steps or in the task. NEVER put a real user name, a home directory or real roadmap text in a step or a snapshot.
 
 **Run each of these checks before you push:**
 
 - `knave check`
 - `knave fmt --check`
 - `knave lint`
-- `knave lint` on each `tasks/*.knv`
+- `knave lint tasks`
 - `knave task ledelint`
 - `knave task check-migration-numbers`
 - `knave test`
