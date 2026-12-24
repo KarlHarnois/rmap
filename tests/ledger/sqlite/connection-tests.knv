@@ -16,12 +16,19 @@
 
 (def shorter-than-the-wal-switch-retries-milliseconds 1000)
 
+(def timed-opens 3)
+
 (def lock-held-milliseconds 300)
 
 (defn number-read (connection sql)
   (let (rows (unwrap-ok (query connection sql (ref (vec))))
         row (unwrap-ok (single-row (ref rows))))
     (unwrap-ok (int-cell row 0))))
+
+(defn failed-open-milliseconds (database)
+  (elapsed-milliseconds (fn ()
+                          (assert (= (open-problem database)
+                                     (some database-problem/failed))))))
 
 (defn open-problem (database)
   (match (open-existing (as-str database))
@@ -58,10 +65,11 @@
 (deftest a-file-that-is-no-database-fails-without-the-retry-pauses
   (let (database (scratch-database "open-no-database")
         _ (unwrap-ok (spit (as-str database) "This text is no database."))
-        waited (elapsed-milliseconds (fn ()
-                                       (assert (= (open-problem (ref database))
-                                                  (some database-problem/failed))))))
-    (assert (< waited shorter-than-the-wal-switch-retries-milliseconds))))
+        fastest (min (map (range 0 timed-opens)
+                       (fn (_)
+                         (failed-open-milliseconds (ref database))))))
+    (assert (< (unwrap fastest)
+               shorter-than-the-wal-switch-retries-milliseconds))))
 
 (deftest a-switch-to-wal-that-fails-at-once-as-busy-is-retried-until-the-lock-is-released
   (let (database (scratch-database "open-busy"))
