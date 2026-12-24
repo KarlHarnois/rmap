@@ -1,18 +1,32 @@
-(use ledger/sqlite/connection open open-existing query
-                              run-batch without-waiting)
+(use ledger/sqlite/connection database-problem open
+                              open-existing query run-batch
+                              without-waiting)
 
 (use ledger/sqlite/rows int-cell single-row)
 (use files/presence file-presence file-presence-at)
 (use support/import-ledgers file-bytes)
 (use support/ledger-sql run-sql)
+(use support/ledger-logs elapsed-milliseconds)
 (use support/scratch scratch-database)
 
+(use support/write-locks hold-rollback-write-lock
+                         release-write-lock-after)
+
 (def synchronous-normal 1)
+
+(def shorter-than-the-wal-switch-retries-milliseconds 1000)
+
+(def lock-held-milliseconds 300)
 
 (defn number-read (connection sql)
   (let (rows (unwrap-ok (query connection sql (ref (vec))))
         row (unwrap-ok (single-row (ref rows))))
     (unwrap-ok (int-cell row 0))))
+
+(defn open-problem (database)
+  (match (open-existing (as-str database))
+    ((ok _) none)
+    ((err failure) (some (clone (:problem failure))))))
 
 (deftest opening-a-missing-database-as-existing-fails
   (assert (err? (open-existing (as-str (scratch-database "open-missing"))))))
@@ -40,6 +54,20 @@
     (let (connection (unwrap-ok (open-existing (as-str database))))
       (assert (= (number-read (ref connection) "PRAGMA synchronous")
                  synchronous-normal)))))
+
+(deftest a-file-that-is-no-database-fails-without-the-retry-pauses
+  (let (database (scratch-database "open-no-database")
+        _ (unwrap-ok (spit (as-str database) "This text is no database."))
+        waited (elapsed-milliseconds (fn ()
+                                       (assert (= (open-problem (ref database))
+                                                  (some database-problem/failed))))))
+    (assert (< waited shorter-than-the-wal-switch-retries-milliseconds))))
+
+(deftest a-switch-to-wal-that-fails-at-once-as-busy-is-retried-until-the-lock-is-released
+  (let (database (scratch-database "open-busy"))
+    (release-write-lock-after lock-held-milliseconds
+                              (hold-rollback-write-lock (ref database)))
+    (assert (= (open-problem (ref database)) none))))
 
 (deftest closing-the-last-connection-keeps-the-changes-in-the-log
   (let (database (scratch-database "close-keeps-log"))
