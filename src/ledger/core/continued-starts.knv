@@ -1,32 +1,78 @@
 (module
-  "Decides where a takeover's session starts: without a branch of its own, it continues on the branch and base of the worker it replaces.")
+  "Decides where a claim's session starts: on the branch and base it names, or else on those of the worker it replaces, or else on a branch named after the session and the default base. A claim that names a branch takes nothing from the worker it replaces.")
 
-(use ledger/model/sessions ->session-start)
+(use ledger/model/references branch-name text->branch-name)
+
+(use ledger/model/sessions ->session-start ended-worker
+                           requested-start session-start
+                           starting-base takeover)
 
 (export continued-start)
 
-(defn continued-start (start request takeover)
-  (match (:branch request)
-    ((some _) (clone start))
-    (none (continued-on-worker start request
-                               (ended-worker-of takeover)))))
+(type continued-start
+  (fn ((ref requested-start)
+       (ref (option takeover)))
+    session-start))
 
-(defn continued-on-worker (start request ended)
-  (match ended
-    ((some worker) (continued-on start request (ref worker)))
-    (none (clone start))))
+(defn continued-start (requested takeover)
+  (let (worker (continued-worker requested takeover))
+    (->session-start :session (clone (:session requested))
+                     :branch (start-branch requested (ref worker))
+                     :base (start-base (ref (:base requested))
+                                       (ref worker)))))
 
-(defn continued-on (start request worker)
-  (->session-start :session (clone (:session start))
-                   :branch (unwrap-or (clone (:branch worker))
-                                      (clone (:branch start)))
-                   :base (continued-base start request worker)))
+(type continued-worker
+  (fn ((ref requested-start)
+       (ref (option takeover)))
+    (option ended-worker)))
 
-(defn continued-base (start request worker)
-  (match (:base request)
-    ((some _) (clone (:base start)))
-    (none (unwrap-or (clone (:base worker))
-                     (clone (:base start))))))
+(defn continued-worker (requested takeover)
+  (match (:branch requested)
+    ((some _) none)
+    (none (ended-worker-of takeover))))
+
+(type start-branch
+  (fn ((ref requested-start)
+       (ref (option ended-worker)))
+    branch-name))
+
+(defn start-branch (requested worker)
+  (let (session-branch (text->branch-name (clone (:name (:session requested)))))
+    (unwrap-or (clone (:branch requested))
+               (unwrap-or (worker-branch worker) session-branch))))
+
+(type start-base
+  (fn ((ref starting-base)
+       (ref (option ended-worker)))
+    branch-name))
+
+(defn start-base (base worker)
+  (match base
+    ((starting-base/named named) (clone named))
+    ((starting-base/default default)
+     (unwrap-or (worker-base worker) (clone default)))))
+
+(type worker-branch
+  (fn ((ref (option ended-worker)))
+    (option branch-name)))
+
+(defn worker-branch (worker)
+  (match worker
+    ((some ended) (clone (:branch ended)))
+    (none none)))
+
+(type worker-base
+  (fn ((ref (option ended-worker)))
+    (option branch-name)))
+
+(defn worker-base (worker)
+  (match worker
+    ((some ended) (clone (:base ended)))
+    (none none)))
+
+(type ended-worker-of
+  (fn ((ref (option takeover)))
+    (option ended-worker)))
 
 (defn ended-worker-of (takeover)
   (match takeover
