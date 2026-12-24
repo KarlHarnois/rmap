@@ -1,0 +1,37 @@
+(use process/command ->command run-command)
+(use support/env-commands env-command)
+
+(use support/rmap-binary built-binary output->result
+                         with-database)
+
+(use support/repositories remove-tree)
+(use support/scratch create-directory scratch-directory)
+
+(export git-calls-of)
+
+(def recording-git
+  "#!/bin/sh\necho \"$*\" >> \"$GIT_CALLS\"\nexit 1\n")
+
+(defn git-calls-of (name database args)
+  (let (directory (str (scratch-directory) "/" name)
+        calls (str directory "/calls"))
+    (remove-tree (as-str directory))
+    (create-directory (as-str directory))
+    (install-recording-git (ref directory))
+    (unwrap-ok (spit (as-str calls) ""))
+    (let (command (env-command (vec (as-str (str "PATH=" directory))
+                                    (as-str (str "GIT_CALLS=" calls)))
+                               (built-binary)
+                               (with-database database args))
+          reply (output->result (unwrap-ok (run-command (ref command)))))
+      (assert (= (:exit-code reply) 0))
+      (unwrap-ok (slurp (as-str calls))))))
+
+(defn install-recording-git (directory)
+  (let (program (str directory "/git"))
+    (unwrap-ok (spit (as-str program) recording-git))
+    (assert (= (:code (unwrap-ok (run-command (ref (->command :program (str "chmod")
+                                                              :args (vec (str
+                                                                           "+x")
+                                                                         program))))))
+               0))))
